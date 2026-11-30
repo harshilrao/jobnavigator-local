@@ -1,12 +1,16 @@
 import mongoose from 'mongoose';
-import { Resume, CoverLetter, type ResumeDoc, type CanonicalResume } from '../resume.model';
+import { Resume, CoverLetter, GeneratedDocument, ResumeTemplate, type ResumeDoc, type CanonicalResume, type GeneratedDocumentDoc } from '../resume.model';
 import { Persona, type PersonaDoc, type CanonicalResume as PersonaCanonicalResume } from '../../persona/persona.model';
 import { Job, type JobDoc } from '../../jobs/job.model';
+import { OriginalDocument, type OriginalDocumentDoc } from '../../documents/document.model';
 import { getSetting } from '../../settings/settings.service';
 import { SETTING_KEYS } from '../../settings/settings.model';
-import { launchBackgroundJob, type JobType } from '../../jobs/monitor';
-import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMFeature, JSON_ONLY_NUDGE } from '../../ai/llm';
+import { launchBackgroundJob, isScopeInFlight, type JobType } from '../../jobs/monitor';
+import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMFeature, type LLMConfig } from '../../../modules/ai/llm/llmClient';
+import { getEnv } from '../../../config/env';
+import { CanonicalResumeSchema } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
+import { buildHtml } from '../resume.service';
 
 /** Tailored resume output schema (matches remote) */
 export interface TailoredResumeOutput {
@@ -26,9 +30,12 @@ export interface AnalyzeOutput {
   analysis: string;
 }
 
-/** Stage 3: ATS Scan output */
+/** Stage 3: ATS Scan output - Three scores for strict audit */
 export interface ATSScanOutput {
-  atsScore: number;
+  formatScore: number;      // 0-100: formatting, structure, date consistency
+  keywordScore: number;     // 0-100: keyword coverage vs JD
+  semanticScore: number;    // 0-100: semantic alignment with role requirements
+  overallScore: number;     // Weighted average (format 20%, keyword 40%, semantic 40%)
   flags: Array<{
     type: 'missing_keyword' | 'formatting' | 'date_format' | 'vague_bullet' | 'alignment';
     severity: 'critical' | 'warning' | 'info';
@@ -36,6 +43,12 @@ export interface ATSScanOutput {
     location: string;
   }>;
   recommendations: string[];
+}
+
+/** Stage 4: ATS Correction output */
+export interface ATSCorrectionOutput {
+  resume: CanonicalResume;
+  changesMade: string[];
 }
 
 /** Resume tailoring input for background job */
@@ -54,12 +67,13 @@ interface ExperienceMergeResult {
 }
 
 /**
- * Get the base resume content (either from Resume or Persona)
+ * Get the base resume content (from OriginalDocument, Resume, or Persona)
  */
 async function getBaseResumeContent(
   ownerId: string,
   baseResumeId: string
-): Promise<{ resume: CanonicalResume; fromPersona: boolean; resumeName: string }> {
+): Promise<{ resume: CanonicalResume; fromPersona: boolean; resumeName: string; source: 'original' | 'resume' | 'persona' }> {
+  // Handle "persona" special case first - avoids ObjectId cast error
   if (baseResumeId === 'persona') {
     const persona = await Persona.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId) }).lean();
     if (!persona || !persona.resumeContent) {
@@ -69,18 +83,44 @@ async function getBaseResumeContent(
       resume: persona.resumeContent as CanonicalResume,
       fromPersona: true,
       resumeName: 'Persona Base Resume',
+      source: 'persona',
     };
   }
 
-  const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
-  if (!resume) {
-    throw new Error('Base resume not found');
+  // First try OriginalDocument (uploaded files) - only if baseResumeId is a valid ObjectId
+  let originalDoc = null;
+  if (mongoose.Types.ObjectId.isValid(baseResumeId)) {
+    originalDoc = await OriginalDocument.findOne({ _id: baseResumeId, ownerId, deletedAt: { $exists: false } }).lean();
   }
-  return {
-    resume: resume.jsonData as CanonicalResume,
-    fromPersona: false,
-    resumeName: resume.name,
-  };
+  if (originalDoc) {
+    if (originalDoc.textExtractionStatus !== 'complete' || !originalDoc.extractedText) {
+      throw new Error('Resume text not extracted or incomplete');
+    }
+    // Extract canonical resume from the original document text
+    // This will be done later in the pipeline, so we return a placeholder
+    // The actual extraction happens in tailorResumeImpl
+    return {
+      resume: { basics: { name: '' }, skills: [], experience: [], education: [], projects: [], certifications: [], languages: [] } as CanonicalResume,
+      fromPersona: false,
+      resumeName: originalDoc.originalFilename,
+      source: 'original',
+    };
+  }
+
+  // Then try Resume (stored tailored resumes) - only if valid ObjectId
+  if (mongoose.Types.ObjectId.isValid(baseResumeId)) {
+    const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
+    if (resume) {
+      return {
+        resume: resume.jsonData as CanonicalResume,
+        fromPersona: false,
+        resumeName: resume.name,
+        source: 'resume',
+      };
+    }
+  }
+
+  throw new Error('Base resume not found');
 }
 
 /**
@@ -191,11 +231,12 @@ async function getJobDescription(
 /**
  * Get configurable prompt for a specific stage
  */
-async function getStagePrompt(ownerId: string, stage: 'analyze' | 'rewrite' | 'ats'): Promise<string> {
+async function getStagePrompt(ownerId: string, stage: 'analyze' | 'rewrite' | 'ats' | 'ats_correction'): Promise<string> {
   const settingKeyMap = {
     analyze: SETTING_KEYS.CV_TAILOR_ANALYZE_PROMPT,
     rewrite: SETTING_KEYS.CV_TAILOR_REWRITE_PROMPT,
     ats: SETTING_KEYS.CV_TAILOR_ATS_PROMPT,
+    ats_correction: SETTING_KEYS.CV_TAILOR_ATS_CORRECTION_PROMPT,
   };
   const customPrompt = await getSetting(ownerId, settingKeyMap[stage]);
   if (customPrompt) return customPrompt;
@@ -230,11 +271,32 @@ Return ONLY valid JSON with this schema:
 
 Return ONLY valid JSON with this schema:
 {
-  "atsScore": number,
+  "formatScore": number,
+  "keywordScore": number,
+  "semanticScore": number,
+  "overallScore": number,
   "flags": [
     { "type": "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment", "severity": "critical" | "warning" | "info", "message": "string", "location": "string" }
   ],
   "recommendations": ["string"]
+}`,
+    ats_correction: `You are an expert resume editor. Fix the following ATS issues in the resume while maintaining authenticity. Do NOT invent experience, skills, or facts not present in the original resume.
+
+ISSUES TO FIX:
+{{issues}}
+
+Return ONLY valid JSON with this schema:
+{
+  "resume": {
+    "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
+    "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
+    "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
+    "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
+    "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
+    "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+    "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
+  },
+  "changesMade": ["string"]
 }`,
   };
   return defaults[stage];
@@ -292,14 +354,29 @@ function applyTailoredOutput(
     }
   }
 
-  // Update skills (merge categories)
-  for (const [category, skills] of Object.entries(output.skills)) {
-    for (const skillName of skills) {
-      const existing = tailored.skills.find(s => s.name.toLowerCase() === skillName.toLowerCase());
-      if (existing) {
-        existing.category = category;
-      } else {
-        tailored.skills.push({ name: skillName, category, level: 'intermediate', evidence: '' });
+  // Update skills (merge categories) - handle both Record<string, string[]> and array formats
+  const skillsInput = output.skills;
+  if (skillsInput && typeof skillsInput === 'object' && !Array.isArray(skillsInput)) {
+    // Expected format: Record<string, string[]> (category -> skill names)
+    for (const [category, skills] of Object.entries(skillsInput)) {
+      if (Array.isArray(skills)) {
+        for (const skillName of skills) {
+          const existing = tailored.skills.find(s => s.name.toLowerCase() === skillName.toLowerCase());
+          if (existing) {
+            existing.category = category;
+          } else {
+            tailored.skills.push({ name: skillName, category, level: 'intermediate', evidence: '' });
+          }
+        }
+      }
+    }
+  } else if (Array.isArray(skillsInput)) {
+    // LLM returned array instead of Record - treat as uncategorized skills
+    for (const skill of skillsInput) {
+      const name = typeof skill === 'string' ? skill : (skill?.name || String(skill));
+      const existing = tailored.skills.find(s => s.name.toLowerCase() === name.toLowerCase());
+      if (!existing) {
+        tailored.skills.push({ name, category: 'General', level: 'intermediate', evidence: '' });
       }
     }
   }
@@ -318,7 +395,10 @@ async function stage1Analyze(
 ): Promise<AnalyzeOutput> {
   const prompt = await getStagePrompt(ownerId, 'analyze');
   const messages = buildStageMessages(baseResume, jdText, prompt);
-  return callLLMWithJson<AnalyzeOutput>(messages, config, { temperature: 0.2, maxTokens: 3000 });
+  console.log(`[Tailor] Stage 1: Calling LLM (analyze)...`);
+  const result = await callLLMWithJson<AnalyzeOutput>(messages, config, { temperature: 0.2, maxTokens: 3000 });
+  console.log(`[Tailor] Stage 1: LLM returned successfully`);
+  return result;
 }
 
 /**
@@ -335,11 +415,15 @@ async function stage2Rewrite(
   const keywordsText = missingKeywords.map(k => `- ${k.keyword}: ${k.reason}`).join('\n');
   const extraContext = `MISSING KEYWORDS TO INCORPORATE:\n${keywordsText}\n\nIncorporate these keywords naturally into the experience bullets using the XYZ formula.`;
   const messages = buildStageMessages(baseResume, jdText, prompt, extraContext);
-  return callLLMWithJson<TailoredResumeOutput>(messages, config, { temperature: 0.2, maxTokens: 4000 });
+  console.log(`[Tailor] Stage 2: Calling LLM (rewrite)...`);
+  const result = await callLLMWithJson<TailoredResumeOutput>(messages, config, { temperature: 0.2, maxTokens: 4000 });
+  console.log(`[Tailor] Stage 2: LLM returned successfully`);
+  return result;
 }
 
 /**
- * Stage 3: ATS Scan - Check rewritten resume against JD
+ * Stage 3: ATS Scan - Check rewritten resume against JD (three scores)
+ * Falls back to single-score schema if three-score fails
  */
 async function stage3ATSScan(
   ownerId: string,
@@ -349,31 +433,271 @@ async function stage3ATSScan(
 ): Promise<ATSScanOutput> {
   const prompt = await getStagePrompt(ownerId, 'ats');
   const messages = buildStageMessages(tailoredResume, jdText, prompt);
-  return callLLMWithJson<ATSScanOutput>(messages, config, { temperature: 0.1, maxTokens: 3000 });
+  console.log(`[Tailor] Stage 3: Calling LLM (ats)...`);
+
+  try {
+    const result = await callLLMWithJson<ATSScanOutput>(messages, config, { temperature: 0.1, maxTokens: 6000 });
+    console.log(`[Tailor] Stage 3: LLM returned successfully (three-score)`);
+    return result;
+  } catch (e) {
+    console.warn(`[Tailor] Stage 3: Three-score schema failed, trying fallback single-score: ${e instanceof Error ? e.message : String(e)}`);
+
+    // Fallback: simpler single-score schema with explicit enum values
+    const fallbackPrompt = `Act as a strict Applicant Tracking System bot. Aggressively scan my updated resume against the original job description. Flag anything that would get me rejected: missing keywords, formatting issues, inconsistent date formats, vague bullet points, or anything that doesn't align with the job requirements. Be harsh — I want to fix everything before I submit.
+
+Return ONLY valid JSON with this exact schema (no extra fields, no markdown, no code fences):
+{
+  "atsScore": 0,
+  "flags": [
+    { "type": "missing_keyword", "severity": "critical", "message": "string", "location": "string" }
+  ],
+  "recommendations": ["string"]
+}
+
+Allowed values:
+- type: "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment"
+- severity: "critical" | "warning" | "info"
+
+atsScore is 0-100 integer.`;
+
+    const fallbackMessages = buildStageMessages(tailoredResume, jdText, fallbackPrompt);
+    const fallbackResult = await callLLMWithJson<{ atsScore: number; flags: ATSScanOutput['flags']; recommendations: string[] }>(fallbackMessages, config, { temperature: 0.1, maxTokens: 6000 });
+
+    // Derive three scores from single score
+    const derived: ATSScanOutput = {
+      formatScore: fallbackResult.atsScore,
+      keywordScore: fallbackResult.atsScore,
+      semanticScore: fallbackResult.atsScore,
+      overallScore: fallbackResult.atsScore,
+      flags: fallbackResult.flags,
+      recommendations: fallbackResult.recommendations,
+    };
+
+    console.log(`[Tailor] Stage 3: LLM returned successfully (fallback single-score)`);
+    return derived;
+  }
+}
+
+/**
+ * Stage 4: ATS Correction - Auto-fix critical/warning flags and re-scan
+ * Max 2 passes total (initial scan + 1 correction)
+ */
+async function stage4ATSCorrection(
+  ownerId: string,
+  tailoredResume: CanonicalResume,
+  jdText: string,
+  atsResult: ATSScanOutput,
+  config: any,
+  passNumber: number
+): Promise<{ resume: CanonicalResume; atsResult: ATSScanOutput; correctionOutput: ATSCorrectionOutput }> {
+  // Filter critical and warning flags
+  const actionableFlags = atsResult.flags.filter(f => f.severity === 'critical' || f.severity === 'warning');
+
+  if (actionableFlags.length === 0) {
+    console.log(`[Tailor] Pass ${passNumber}: No actionable flags, skipping correction`);
+    return { resume: tailoredResume, atsResult, correctionOutput: { resume: tailoredResume, changesMade: [] } };
+  }
+
+  console.log(`[Tailor] Pass ${passNumber}: Running ATS correction for ${actionableFlags.length} flags...`);
+
+  const prompt = await getStagePrompt(ownerId, 'ats_correction');
+
+  // Build issues text for the prompt
+  const issuesText = actionableFlags.map(f =>
+    `- [${f.severity.toUpperCase()}] ${f.type}: ${f.message} (at: ${f.location})`
+  ).join('\n');
+
+  const filledPrompt = prompt.replace('{{issues}}', issuesText);
+
+  const messages = buildStageMessages(tailoredResume, jdText, filledPrompt);
+
+  // Try correction with error handling - if LLM fails, skip correction and continue with original
+  let correctionOutput: ATSCorrectionOutput;
+  let normalizedResume: CanonicalResume;
+  let changesMade: string[] = [];
+
+  try {
+    console.log(`[Tailor] Pass ${passNumber}: Calling LLM (ats_correction)...`);
+    correctionOutput = await callLLMWithJson<ATSCorrectionOutput>(messages, config, { temperature: 0.1, maxTokens: 4000 });
+    console.log(`[Tailor] Pass ${passNumber}: LLM returned successfully`);
+
+    // Normalize the corrected resume to ensure CanonicalResume format (LLM may return skills as Record instead of array)
+    normalizedResume = normalizeCanonicalResume(correctionOutput.resume);
+
+    // Ensure changesMade is an array (LLM may omit it)
+    changesMade = Array.isArray(correctionOutput.changesMade) ? correctionOutput.changesMade : [];
+    console.log(`[Tailor] Pass ${passNumber}: Correction made ${changesMade.length} changes`);
+  } catch (correctionError) {
+    console.warn(`[Tailor] Pass ${passNumber}: ATS correction failed, skipping: ${correctionError instanceof Error ? correctionError.message : String(correctionError)}`);
+    normalizedResume = tailoredResume;
+    changesMade = [];
+  }
+
+  // Re-scan after correction (or original if correction failed)
+  const newAtsResult = await stage3ATSScan(ownerId, normalizedResume, jdText, config);
+  console.log(`[Tailor] Pass ${passNumber}: Re-scan complete - format=${newAtsResult.formatScore}, keyword=${newAtsResult.keywordScore}, semantic=${newAtsResult.semanticScore}, overall=${newAtsResult.overallScore}`);
+
+  return {
+    resume: normalizedResume,
+    atsResult: newAtsResult,
+    correctionOutput: { resume: normalizedResume, changesMade },
+  };
+}
+
+/**
+ * Normalize resume to CanonicalResume format - handles LLM returning skills as Record<string, string[]> instead of array
+ */
+function normalizeCanonicalResume(resume: any): CanonicalResume {
+  const normalized = { ...resume };
+
+  // Ensure skills is an array of skill objects
+  if (normalized.skills && !Array.isArray(normalized.skills)) {
+    // Convert Record<string, string[]> to array
+    const skillsArray: CanonicalResume['skills'] = [];
+    for (const [category, skillNames] of Object.entries(normalized.skills)) {
+      if (Array.isArray(skillNames)) {
+        for (const name of skillNames) {
+          skillsArray.push({ name, category, level: 'intermediate', evidence: '' });
+        }
+      }
+    }
+    normalized.skills = skillsArray;
+  } else if (!normalized.skills) {
+    normalized.skills = [];
+  }
+
+  // Ensure all array fields exist
+  normalized.experience = normalized.experience || [];
+  normalized.education = normalized.education || [];
+  normalized.projects = normalized.projects || [];
+  normalized.certifications = normalized.certifications || [];
+  normalized.languages = normalized.languages || [];
+  normalized.basics = normalized.basics || { name: '' };
+
+  // Ensure experience entries have required fields
+  normalized.experience = normalized.experience.map((exp: any) => ({
+    company: exp.company || '',
+    title: exp.title || '',
+    location: exp.location || null,
+    startDate: exp.startDate || null,
+    endDate: exp.endDate || null,
+    current: exp.current ?? false,
+    description: exp.description || '',
+    highlights: Array.isArray(exp.highlights) ? exp.highlights : [],
+    technologies: Array.isArray(exp.technologies) ? exp.technologies : [],
+    suggested_bullets: Array.isArray(exp.suggested_bullets) ? exp.suggested_bullets : undefined,
+  }));
+
+  return normalized as CanonicalResume;
+}
+
+/**
+ * Extract canonical resume from original resume text using AI
+ * (Replicated from resume.service.ts for async pipeline)
+ */
+async function extractCanonicalResume(
+  config: LLMConfig,
+  resumeText: string,
+  jobDescription?: string
+): Promise<CanonicalResume> {
+  const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
+NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
+If information is not present in the resume text, omit the field or use empty arrays.
+Return ONLY valid JSON matching the CanonicalResume schema.
+
+Schema:
+{
+  "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
+  "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
+  "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
+  "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
+  "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
+  "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
+}`;
+
+  const userPrompt = `RESUME TEXT:
+---
+${resumeText}
+---
+${jobDescription ? `JOB DESCRIPTION (for context on relevant skills):
+---
+${jobDescription}
+---
+` : ''}
+Extract the canonical resume JSON.`;
+
+  const messages: LLMMessage[] = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ];
+
+  console.log(`[Tailor] Extracting canonical resume: Calling LLM...`);
+  const result = await callLLMWithJson<CanonicalResume>(messages, config, { temperature: 0.1, maxTokens: 4000 });
+  console.log(`[Tailor] Extracting canonical resume: LLM returned successfully`);
+  return applyCanonicalResumeDefaults(result);
+}
+
+/**
+ * Apply defaults to canonical resume to ensure all required fields exist
+ */
+function applyCanonicalResumeDefaults(resume: Partial<CanonicalResume>): CanonicalResume {
+  return {
+    basics: {
+      name: resume.basics?.name || '',
+      email: resume.basics?.email,
+      phone: resume.basics?.phone,
+      location: resume.basics?.location,
+      linkedin: resume.basics?.linkedin,
+      github: resume.basics?.github,
+      website: resume.basics?.website,
+      summary: resume.basics?.summary,
+    },
+    skills: resume.skills || [],
+    experience: resume.experience || [],
+    education: resume.education || [],
+    projects: resume.projects || [],
+    certifications: resume.certifications || [],
+    languages: resume.languages || [],
+  };
 }
 
 /**
  * Background implementation for resume tailoring (multi-stage)
  */
-async function tailorResumeImpl(input: TailorResumeJobInput): Promise<{ resumeId: string; suggestedBulletsCount: number; stages: { analyze: AnalyzeOutput; ats: ATSScanOutput } }> {
+async function tailorResumeImpl(input: TailorResumeJobInput): Promise<{ resumeId: string; generatedDocumentId: string; suggestedBulletsCount: number; stages: { analyze: AnalyzeOutput; ats: ATSScanOutput; corrections?: Array<{ pass: number; atsResult: ATSScanOutput; changesMade: string[] }> } }> {
   const { baseResumeId, jobId, jdText, ownerId, runId } = input;
 
   console.log(`[Tailor] Starting run ${runId} for ${baseResumeId} -> ${jobId || 'freeform'}`);
 
   // Get base resume content
-  const { resume: baseResume, fromPersona, resumeName } = await getBaseResumeContent(ownerId, baseResumeId);
+  const { resume: baseResume, fromPersona, resumeName, source } = await getBaseResumeContent(ownerId, baseResumeId);
 
   // Get job description
   const { jdText: resolvedJd, jobTitle, company, jobId: resolvedJobId } = await getJobDescription(ownerId, jobId, jdText);
 
+  // If source is 'original', extract canonical resume from OriginalDocument
+  let workingResume: CanonicalResume;
+  if (source === 'original') {
+    const originalDoc = await OriginalDocument.findOne({ _id: baseResumeId, ownerId, deletedAt: { $exists: false } }).lean();
+    if (!originalDoc || !originalDoc.extractedText) {
+      throw new Error('Original resume not found or text not extracted');
+    }
+    console.log(`[Tailor] Extracting canonical resume from original document...`);
+    const config = await getLLMConfig(ownerId, 'cv_tailor');
+    workingResume = await extractCanonicalResume(config, originalDoc.extractedText, resolvedJd);
+    console.log(`[Tailor] Canonical resume extracted`);
+  } else {
+    workingResume = baseResume;
+  }
+
   // If using persona as base, merge persona experience into base
-  let workingResume = baseResume;
   if (fromPersona) {
     const persona = await Persona.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId) }).lean();
     if (persona?.resumeContent) {
       const personaResume = persona.resumeContent as PersonaCanonicalResume;
-      const { mergedExperience } = mergePersonaExperience(baseResume.experience, personaResume.experience);
-      workingResume = { ...baseResume, experience: mergedExperience };
+      const { mergedExperience } = mergePersonaExperience(workingResume.experience, personaResume.experience);
+      workingResume = { ...workingResume, experience: mergedExperience };
       console.log(`[Tailor] Merged persona experience (${mergedExperience.length} roles)`);
     }
   }
@@ -385,30 +709,91 @@ async function tailorResumeImpl(input: TailorResumeJobInput): Promise<{ resumeId
   const multiStage = await getSetting(ownerId, SETTING_KEYS.CV_TAILOR_MULTI_STAGE);
   const useMultiStage = multiStage === 'true';
 
+  // Check if ATS correction is enabled
+  const atsCorrectionSetting = await getSetting(ownerId, SETTING_KEYS.CV_TAILOR_ATS_CORRECTION);
+  const useATSCorrection = atsCorrectionSetting === 'true';
+
   let finalResume = workingResume;
   let analyzeResult: AnalyzeOutput | null = null;
   let atsResult: ATSScanOutput | null = null;
+  const corrections: Array<{ pass: number; atsResult: ATSScanOutput; changesMade: string[] }> = [];
 
   if (useMultiStage) {
     // Stage 1: Analyze
     console.log(`[Tailor] Stage 1: Analyzing fit and finding missing keywords...`);
-    analyzeResult = await stage1Analyze(ownerId, workingResume, resolvedJd, config);
-    console.log(`[Tailor] Stage 1 complete: fitScore=${analyzeResult.fitScore}, missingKeywords=${analyzeResult.missingKeywords.length}`);
+    try {
+      analyzeResult = await stage1Analyze(ownerId, workingResume, resolvedJd, config);
+      console.log(`[Tailor] Stage 1 complete: fitScore=${analyzeResult.fitScore}, missingKeywords=${analyzeResult.missingKeywords.length}`);
+    } catch (e) {
+      console.error(`[Tailor] Stage 1 FAILED:`, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
 
     // Stage 2: Rewrite with missing keywords
     console.log(`[Tailor] Stage 2: Rewriting experience with XYZ formula...`);
-    const rewriteOutput = await stage2Rewrite(ownerId, workingResume, resolvedJd, analyzeResult.missingKeywords, config);
-    const { resume: tailoredResume, suggestedBullets } = applyTailoredOutput(workingResume, rewriteOutput);
-    finalResume = tailoredResume;
+    try {
+      const rewriteOutput = await stage2Rewrite(ownerId, workingResume, resolvedJd, analyzeResult.missingKeywords, config);
+      const { resume: tailoredResume, suggestedBullets } = applyTailoredOutput(workingResume, rewriteOutput);
+      finalResume = tailoredResume;
+      console.log(`[Tailor] Stage 2 complete: experience entries=${finalResume.experience.length}, skills categories=${Object.keys(finalResume.skills).length}`);
+    } catch (e) {
+      console.error(`[Tailor] Stage 2 FAILED:`, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
 
-    // Stage 3: ATS Scan
-    console.log(`[Tailor] Stage 3: Running ATS scan...`);
-    atsResult = await stage3ATSScan(ownerId, finalResume, resolvedJd, config);
-    console.log(`[Tailor] Stage 3 complete: atsScore=${atsResult.atsScore}, flags=${atsResult.flags.length}`);
+    // Stage 3: ATS Scan (initial)
+    console.log(`[Tailor] Stage 3: Running ATS scan (pass 1)...`);
+    try {
+      atsResult = await stage3ATSScan(ownerId, finalResume, resolvedJd, config);
+      console.log(`[Tailor] Stage 3 complete: format=${atsResult.formatScore}, keyword=${atsResult.keywordScore}, semantic=${atsResult.semanticScore}, overall=${atsResult.overallScore}, flags=${atsResult.flags.length}`);
+    } catch (e) {
+      console.error(`[Tailor] Stage 3 FAILED:`, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
 
     // Add ATS recommendations to suggested bullets for user awareness
     if (atsResult.recommendations.length > 0) {
       console.log(`[Tailor] ATS Recommendations:`, atsResult.recommendations);
+    }
+
+    // Stage 4: ATS Correction Pass (max 2 passes total = 1 correction pass after initial scan)
+    if (useATSCorrection) {
+      const maxPasses = 2; // Initial scan + 1 correction = 2 total
+      let currentResume = finalResume;
+      let currentAtsResult = atsResult;
+
+      for (let pass = 1; pass < maxPasses; pass++) {
+        try {
+          const correctionResult = await stage4ATSCorrection(ownerId, currentResume, resolvedJd, currentAtsResult, config, pass + 1);
+
+          corrections.push({
+            pass: pass + 1,
+            atsResult: correctionResult.atsResult,
+            changesMade: correctionResult.correctionOutput.changesMade,
+          });
+
+          // Check if correction improved the score significantly
+          const improvement = correctionResult.atsResult.overallScore - currentAtsResult.overallScore;
+          console.log(`[Tailor] Pass ${pass + 1}: Overall score ${currentAtsResult.overallScore} -> ${correctionResult.atsResult.overallScore} (${improvement >= 0 ? '+' : ''}${improvement})`);
+
+          // If no critical/warning flags remain, or improvement is negligible, stop
+          const remainingCriticalFlags = correctionResult.atsResult.flags.filter(f => f.severity === 'critical' || f.severity === 'warning').length;
+          if (remainingCriticalFlags === 0 || improvement < 1) {
+            console.log(`[Tailor] Stopping correction passes: ${remainingCriticalFlags} critical/warning flags remain, improvement=${improvement}`);
+            break;
+          }
+
+          currentResume = correctionResult.resume;
+          currentAtsResult = correctionResult.atsResult;
+        } catch (e) {
+          console.error(`[Tailor] Pass ${pass + 1} FAILED:`, e instanceof Error ? e.message : String(e));
+          // Continue with current resume if correction fails
+          break;
+        }
+      }
+
+      finalResume = currentResume;
+      atsResult = currentAtsResult;
     }
   } else {
     // Legacy single-stage tailoring
@@ -440,7 +825,8 @@ Return ONLY valid JSON with this schema:
     ownerId: new mongoose.Types.ObjectId(ownerId),
     name: `Tailored: ${resumeName} for ${jobTitle || company || 'Custom Job'}`,
     isBase: false,
-    parentId: baseResumeId === 'persona' ? undefined : new mongoose.Types.ObjectId(baseResumeId),
+    parentId: (baseResumeId === 'persona' || source === 'original') ? undefined : new mongoose.Types.ObjectId(baseResumeId),
+    originalDocumentId: source === 'original' ? new mongoose.Types.ObjectId(baseResumeId) : undefined,
     jobId: resolvedJobId && resolvedJobId !== 'freeform' ? new mongoose.Types.ObjectId(resolvedJobId) : undefined,
     template: 'ATS Standard',
     pageFormat: 'A4',
@@ -452,12 +838,45 @@ Return ONLY valid JSON with this schema:
 
   console.log(`[Tailor] Completed run ${runId}, created resume ${tailoredDoc._id}`);
 
+  // Create GeneratedDocument entry for frontend compatibility
+  // Get the default template to use for the generated document
+  let templateDoc = await ResumeTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isDefault: true });
+  if (!templateDoc) {
+    templateDoc = await ResumeTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isSystem: true });
+  }
+  if (!templateDoc) {
+    // Fallback to first available template
+    templateDoc = await ResumeTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId) });
+  }
+
+  let generatedDocumentId: string;
+  if (templateDoc && resolvedJobId && resolvedJobId !== 'freeform') {
+    const generated = await GeneratedDocument.create({
+      ownerId: new mongoose.Types.ObjectId(ownerId),
+      jobId: new mongoose.Types.ObjectId(resolvedJobId),
+      originalResumeId: source === 'original' ? new mongoose.Types.ObjectId(baseResumeId) : new mongoose.Types.ObjectId(tailoredDoc._id),
+      matchReportId: undefined,
+      type: 'resume',
+      status: 'draft',
+      canonicalContent: finalResume,
+      templateId: templateDoc._id,
+      templateName: templateDoc.name,
+    });
+    generatedDocumentId = generated._id.toString();
+    console.log(`[Tailor] Created GeneratedDocument ${generatedDocumentId}`);
+  } else {
+    // If no template or no job, use the resume ID as fallback
+    generatedDocumentId = tailoredDoc._id.toString();
+  }
+
   return {
     resumeId: tailoredDoc._id.toString(),
+    generatedDocumentId,
     suggestedBulletsCount: tailoredDoc.suggestedBullets?.length || 0,
     stages: {
       analyze: analyzeResult!,
       ats: atsResult!,
+      corrections: corrections.length > 0 ? corrections : undefined,
     },
   };
 }
@@ -496,5 +915,5 @@ export async function launchTailorResume(params: {
  */
 export function isTailoringInFlight(ownerId: string, baseResumeId: string, jobId?: string): boolean {
   const scopeKey = `${baseResumeId}:${jobId || 'freeform'}`;
-  return require('../../jobs/monitor').isScopeInFlight('tailor_resume', scopeKey, ownerId);
+  return isScopeInFlight('tailor_resume', scopeKey, ownerId);
 }

@@ -6,6 +6,10 @@ import {
   getJobMatches,
   listCoverLetterTemplates,
   generateCoverLetter,
+  generateCoverLetterAsync,
+  getCoverLetterResult,
+  pollJobResult,
+  checkCoverLetterStatus,
   approveGeneratedDocument,
   exportGeneratedDocument,
   type DocumentView,
@@ -14,11 +18,12 @@ import {
   type CoverLetterTemplateView,
   type GeneratedCoverLetterResponse,
   type CanonicalCoverLetter,
+  type CoverLetterAsyncInput,
 } from '../lib/api';
 import { TemplateSelector } from '../components/TemplateSelector';
 
 interface CoverLetterState {
-  step: 'select' | 'preview' | 'approved';
+  step: 'select' | 'preview' | 'approved' | 'polling';
   resumeId?: string;
   matchReportId?: string;
   templateId?: string;
@@ -28,11 +33,14 @@ interface CoverLetterState {
   error: string | null;
   // Form fields
   tone: 'professional' | 'enthusiastic' | 'confident' | 'conversational';
-  length: 'short' | 'medium' | 'long';
+  length: 'concise' | 'standard' | 'detailed';
   recipientName: string;
   recipientTitle: string;
   companyAddress: string;
   instructions: string;
+  // Polling state
+  pollingRunId?: string;
+  pollingProgress?: string;
 }
 
 const TONE_OPTIONS = [
@@ -43,9 +51,9 @@ const TONE_OPTIONS = [
 ];
 
 const LENGTH_OPTIONS = [
-  { value: 'short' as const, label: 'Short', description: '~150-200 words, concise' },
-  { value: 'medium' as const, label: 'Medium', description: '~250-350 words, standard' },
-  { value: 'long' as const, label: 'Long', description: '~400-500 words, detailed' },
+  { value: 'concise' as const, label: 'Concise', description: '~150-200 words, brief & impactful' },
+  { value: 'standard' as const, label: 'Standard', description: '~250-350 words, balanced' },
+  { value: 'detailed' as const, label: 'Detailed', description: '~400-500 words, comprehensive' },
 ];
 
 export function CoverLetterPage() {
@@ -59,7 +67,7 @@ export function CoverLetterPage() {
   const [state, setState] = useState<CoverLetterState>({
     step: 'select',
     tone: 'professional',
-    length: 'medium',
+    length: 'standard',
     recipientName: '',
     recipientTitle: '',
     companyAddress: '',
@@ -144,26 +152,70 @@ export function CoverLetterPage() {
     }
 
     const startTime = Date.now();
-    setState(prev => ({ ...prev, loading: true, error: null }));
+    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting...' }));
 
     try {
-      console.log('[CoverLetter] Calling generateCoverLetter API... (this may take 60-120s for Ollama)');
-      const apiStartTime = Date.now();
-      const response = await generateCoverLetter({
-        originalResumeId: state.resumeId,
+      // First check if there's already a job in-flight for this scope
+      console.log('[CoverLetter] Checking for existing cover letter job...');
+      const status = await checkCoverLetterStatus(state.resumeId, jobId!, state.tone, state.length);
+      if (status.inFlight) {
+        console.log('[CoverLetter] Job already in-flight for this scope');
+        setState(prev => ({ ...prev, error: 'A cover letter job is already in progress for this resume and job. Please wait or check status.' }));
+        return;
+      }
+
+      // Launch async cover letter generation job
+      console.log('[CoverLetter] Launching async generateCoverLetter...');
+      const asyncInput: CoverLetterAsyncInput = {
+        resumeId: state.resumeId,
         jobId: jobId!,
-        matchReportId: state.matchReportId,
-        templateId: state.templateId,
-        tone: state.tone,
+        voiceId: state.tone,
         length: state.length,
-        recipientName: state.recipientName || undefined,
-        recipientTitle: state.recipientTitle || undefined,
-        companyAddress: state.companyAddress || undefined,
-        instructions: state.instructions || undefined,
-      });
-      const apiDuration = Date.now() - apiStartTime;
-      console.log('[CoverLetter] generateCoverLetter API completed in', apiDuration, 'ms');
-      console.log('[CoverLetter] generateCoverLetter response:', response);
+      };
+      const asyncResponse = await generateCoverLetterAsync(asyncInput);
+      const { runId, deduplicated } = asyncResponse;
+      console.log('[CoverLetter] Async job launched:', { runId, deduplicated });
+
+      if (deduplicated) {
+        setState(prev => ({ ...prev, error: 'A cover letter job is already in progress for this resume and job.' }));
+        return;
+      }
+
+      // Update state to show polling
+      setState(prev => ({ ...prev, pollingRunId: runId, pollingProgress: 'Job started, waiting for AI...' }));
+
+      // Poll for result
+      console.log('[CoverLetter] Polling for result...');
+      const result = await pollJobResult<GeneratedCoverLetterResponse>(
+        getCoverLetterResult,
+        runId,
+        {
+          intervalMs: 3000,
+          timeoutMs: 600000, // 10 minutes (Ollama multi-stage pipeline can take longer)
+          onProgress: (status) => {
+            console.log('[CoverLetter] Poll status:', status);
+            const progressMessages: Record<string, string> = {
+              pending: 'Job queued...',
+              running: 'AI is generating your cover letter...',
+              completed: 'Generation complete!',
+              failed: 'Generation failed',
+            };
+            setState(prev => ({ ...prev, pollingProgress: progressMessages[status] || status }));
+          },
+        }
+      );
+
+      console.log('[CoverLetter] Poll result:', result);
+
+      if (result.status === 'failed') {
+        throw new Error(result.error || 'Cover letter generation failed');
+      }
+
+      if (!result.result) {
+        throw new Error('No result returned from cover letter job');
+      }
+
+      const response = result.result;
 
       setState(prev => ({
         ...prev,
@@ -171,6 +223,8 @@ export function CoverLetterPage() {
         coverLetterResponse: response,
         generatedDocId: response.generatedDocumentId,
         loading: false,
+        pollingRunId: undefined,
+        pollingProgress: undefined,
       }));
       const totalDuration = Date.now() - startTime;
       console.log('[CoverLetter] Total handleGenerate completed in', totalDuration, 'ms');
@@ -182,6 +236,9 @@ export function CoverLetterPage() {
         ...prev,
         loading: false,
         error: err instanceof Error ? err.message : 'Failed to generate cover letter',
+        step: 'select',
+        pollingRunId: undefined,
+        pollingProgress: undefined,
       }));
     }
   };
@@ -317,6 +374,25 @@ export function CoverLetterPage() {
           >
             ×
           </button>
+        </div>
+      )}
+
+      {/* Polling Step */}
+      {state.step === 'polling' && (
+        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-8 text-center">
+          <div className="max-w-md mx-auto">
+            <div className="w-16 h-16 mx-auto mb-6 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">Generating Cover Letter</h2>
+            <p className="text-gray-500 dark:text-gray-400 mb-6">{state.pollingProgress || 'Processing...'}</p>
+            <div className="text-sm text-gray-400 dark:text-gray-500">
+              This may take 60-120 seconds with Ollama. You can navigate away and check back later.
+            </div>
+            {state.pollingRunId && (
+              <div className="mt-4 text-xs text-gray-500 dark:text-gray-400 font-mono">
+                Run ID: {state.pollingRunId}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -708,6 +784,13 @@ export function CoverLetterPage() {
               className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg"
             >
               Back to Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/generated-documents')}
+              className="px-4 py-2 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-lg"
+            >
+              View All Cover Letters
             </button>
             <button
               type="button"

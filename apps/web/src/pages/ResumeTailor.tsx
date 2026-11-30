@@ -7,6 +7,10 @@ import {
   listResumeTemplates,
   getResumeTemplate,
   tailorResume,
+  tailorResumeAsync,
+  getTailorResult,
+  pollJobResult,
+  checkTailorStatus,
   approveGeneratedDocument,
   exportGeneratedDocument,
   type DocumentView,
@@ -16,13 +20,14 @@ import {
   type ResumeTemplateDetail,
   type TailoredResumeResponse,
   type CanonicalResume,
+  type TailorResumeAsyncInput,
 } from '../lib/api';
 import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
 import { TemplatePreviewSideBySide } from '../components/TemplatePreview';
 
 interface TailorState {
-  step: 'select' | 'preview' | 'approved';
+  step: 'select' | 'preview' | 'approved' | 'polling';
   resumeId?: string;
   matchReportId?: string;
   templateId?: string;
@@ -38,6 +43,9 @@ interface TailorState {
   templateCss?: string;
   // Original resume for comparison
   originalResume?: CanonicalResume;
+  // Polling state
+  pollingRunId?: string;
+  pollingProgress?: string;
 }
 
 export function ResumeTailorPage() {
@@ -146,21 +154,68 @@ export function ResumeTailorPage() {
     }
 
     const startTime = Date.now();
-    setState(prev => ({ ...prev, loading: true, error: null }));
+    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting...' }));
 
     try {
-      console.log('[ResumeTailor] Calling tailorResume API... (this may take 60-120s for Ollama)');
-      const apiStartTime = Date.now();
-      const response = await tailorResume({
-        originalResumeId: state.resumeId,
+      // First check if there's already a job in-flight for this scope
+      console.log('[ResumeTailor] Checking for existing tailoring job...');
+      const status = await checkTailorStatus(state.resumeId, jobId!);
+      if (status.inFlight) {
+        console.log('[ResumeTailor] Job already in-flight for this scope');
+        setState(prev => ({ ...prev, error: 'A tailoring job is already in progress for this resume and job. Please wait or check status.' }));
+        return;
+      }
+
+      // Launch async tailoring job
+      console.log('[ResumeTailor] Launching async tailorResume...');
+      const asyncInput: TailorResumeAsyncInput = {
+        baseResumeId: state.resumeId,
         jobId: jobId!,
-        matchReportId: state.matchReportId,
-        templateId: state.templateId,
-        instructions: state.instructions,
-      });
-      const apiDuration = Date.now() - apiStartTime;
-      console.log('[ResumeTailor] tailorResume API completed in', apiDuration, 'ms');
-      console.log('[ResumeTailor] tailorResume response:', response);
+      };
+      const asyncResponse = await tailorResumeAsync(asyncInput);
+      const { runId, deduplicated } = asyncResponse;
+      console.log('[ResumeTailor] Async job launched:', { runId, deduplicated });
+
+      if (deduplicated) {
+        setState(prev => ({ ...prev, error: 'A tailoring job is already in progress for this resume and job.' }));
+        return;
+      }
+
+      // Update state to show polling
+      setState(prev => ({ ...prev, pollingRunId: runId, pollingProgress: 'Job started, waiting for AI...' }));
+
+      // Poll for result
+      console.log('[ResumeTailor] Polling for result...');
+      const result = await pollJobResult<TailoredResumeResponse>(
+        getTailorResult,
+        runId,
+        {
+          intervalMs: 3000,
+          timeoutMs: 600000, // 10 minutes (Ollama multi-stage pipeline can take longer)
+          onProgress: (status) => {
+            console.log('[ResumeTailor] Poll status:', status);
+            const progressMessages: Record<string, string> = {
+              pending: 'Job queued...',
+              running: 'AI is tailoring your resume...',
+              completed: 'Tailoring complete!',
+              failed: 'Tailoring failed',
+            };
+            setState(prev => ({ ...prev, pollingProgress: progressMessages[status] || status }));
+          },
+        }
+      );
+
+      console.log('[ResumeTailor] Poll result:', result);
+
+      if (result.status === 'failed') {
+        throw new Error(result.error || 'Tailoring failed');
+      }
+
+      if (!result.result) {
+        throw new Error('No result returned from tailoring job');
+      }
+
+      const response = result.result;
 
       // Use the originalCanonicalResume from the response for comparison
       const originalResume = response.originalCanonicalResume;
@@ -174,6 +229,8 @@ export function ResumeTailorPage() {
         acceptedChanges: new Set(),
         rejectedChanges: new Set(),
         originalResume,
+        pollingRunId: undefined,
+        pollingProgress: undefined,
       }));
       const totalDuration = Date.now() - startTime;
       console.log('[ResumeTailor] Total handleGenerate completed in', totalDuration, 'ms');
@@ -336,6 +393,25 @@ export function ResumeTailorPage() {
           >
             ×
           </button>
+        </div>
+      )}
+
+      {/* Polling Step */}
+      {state.step === 'polling' && (
+        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-8 text-center">
+          <div className="max-w-md mx-auto">
+            <div className="w-16 h-16 mx-auto mb-6 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">Tailoring Your Resume</h2>
+            <p className="text-gray-500 dark:text-gray-400 mb-6">{state.pollingProgress || 'Processing...'}</p>
+            <div className="text-sm text-gray-400 dark:text-gray-500">
+              This may take 60-120 seconds with Ollama. You can navigate away and check back later.
+            </div>
+            {state.pollingRunId && (
+              <div className="mt-4 text-xs text-gray-500 dark:text-gray-400 font-mono">
+                Run ID: {state.pollingRunId}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -692,6 +768,13 @@ export function ResumeTailorPage() {
               className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg"
             >
               Back to Changes
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/generated-documents')}
+              className="px-4 py-2 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-lg"
+            >
+              View All Tailored Resumes
             </button>
             <button
               type="button"

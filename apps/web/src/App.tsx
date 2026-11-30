@@ -11,6 +11,7 @@ import { Login } from '@/pages/Login';
 import { Scrape } from '@/pages/Scrape';
 import { ResumeTailorPage } from '@/pages/ResumeTailor';
 import { CoverLetterPage } from '@/pages/CoverLetter';
+import { GeneratedDocuments } from '@/pages/GeneratedDocuments';
 import {
   getCurrentUser,
   getAuthToken,
@@ -155,6 +156,22 @@ export function App() {
                 element={
                   <ProtectedRoute>
                     <Scrape />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/generated-documents"
+                element={
+                  <ProtectedRoute>
+                    <GeneratedDocuments />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/jobs/:jobId/generated-documents"
+                element={
+                  <ProtectedRoute>
+                    <GeneratedDocuments />
                   </ProtectedRoute>
                 }
               />

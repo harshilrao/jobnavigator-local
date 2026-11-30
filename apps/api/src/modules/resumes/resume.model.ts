@@ -34,7 +34,8 @@ export interface ResumeDoc extends Document {
   ownerId: mongoose.Types.ObjectId;
   name: string;
   isBase: boolean;
-  parentId?: mongoose.Types.ObjectId; // For tailored copies
+  parentId?: mongoose.Types.ObjectId; // For tailored copies (from another Resume)
+  originalDocumentId?: mongoose.Types.ObjectId; // For tailored copies from OriginalDocument
   jobId?: mongoose.Types.ObjectId; // Job this resume was tailored for
   template: string; // Template ID/name
   pageFormat: PageFormat;
@@ -173,6 +174,7 @@ const ResumeSchema = new mongoose.Schema<ResumeDoc>({
   name: { type: String, required: true, maxlength: 200 },
   isBase: { type: Boolean, required: true, default: true, index: true },
   parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume', index: true },
+  originalDocumentId: { type: mongoose.Schema.Types.ObjectId, ref: 'OriginalDocument', index: true },
   jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', index: true },
   template: { type: String, required: true, default: 'ATS Standard' },
   pageFormat: { type: String, enum: ['A4', 'Letter'], default: 'A4' },

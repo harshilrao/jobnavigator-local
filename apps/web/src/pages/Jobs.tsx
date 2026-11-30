@@ -1057,6 +1057,12 @@ export function Jobs() {
                             >
                               Generate Cover Letter
                             </button>
+                            <button
+                              onClick={() => navigate(`/jobs/${selectedJob.id}/generated-documents`)}
+                              className="px-3 py-1.5 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition"
+                            >
+                              View Generated Docs
+                            </button>
                           </div>
                         </div>
                       </div>

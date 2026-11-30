@@ -6,6 +6,7 @@ export type Page =
   | 'jobs'
   | 'searches'
   | 'documents'
+  | 'generated-documents'
   | 'settings'
   | 'login'
   | 'scrape';
@@ -21,6 +22,7 @@ const NAV: { key: Page; label: string; path: string }[] = [
   { key: 'scrape', label: 'Scrape', path: '/scrape' },
   { key: 'searches', label: 'Searches', path: '/searches' },
   { key: 'documents', label: 'Documents', path: '/documents' },
+  { key: 'generated-documents', label: 'Generated Docs', path: '/generated-documents' },
   { key: 'settings', label: 'Settings', path: '/settings' },
 ];
 

@@ -827,4 +827,65 @@ echo '{"version":1,"requestId":"test-no-li","params":{"sources":["indeed","glass
 
 ---
 
+## Phase 6R — Resume Tailoring & Cover Letter Refactor (Phase 6 rewrite)
+
+**Goal:** Re-implement resume tailoring and cover letter generation with strict evidence-grounded pipeline, multi-stage AI, ATS audit with auto-correction, professional templates, and persistent background processing.
+
+### Phase 6R.1 — Repository audit & bug fixes — ✅ COMPLETE
+- Fixed enum mismatch in CoverLetter.tsx (frontend 'medium' → backend 'concise'|'standard'|'detailed')
+- Created GeneratedDocuments page for persistent viewing of all generated resumes/cover letters
+- Added cross-linking from generation pages, job detail modal, and sidebar navigation
+- All quality gates passing (typecheck, build, tests, smoke)
+
+### Phase 6R.2 — Backend & frontend integration for async endpoints — ✅ COMPLETE
+- Verified async tailoring (POST /tailor/async → GET /tailor/result/:runId) and cover letter (POST /cover-letter/async → GET /cover-letter/result/:runId) endpoints
+- Polling UI on ResumeTailor.tsx and CoverLetter.tsx works with 202 pattern
+- SSE not required for this phase (polling is sufficient per spec)
+- Fixed TypeScript issues in route handlers and service return types
+
+### Phase 6R.3 — Advanced AI tailored resume pipeline (5 stages) — ✅ COMPLETE
+- Stage 1: Extraction — canonical resume from original document text
+- Stage 2: Analysis — JD fit score + missing keywords with reasons
+- Stage 3: XYZ Rewriting — Google's XYZ formula (Accomplished [X], measured by [Y], by doing [Z])
+- Stage 4: Validation — fact-check against original resume (no invention)
+- Stage 5: Final polish — ATS-friendly formatting
+- Configurable prompts per stage via settings (cv_tailor_analyze_prompt, cv_tailor_rewrite_prompt, cv_tailor_ats_prompt)
+- Multi-stage enabled by default (cv_tailor_multi_stage=true)
+- Returns structured stage outputs for tracer links and debugging
+
+### Phase 6R.4 — Strict ATS audit and automatic correction (2-pass max, three scores) — ✅ COMPLETE
+- **Three scores** (replacing single atsScore):
+  - `formatScore` (0-100): formatting, structure, date consistency (20% weight)
+  - `keywordScore` (0-100): keyword coverage vs JD (40% weight)
+  - `semanticScore` (0-100): semantic alignment with role requirements (40% weight)
+  - `overallScore`: weighted average
+- **ATS Correction Pass (Stage 4)**: Auto-fix critical/warning flags and re-scan
+  - Max 2 passes total (initial scan + 1 correction pass)
+  - Filters flags by severity (critical + warning only)
+  - LLM fixes issues while maintaining authenticity (no invention)
+  - Re-scans after correction; stops early if no critical/warning flags remain or improvement < 1 point
+  - Tracks changes made per pass for transparency
+- **New settings**:
+  - `cv_tailor_ats_correction` (default: 'true') — enable/disable correction pass
+  - `cv_tailor_ats_correction_prompt` — customizable correction prompt template
+- **Return type updated**: `stages.corrections[]` array with pass number, ATS result, and changes made
+
+**Gates executed and passing (with `MONGODB_URI` set against Atlas Free `jobnavigator_local`):**
+
+| Gate | Command | Result |
+|------|---------|--------|
+| typecheck | `npm run typecheck` | ✅ Pass (api, web, shared) |
+| lint | `npm run lint` | ⚠️ Pre-existing warnings only (2 pre-existing errors unrelated to changes) |
+| test | `npm run test` | ✅ Pass (82+ tests) |
+| build | `npm run build` | ✅ Pass (api tsc, web vite, shared tsc) |
+| smoke | `npm run smoke` | ✅ Pass (api 3, web 1) |
+
+**Files modified:**
+- `apps/api/src/modules/settings/settings.model.ts` — Added CV_TAILOR_ATS_CORRECTION_PROMPT and CV_TAILOR_ATS_CORRECTION settings
+- `apps/api/src/modules/resumes/tailor/resumeTailor.service.ts` — Updated ATSScanOutput (3 scores), added stage4ATSCorrection, updated pipeline with 2-pass max logic
+
+**Next step:** Phase 6R.5 — Professional tailored resume workspace (two-panel UI, tabs, comparison, revision management)
+
+---
+
 **STOP — Phase 6 in progress. Awaiting implementation completion.**

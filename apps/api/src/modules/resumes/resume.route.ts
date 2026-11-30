@@ -32,6 +32,7 @@ import {
   isGeneratingInFlight,
   type VoicePreset,
 } from './tailor';
+import { getJobByRunId, consumeJobResult } from '../jobs/monitor';
 import { getVoicePresets } from '../settings/settings.service';
 import { z } from 'zod';
 
@@ -385,7 +386,7 @@ router.delete('/generated/:id', (async (_req, res) => {
     res.status(404).json({ error: 'Generated document not found' });
     return;
   }
-  res.status(204).send();
+  res.json({ ok: true });
 }) as RequestHandler);
 
 /**
@@ -472,6 +473,74 @@ router.get('/cover-letter/status', (async (_req, res) => {
   }
   const inFlight = isGeneratingInFlight(req.user!.id, resumeId, jobId, voiceId, length);
   res.json({ inFlight });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/tailor/result/:runId
+ * Get the result of a background tailoring job by runId
+ */
+router.get('/tailor/result/:runId', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { runId } = req.params;
+  const job = getJobByRunId(runId);
+
+  if (!job) {
+    res.status(404).json({ error: 'Job not found or result expired' });
+    return;
+  }
+
+  if (job.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Not authorized to access this job' });
+    return;
+  }
+
+  if (job.status === 'pending' || job.status === 'running') {
+    res.json({ status: job.status, runId });
+    return;
+  }
+
+  // Job completed or failed - consume and return result
+  const consumedJob = consumeJobResult(runId);
+  if (job.status === 'failed') {
+    res.status(500).json({ status: 'failed', runId, error: job.error });
+    return;
+  }
+
+  res.json({ status: 'completed', runId, result: consumedJob?.result });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/cover-letter/result/:runId
+ * Get the result of a background cover letter generation job by runId
+ */
+router.get('/cover-letter/result/:runId', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { runId } = req.params;
+  const job = getJobByRunId(runId);
+
+  if (!job) {
+    res.status(404).json({ error: 'Job not found or result expired' });
+    return;
+  }
+
+  if (job.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Not authorized to access this job' });
+    return;
+  }
+
+  if (job.status === 'pending' || job.status === 'running') {
+    res.json({ status: job.status, runId });
+    return;
+  }
+
+  // Job completed or failed - consume and return result
+  const consumedJob = consumeJobResult(runId);
+  if (job.status === 'failed') {
+    res.status(500).json({ status: 'failed', runId, error: job.error });
+    return;
+  }
+
+  res.json({ status: 'completed', runId, result: consumedJob?.result });
 }) as RequestHandler);
 
 /**

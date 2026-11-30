@@ -3,7 +3,7 @@ const require = createRequire(import.meta.url);
 
 import mongoose from 'mongoose';
 import { GridFSBucket, type Db } from 'mongodb';
-import { ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE } from './resume.model';
+import { ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument, type OriginalDocumentDoc } from '../documents/document.model';
 import { Job, type JobDoc } from '../jobs/job.model';
 import { MatchReport, type MatchReportDoc } from '../ai/ai.model';
@@ -93,12 +93,20 @@ export interface GeneratedCoverLetterResponse {
 
 /** Initialize default system templates for a user */
 export async function ensureDefaultTemplates(ownerId: string): Promise<void> {
-  // Resume template
-  const existingResume = await ResumeTemplate.findOne({ ownerId, isSystem: true });
+  // Resume templates - create both ATS Standard and Professional Two-Column
+  const existingResume = await ResumeTemplate.findOne({ ownerId, isSystem: true, name: 'ATS Standard' });
   if (!existingResume) {
     await ResumeTemplate.create({
       ownerId: new mongoose.Types.ObjectId(ownerId),
       ...DEFAULT_RESUME_TEMPLATE,
+    });
+  }
+
+  const existingProfessional = await ResumeTemplate.findOne({ ownerId, isSystem: true, name: 'Professional Two-Column' });
+  if (!existingProfessional) {
+    await ResumeTemplate.create({
+      ownerId: new mongoose.Types.ObjectId(ownerId),
+      ...PROFESSIONAL_RESUME_TEMPLATE,
     });
   }
 
@@ -649,7 +657,7 @@ Write the cover letter.`;
 }
 
 /** Build HTML from template and canonical data */
-function buildHtml(templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc, canonicalContent: CanonicalResume | CanonicalCoverLetter): string {
+export function buildHtml(templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc, canonicalContent: CanonicalResume | CanonicalCoverLetter): string {
   const html = templateDoc.htmlTemplate;
   const css = templateDoc.cssTemplate;
 
@@ -684,13 +692,327 @@ async function exportHtmlToPdfWrapper(html: string, options?: { margins?: { top:
   return exportHtmlToPdf(html, options);
 }
 
-/** Export HTML to DOCX (basic implementation using mammoth-compatible HTML) */
-async function exportHtmlToDocx(html: string): Promise<Buffer> {
-  // For now, we'll use a simple approach - convert HTML to DOCX via a basic conversion
-  // In production, you might want to use a more robust library like docx or html-to-docx
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel } = await import('docx');
+/** Export canonical resume to DOCX using the docx package */
+async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<Buffer> {
+  const { Document, Packer, Paragraph, TextRun, HeadingLevel, TabStopType, AlignmentType, BorderStyle, Table, TableRow, TableCell, WidthType } = await import('docx');
 
-  // This is a simplified conversion - in practice you'd parse the HTML more carefully
+  const children: any[] = [];
+
+  // Helper to add a heading - use the HeadingLevel enum values directly
+  const addHeading = (text: string, level: 'Title' | 'Heading1' | 'Heading2' | 'Heading3' | 'Heading4' | 'Heading5' | 'Heading6' = HeadingLevel.HEADING_1) => {
+    children.push(new Paragraph({
+      text,
+      heading: level,
+      spacing: { before: 240, after: 120 },
+    }));
+  };
+
+  // Helper to add a paragraph
+  const addParagraph = (text: string, options?: { bold?: boolean; italics?: boolean; size?: number; spacingBefore?: number; spacingAfter?: number }) => {
+    children.push(new Paragraph({
+      children: [new TextRun({ text, bold: options?.bold, italics: options?.italics, size: options?.size ?? 24 })],
+      spacing: { before: options?.spacingBefore ?? 0, after: options?.spacingAfter ?? 120 },
+    }));
+  };
+
+  // Helper to add a bullet point
+  const addBullet = (text: string, indentLevel = 0) => {
+    children.push(new Paragraph({
+      children: [new TextRun({ text, size: 24 })],
+      bullet: { level: indentLevel },
+      spacing: { before: 60, after: 60 },
+      indent: { left: 720 + indentLevel * 360, hanging: 360 },
+    }));
+  };
+
+  // Helper to add a key-value line
+  const addKeyValue = (key: string, value: string) => {
+    children.push(new Paragraph({
+      children: [
+        new TextRun({ text: key + ': ', bold: true, size: 24 }),
+        new TextRun({ text: value, size: 24 }),
+      ],
+      spacing: { before: 40, after: 40 },
+    }));
+  };
+
+  // Name
+  if (canonical.basics.name) {
+    children.push(new Paragraph({
+      children: [new TextRun({ text: canonical.basics.name, bold: true, size: 36 })],
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 60 },
+    }));
+  }
+
+  // Contact info
+  const contactParts: string[] = [];
+  if (canonical.basics.email) contactParts.push(canonical.basics.email);
+  if (canonical.basics.phone) contactParts.push(canonical.basics.phone);
+  if (canonical.basics.location) contactParts.push(canonical.basics.location);
+  if (canonical.basics.linkedin) contactParts.push(canonical.basics.linkedin);
+  if (canonical.basics.github) contactParts.push(canonical.basics.github);
+  if (canonical.basics.website) contactParts.push(canonical.basics.website);
+
+  if (contactParts.length > 0) {
+    children.push(new Paragraph({
+      children: [new TextRun({ text: contactParts.join('  |  '), size: 22, color: '666666' })],
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 240 },
+    }));
+  }
+
+  // Summary
+  if (canonical.basics.summary) {
+    addHeading('Summary', HeadingLevel.HEADING_2);
+    addParagraph(canonical.basics.summary);
+  }
+
+  // Skills
+  if (canonical.skills && canonical.skills.length > 0) {
+    addHeading('Skills', HeadingLevel.HEADING_2);
+    const skillsByCategory = canonical.skills.reduce((acc, skill) => {
+      const cat = skill.category || 'General';
+      if (!acc[cat]) acc[cat] = [];
+      acc[cat].push(skill.name + (skill.level ? ` (${skill.level})` : ''));
+      return acc;
+    }, {} as Record<string, string[]>);
+
+    for (const [category, skills] of Object.entries(skillsByCategory)) {
+      if (category !== 'General') {
+        addParagraph(category, { bold: true, size: 22 });
+      }
+      skills.forEach(skill => addBullet(skill));
+    }
+  }
+
+  // Experience
+  if (canonical.experience && canonical.experience.length > 0) {
+    addHeading('Experience', HeadingLevel.HEADING_2);
+
+    for (const exp of canonical.experience) {
+      // Job title and company
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: exp.title, bold: true, size: 26 }),
+          new TextRun({ text: `  |  ${exp.company}`, size: 24, color: '333333' }),
+        ],
+        spacing: { before: 120, after: 40 },
+      }));
+
+      // Location and dates
+      const metaParts: string[] = [];
+      if (exp.location) metaParts.push(exp.location);
+      const startDate = exp.startDate || '';
+      const endDate = exp.current ? 'Present' : (exp.endDate || '');
+      if (startDate || endDate) metaParts.push(`${startDate} - ${endDate}`);
+      if (metaParts.length > 0) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: metaParts.join('  |  '), size: 22, color: '666666' })],
+          spacing: { before: 0, after: 40 },
+        }));
+      }
+
+      // Description
+      if (exp.description) {
+        addParagraph(exp.description, { spacingBefore: 60, spacingAfter: 60 });
+      }
+
+      // Highlights (bullets)
+      if (exp.highlights && exp.highlights.length > 0) {
+        exp.highlights.forEach(bullet => addBullet(bullet));
+      }
+
+      // Technologies
+      if (exp.technologies && exp.technologies.length > 0) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: `Technologies: ${exp.technologies.join(', ')}`, italics: true, size: 22, color: '666666' })],
+          spacing: { before: 60, after: 40 },
+        }));
+      }
+    }
+  }
+
+  // Projects
+  if (canonical.projects && canonical.projects.length > 0) {
+    addHeading('Projects', HeadingLevel.HEADING_2);
+
+    for (const proj of canonical.projects) {
+      children.push(new Paragraph({
+        children: [new TextRun({ text: proj.name, bold: true, size: 26 })],
+        spacing: { before: 120, after: 40 },
+      }));
+
+      if (proj.description) {
+        addParagraph(proj.description, { spacingBefore: 60, spacingAfter: 60 });
+      }
+
+      if (proj.highlights && proj.highlights.length > 0) {
+        proj.highlights.forEach(bullet => addBullet(bullet));
+      }
+
+      if (proj.technologies && proj.technologies.length > 0) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: `Technologies: ${proj.technologies.join(', ')}`, italics: true, size: 22, color: '666666' })],
+          spacing: { before: 60, after: 40 },
+        }));
+      }
+
+      if (proj.url) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: proj.url, size: 22, color: '2d2d2d' })],
+          spacing: { before: 40, after: 40 },
+        }));
+      }
+    }
+  }
+
+  // Education
+  if (canonical.education && canonical.education.length > 0) {
+    addHeading('Education', HeadingLevel.HEADING_2);
+
+    for (const edu of canonical.education) {
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: edu.degree, bold: true, size: 26 }),
+          new TextRun({ text: `, ${edu.institution}`, size: 24 }),
+        ],
+        spacing: { before: 120, after: 40 },
+      }));
+
+      const eduMeta: string[] = [];
+      if (edu.fieldOfStudy) eduMeta.push(edu.fieldOfStudy);
+      if (edu.location) eduMeta.push(edu.location);
+      if (edu.startDate || edu.endDate) eduMeta.push(`${edu.startDate || ''} - ${edu.endDate || ''}`);
+      if (edu.gpa) eduMeta.push(`GPA: ${edu.gpa}`);
+      if (eduMeta.length > 0) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: eduMeta.join('  |  '), size: 22, color: '666666' })],
+          spacing: { before: 40, after: 40 },
+        }));
+      }
+
+      if (edu.highlights && edu.highlights.length > 0) {
+        edu.highlights.forEach(bullet => addBullet(bullet));
+      }
+    }
+  }
+
+  // Certifications
+  if (canonical.certifications && canonical.certifications.length > 0) {
+    addHeading('Certifications', HeadingLevel.HEADING_2);
+    for (const cert of canonical.certifications) {
+      const certParts = [cert.name, cert.issuer];
+      if (cert.date) certParts.push(cert.date);
+      addParagraph(certParts.join(' — '), { spacingBefore: 60, spacingAfter: 60 });
+      if (cert.url) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: cert.url, size: 22, color: '2d2d2d' })],
+          spacing: { before: 40, after: 40 },
+        }));
+      }
+    }
+  }
+
+  // Languages
+  if (canonical.languages && canonical.languages.length > 0) {
+    addHeading('Languages', HeadingLevel.HEADING_2);
+    for (const lang of canonical.languages) {
+      const langText = lang.language + (lang.proficiency ? ` (${lang.proficiency})` : '');
+      addBullet(langText);
+    }
+  }
+
+  // Create document
+  const doc = new Document({
+    sections: [{
+      properties: {
+        page: {
+          margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 }, // 1 inch margins
+        },
+      },
+      children,
+    }],
+  });
+
+  return Packer.toBuffer(doc);
+}
+
+/** Export canonical cover letter to DOCX */
+async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter): Promise<Buffer> {
+  const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } = await import('docx');
+
+  const children: any[] = [];
+
+  type Alignment = 'start' | 'center' | 'end' | 'left' | 'right' | 'both' | 'distribute' | 'mediumKashida' | 'highKashida' | 'lowKashida' | 'thaiDistribute' | 'numTab';
+
+  const addParagraph = (text: string, options?: { bold?: boolean; italics?: boolean; size?: number; spacingBefore?: number; spacingAfter?: number; alignment?: Alignment }) => {
+    children.push(new Paragraph({
+      children: [new TextRun({ text, bold: options?.bold, italics: options?.italics, size: options?.size ?? 24 })],
+      alignment: options?.alignment,
+      spacing: { before: options?.spacingBefore ?? 0, after: options?.spacingAfter ?? 240 },
+    }));
+  };
+
+  // Sender info
+  if (letter.header.senderName) {
+    addParagraph(letter.header.senderName, { bold: true, size: 28, spacingAfter: 60 });
+  }
+  if (letter.header.senderEmail) addParagraph(letter.header.senderEmail, { size: 22, spacingAfter: 40 });
+  if (letter.header.senderPhone) addParagraph(letter.header.senderPhone, { size: 22, spacingAfter: 40 });
+  if (letter.header.senderLocation) addParagraph(letter.header.senderLocation, { size: 22, spacingAfter: 240 });
+
+  // Date
+  if (letter.header.date) {
+    addParagraph(letter.header.date, { size: 22, spacingAfter: 240 });
+  }
+
+  // Recipient info
+  if (letter.header.recipientName) addParagraph(letter.header.recipientName, { size: 22, spacingAfter: 40 });
+  if (letter.header.recipientTitle) addParagraph(letter.header.recipientTitle, { size: 22, spacingAfter: 40 });
+  addParagraph(letter.header.companyName, { size: 22, spacingAfter: 40 });
+  if (letter.header.companyAddress) addParagraph(letter.header.companyAddress, { size: 22, spacingAfter: 240 });
+
+  // Salutation
+  if (letter.salutation) {
+    addParagraph(letter.salutation, { bold: true, size: 24, spacingAfter: 240 });
+  }
+
+  // Body
+  if (letter.body && letter.body.length > 0) {
+    for (const para of letter.body) {
+      addParagraph(para, { size: 24, spacingAfter: 240, alignment: 'both' });
+    }
+  }
+
+  // Closing
+  if (letter.closing) {
+    addParagraph(letter.closing, { size: 24, spacingAfter: 480 });
+  }
+
+  // Signature
+  if (letter.signature) {
+    addParagraph(letter.signature, { bold: true, size: 24 });
+  }
+
+  const doc = new Document({
+    sections: [{
+      properties: {
+        page: {
+          margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 },
+        },
+      },
+      children,
+    }],
+  });
+
+  return Packer.toBuffer(doc);
+}
+
+/** Export HTML to DOCX (kept for backwards compatibility - now uses canonical export) */
+async function exportHtmlToDocx(html: string): Promise<Buffer> {
+  // Fallback: create a minimal document with the HTML content
+  const { Document, Packer, Paragraph, TextRun } = await import('docx');
   const doc = new Document({
     sections: [{
       properties: {},
@@ -701,7 +1023,6 @@ async function exportHtmlToDocx(html: string): Promise<Buffer> {
       ],
     }],
   });
-
   return Packer.toBuffer(doc);
 }
 

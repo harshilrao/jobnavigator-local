@@ -1,14 +1,16 @@
 import mongoose from 'mongoose';
-import { CoverLetter, type CoverLetterDoc, type CanonicalCoverLetter } from '../resume.model';
+import { CoverLetter, GeneratedDocument, CoverLetterTemplate, type CoverLetterDoc, type CanonicalCoverLetter } from '../resume.model';
 import { Resume, type CanonicalResume } from '../resume.model';
 import { Persona, type PersonaDoc } from '../../persona/persona.model';
 import { Job, type JobDoc } from '../../jobs/job.model';
+import { OriginalDocument, type OriginalDocumentDoc } from '../../documents/document.model';
 import { getSetting } from '../../settings/settings.service';
 import { SETTING_KEYS } from '../../settings/settings.model';
-import { launchBackgroundJob } from '../../jobs/monitor';
-import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMFeature } from '../../ai/llm';
+import { launchBackgroundJob, isScopeInFlight } from '../../jobs/monitor';
+import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMFeature, type LLMConfig } from '../../../modules/ai/llm/llmClient';
 import { resolveVoiceInstruction } from '../../settings/settings.service';
 import { fence } from './promptUtils';
+import { CanonicalResumeSchema } from '@jobnavigator/shared';
 
 /** Cover letter output schema (matches remote) */
 export interface CoverLetterOutput {
@@ -43,12 +45,14 @@ const LENGTH_INSTRUCTIONS: Record<'concise' | 'standard' | 'detailed', string> =
 };
 
 /**
- * Get the base resume content (either from Resume or Persona)
+ * Get the base resume content (from OriginalDocument, Resume, or Persona)
+ * Returns { resume, fromPersona, resumeName, source }
+ * source: 'original' | 'resume' | 'persona'
  */
 async function getBaseResumeContent(
   ownerId: string,
   resumeId: string
-): Promise<{ resume: CanonicalResume; fromPersona: boolean; resumeName: string }> {
+): Promise<{ resume: CanonicalResume; fromPersona: boolean; resumeName: string; source: 'original' | 'resume' | 'persona' }> {
   if (resumeId === 'persona') {
     const persona = await Persona.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId) }).lean();
     if (!persona || !persona.resumeContent) {
@@ -58,9 +62,25 @@ async function getBaseResumeContent(
       resume: persona.resumeContent as CanonicalResume,
       fromPersona: true,
       resumeName: 'Persona Base Resume',
+      source: 'persona',
     };
   }
 
+  // Check OriginalDocument first (where uploaded resumes live)
+  const originalDoc = await OriginalDocument.findOne({ _id: resumeId, ownerId, deletedAt: { $exists: false } }).lean();
+  if (originalDoc && originalDoc.extractedText) {
+    // Extract canonical resume from original document text
+    const config = await getLLMConfig(ownerId, 'cv_tailor');
+    const canonicalResume = await extractCanonicalResume(config, originalDoc.extractedText);
+    return {
+      resume: canonicalResume,
+      fromPersona: false,
+      resumeName: originalDoc.originalFilename,
+      source: 'original',
+    };
+  }
+
+  // Fall back to Resume collection (tailored/base resumes)
   const resume = await Resume.findOne({ _id: resumeId, ownerId }).lean();
   if (!resume) {
     throw new Error('Base resume not found');
@@ -69,6 +89,66 @@ async function getBaseResumeContent(
     resume: resume.jsonData as CanonicalResume,
     fromPersona: false,
     resumeName: resume.name,
+    source: 'resume',
+  };
+}
+
+/**
+ * Extract canonical resume from original resume text using AI
+ */
+async function extractCanonicalResume(
+  config: LLMConfig,
+  resumeText: string
+): Promise<CanonicalResume> {
+  const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
+NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
+If information is not present in the resume text, omit the field or use empty arrays.
+Return ONLY valid JSON matching the CanonicalResume schema.
+
+Schema:
+{
+  "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
+  "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
+  "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
+  "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
+  "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
+  "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
+}`;
+
+  const userPrompt = `RESUME TEXT:
+---
+${resumeText}
+---
+Extract the canonical resume JSON.`;
+
+  const messages: LLMMessage[] = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ];
+
+  const result = await callLLMWithJson<CanonicalResume>(messages, config, { temperature: 0.1, maxTokens: 4000 });
+  return applyCanonicalResumeDefaults(result);
+}
+
+function applyCanonicalResumeDefaults(resume: Partial<CanonicalResume>): CanonicalResume {
+  return {
+    basics: {
+      name: resume.basics?.name || '',
+      email: resume.basics?.email,
+      phone: resume.basics?.phone,
+      location: resume.basics?.location,
+      linkedin: resume.basics?.linkedin,
+      github: resume.basics?.github,
+      website: resume.basics?.website,
+      summary: resume.basics?.summary,
+    },
+    skills: resume.skills || [],
+    experience: resume.experience || [],
+    education: resume.education || [],
+    projects: resume.projects || [],
+    certifications: resume.certifications || [],
+    languages: resume.languages || [],
   };
 }
 
@@ -191,13 +271,14 @@ function convertToCanonicalCoverLetter(
 /**
  * Background implementation for cover letter generation
  */
-async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Promise<{ coverLetterId: string }> {
+async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Promise<{ coverLetterId: string; generatedDocumentId: string }> {
   const { resumeId, jobId, jdText, voiceId, length, ownerId, runId } = input;
 
   console.log(`[CoverLetter] Starting run ${runId} for ${resumeId} -> ${jobId || 'freeform'}`);
 
   // Get base resume content
-  const { resume: baseResume, fromPersona, resumeName } = await getBaseResumeContent(ownerId, resumeId);
+  const { resume: baseResume, fromPersona, resumeName, source } = await getBaseResumeContent(ownerId, resumeId);
+  console.log(`[CoverLetter] Resume source: ${source}`);
 
   // Get job description
   const { jdText: resolvedJd, jobTitle, company, jobId: resolvedJobId } = await getJobDescription(ownerId, jobId, jdText);
@@ -249,11 +330,13 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
   canonicalCoverLetter.length = length;
 
   // Create new CoverLetter document
+  // If source is 'original', resumeId is an OriginalDocument ID, not a Resume ID
+  const coverLetterResumeId = source === 'resume' ? new mongoose.Types.ObjectId(resumeId) : undefined;
   const coverLetterDoc = await CoverLetter.create({
     ownerId: new mongoose.Types.ObjectId(ownerId),
     name: `Cover Letter: ${resumeName} for ${jobTitle || company || 'Custom Job'}`,
     jobId: resolvedJobId && resolvedJobId !== 'freeform' ? new mongoose.Types.ObjectId(resolvedJobId) : undefined,
-    resumeId: resumeId === 'persona' ? undefined : new mongoose.Types.ObjectId(resumeId),
+    resumeId: coverLetterResumeId,
     fromPersona,
     template: 'Professional Standard',
     pageFormat: 'A4',
@@ -264,7 +347,35 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
 
   console.log(`[CoverLetter] Completed run ${runId}, created cover letter ${coverLetterDoc._id}`);
 
-  return { coverLetterId: coverLetterDoc._id.toString() };
+  // Create GeneratedDocument entry for frontend compatibility
+  let templateDoc = await CoverLetterTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isDefault: true });
+  if (!templateDoc) {
+    templateDoc = await CoverLetterTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isSystem: true });
+  }
+  if (!templateDoc) {
+    templateDoc = await CoverLetterTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId) });
+  }
+
+  let generatedDocumentId: string;
+  if (templateDoc && resolvedJobId && resolvedJobId !== 'freeform') {
+    const generated = await GeneratedDocument.create({
+      ownerId: new mongoose.Types.ObjectId(ownerId),
+      jobId: new mongoose.Types.ObjectId(resolvedJobId),
+      originalResumeId: source === 'original' ? new mongoose.Types.ObjectId(resumeId) : new mongoose.Types.ObjectId(coverLetterDoc._id),
+      matchReportId: undefined,
+      type: 'cover-letter',
+      status: 'draft',
+      canonicalContent: canonicalCoverLetter,
+      templateId: templateDoc._id,
+      templateName: templateDoc.name,
+    });
+    generatedDocumentId = generated._id.toString();
+    console.log(`[CoverLetter] Created GeneratedDocument ${generatedDocumentId}`);
+  } else {
+    generatedDocumentId = coverLetterDoc._id.toString();
+  }
+
+  return { coverLetterId: coverLetterDoc._id.toString(), generatedDocumentId };
 }
 
 /**
@@ -305,5 +416,5 @@ export async function launchGenerateCoverLetter(params: {
  */
 export function isGeneratingInFlight(ownerId: string, resumeId: string, jobId?: string, voiceId?: string, length?: string): boolean {
   const scopeKey = `${resumeId}:${jobId || 'freeform'}:${voiceId || 'default'}:${length || 'standard'}`;
-  return require('../../jobs/monitor').isScopeInFlight('generate_cover_letter', scopeKey, ownerId);
+  return isScopeInFlight('generate_cover_letter', scopeKey, ownerId);
 }

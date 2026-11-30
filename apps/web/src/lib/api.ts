@@ -1046,6 +1046,121 @@ export async function generateCoverLetter(input: GenerateCoverLetterInput): Prom
   }, getAuthToken());
 }
 
+// ===== Async / Background Job API (Phase 6R.2) =====
+
+export interface TailorResumeAsyncInput {
+  baseResumeId: string; // Resume ID or "persona"
+  jobId?: string;
+  jdText?: string;
+}
+
+export interface TailorResumeAsyncResponse {
+  runId: string;
+  deduplicated: boolean;
+}
+
+export interface CoverLetterAsyncInput {
+  resumeId: string; // Resume ID or "persona"
+  jobId?: string;
+  jdText?: string;
+  voiceId?: string;
+  length?: 'concise' | 'standard' | 'detailed';
+}
+
+export interface CoverLetterAsyncResponse {
+  runId: string;
+  deduplicated: boolean;
+}
+
+export interface JobStatusResponse {
+  inFlight: boolean;
+}
+
+export interface JobResultResponse<T> {
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  runId: string;
+  result?: T;
+  error?: string;
+}
+
+/** Launch background resume tailoring (returns runId immediately) */
+export async function tailorResumeAsync(input: TailorResumeAsyncInput): Promise<TailorResumeAsyncResponse> {
+  return fetchJson<TailorResumeAsyncResponse>('/api/resumes/tailor/async', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }, getAuthToken());
+}
+
+/** Check if resume tailoring is in-flight for a scope */
+export async function checkTailorStatus(baseResumeId: string, jobId?: string): Promise<JobStatusResponse> {
+  const params = new URLSearchParams();
+  params.set('baseResumeId', baseResumeId);
+  if (jobId) params.set('jobId', jobId);
+  return fetchJson<JobStatusResponse>(`/api/resumes/tailor/status?${params.toString()}`, undefined, getAuthToken());
+}
+
+/** Get the result of a background tailoring job by runId */
+export async function getTailorResult(runId: string): Promise<JobResultResponse<TailoredResumeResponse>> {
+  return fetchJson<JobResultResponse<TailoredResumeResponse>>(`/api/resumes/tailor/result/${encodeURIComponent(runId)}`, undefined, getAuthToken());
+}
+
+/** Launch background cover letter generation (returns runId immediately) */
+export async function generateCoverLetterAsync(input: CoverLetterAsyncInput): Promise<CoverLetterAsyncResponse> {
+  return fetchJson<CoverLetterAsyncResponse>('/api/resumes/cover-letter/async', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }, getAuthToken());
+}
+
+/** Check if cover letter generation is in-flight for a scope */
+export async function checkCoverLetterStatus(resumeId: string, jobId?: string, voiceId?: string, length?: string): Promise<JobStatusResponse> {
+  const params = new URLSearchParams();
+  params.set('resumeId', resumeId);
+  if (jobId) params.set('jobId', jobId);
+  if (voiceId) params.set('voiceId', voiceId);
+  if (length) params.set('length', length);
+  return fetchJson<JobStatusResponse>(`/api/resumes/cover-letter/status?${params.toString()}`, undefined, getAuthToken());
+}
+
+/** Get the result of a background cover letter job by runId */
+export async function getCoverLetterResult(runId: string): Promise<JobResultResponse<GeneratedCoverLetterResponse>> {
+  return fetchJson<JobResultResponse<GeneratedCoverLetterResponse>>(`/api/resumes/cover-letter/result/${encodeURIComponent(runId)}`, undefined, getAuthToken());
+}
+
+/** Poll a background job until completion (with timeout and interval) */
+export async function pollJobResult<T>(
+  getResult: (runId: string) => Promise<JobResultResponse<T>>,
+  runId: string,
+  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string) => void }
+): Promise<JobResultResponse<T>> {
+  const intervalMs = options?.intervalMs ?? 2000;
+  const timeoutMs = options?.timeoutMs ?? 600000; // 10 minutes default (Ollama multi-stage pipeline can take longer)
+  const startTime = Date.now();
+
+  while (true) {
+    const elapsed = Date.now() - startTime;
+    if (elapsed > timeoutMs) {
+      throw new Error(`Job polling timed out after ${timeoutMs}ms`);
+    }
+
+    const response = await getResult(runId);
+
+    if (options?.onProgress) {
+      options.onProgress(response.status);
+    }
+
+    if (response.status === 'completed') {
+      return response;
+    }
+    if (response.status === 'failed') {
+      return response;
+    }
+
+    // Wait before next poll
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+  }
+}
+
 export async function approveGeneratedDocument(id: string): Promise<GeneratedDocumentView> {
   return fetchJson<GeneratedDocumentView>(`/api/resumes/generated/${encodeURIComponent(id)}/approve`, {
     method: 'POST',

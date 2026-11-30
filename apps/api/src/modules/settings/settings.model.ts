@@ -49,7 +49,9 @@ export const SETTING_KEYS = {
   CV_TAILOR_ANALYZE_PROMPT: 'cv_tailor_analyze_prompt',
   CV_TAILOR_REWRITE_PROMPT: 'cv_tailor_rewrite_prompt',
   CV_TAILOR_ATS_PROMPT: 'cv_tailor_ats_prompt',
+  CV_TAILOR_ATS_CORRECTION_PROMPT: 'cv_tailor_ats_correction_prompt',
   CV_TAILOR_MULTI_STAGE: 'cv_tailor_multi_stage', // 'true' | 'false'
+  CV_TAILOR_ATS_CORRECTION: 'cv_tailor_ats_correction', // 'true' | 'false'
 
   // Tailoring behavior
   TAILOR_AUTO_QUICK_SCORE: 'tailor_auto_quick_score', // 'off' | 'light' | 'full'
@@ -125,13 +127,43 @@ Return ONLY valid JSON with this schema:
 }`,
   [SETTING_KEYS.CV_TAILOR_ATS_PROMPT]: `Act as a strict Applicant Tracking System bot. Aggressively scan my updated resume against the original job description. Flag anything that would get me rejected: missing keywords, formatting issues, inconsistent date formats, vague bullet points, or anything that doesn't align with the job requirements. Be harsh — I want to fix everything before I submit.
 
-Return ONLY valid JSON with this schema:
+Return ONLY valid JSON with this exact schema (no extra fields, no markdown, no code fences):
 {
-  "atsScore": number,
+  "formatScore": 0,
+  "keywordScore": 0,
+  "semanticScore": 0,
+  "overallScore": 0,
   "flags": [
-    { "type": "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment", "severity": "critical" | "warning" | "info", "message": "string", "location": "string" }
+    { "type": "missing_keyword", "severity": "critical", "message": "string", "location": "string" }
   ],
   "recommendations": ["string"]
-}`,
+}
+
+Allowed values:
+- type: "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment"
+- severity: "critical" | "warning" | "info"
+
+Scores are 0-100 integers. overallScore = weighted average (format 20%, keyword 40%, semantic 40%).`,
+  [SETTING_KEYS.CV_TAILOR_ATS_CORRECTION_PROMPT]: `You are an expert resume editor. Fix the following ATS issues in the resume while maintaining authenticity. Do NOT invent experience, skills, or facts not present in the original resume.
+
+ISSUES TO FIX:
+{{issues}}
+
+Return ONLY valid JSON with this exact schema (no extra fields, no markdown, no code fences):
+{
+  "resume": {
+    "basics": { "name": "", "email": "", "phone": "", "location": "", "linkedin": "", "github": "", "website": "", "summary": "" },
+    "skills": [{ "name": "", "category": "", "level": "intermediate", "evidence": "" }],
+    "experience": [{ "company": "", "title": "", "location": "", "startDate": "", "endDate": "", "current": false, "description": "", "highlights": [], "technologies": [] }],
+    "education": [{ "institution": "", "degree": "", "fieldOfStudy": "", "location": "", "startDate": "", "endDate": "", "gpa": "", "highlights": [] }],
+    "projects": [{ "name": "", "description": "", "highlights": [], "technologies": [], "url": "" }],
+    "certifications": [{ "name": "", "issuer": "", "date": "", "url": "" }],
+    "languages": [{ "language": "", "proficiency": "native" }]
+  },
+  "changesMade": ["string"]
+}
+
+All fields are required. Use empty strings/arrays for missing data. levels: "beginner" | "intermediate" | "advanced" | "expert". proficiency: "native" | "fluent" | "conversational" | "basic". endDate: ISO date or "present". current: boolean.`,
   [SETTING_KEYS.CV_TAILOR_MULTI_STAGE]: 'true',
+  [SETTING_KEYS.CV_TAILOR_ATS_CORRECTION]: 'true',
 };

@@ -32,6 +32,10 @@ export interface InFlightJob {
   targetJobId?: string;
   startedAt: Date;
   meta?: Record<string, unknown>;
+  status: JobStatus;
+  completedAt?: Date;
+  error?: string;
+  result?: unknown;
 }
 
 /** Semaphore configuration */
@@ -44,7 +48,7 @@ const SEMAPHORE_LIMITS: Record<JobType, number> = {
 /** Active semaphores by job type */
 const semaphores: Map<JobType, { current: number; waiting: Array<() => void> }> = new Map();
 
-/** In-flight jobs tracker */
+/** In-flight jobs tracker (includes completed jobs for result retrieval) */
 const inFlightJobs = new Map<string, InFlightJob>();
 
 /** Event emitter for job updates */
@@ -136,6 +140,7 @@ export async function launchBackgroundJob<
     targetJobId: params.targetJobId,
     startedAt: new Date(),
     meta: params.meta,
+    status: 'pending',
   };
   inFlightJobs.set(runId, inFlight);
 
@@ -166,22 +171,34 @@ async function runJobBackground<TArgs extends Record<string, unknown>, TResult>(
     // Update status to running
     const job = inFlightJobs.get(runId);
     if (job) {
-      // We don't persist status to DB here - that's the job's responsibility
+      job.status = 'running';
       jobEvents.emit('running', { runId, jobType, scopeKey, ownerId });
     }
 
     // Execute the job function
     const result = await func(funcArgs);
 
-    // Mark completed
+    // Store result and mark completed
+    const completedJob = inFlightJobs.get(runId);
+    if (completedJob) {
+      completedJob.status = 'completed';
+      completedJob.completedAt = new Date();
+      completedJob.result = result;
+    }
     jobEvents.emit('completed', { runId, jobType, scopeKey, ownerId, result });
 
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
+    const failedJob = inFlightJobs.get(runId);
+    if (failedJob) {
+      failedJob.status = 'failed';
+      failedJob.completedAt = new Date();
+      failedJob.error = err.message;
+    }
     jobEvents.emit('failed', { runId, jobType, scopeKey, ownerId, error: err.message });
   } finally {
-    // Clean up
-    inFlightJobs.delete(runId);
+    // Release semaphore but keep job in map for result retrieval
+    // Job will be cleaned up after result is fetched or after TTL
     releaseSemaphore(jobType);
     jobEvents.emit('finished', { runId, jobType, scopeKey, ownerId });
   }
@@ -220,6 +237,36 @@ export function getSemaphoreStatus(): Record<JobType, { current: number; limit: 
     };
   }
   return status;
+}
+
+/** Get job by runId (includes completed/failed jobs for result retrieval) */
+export function getJobByRunId(runId: string): InFlightJob | undefined {
+  return inFlightJobs.get(runId);
+}
+
+/** Get and remove job result by runId (consumes the result) */
+export function consumeJobResult(runId: string): InFlightJob | undefined {
+  const job = inFlightJobs.get(runId);
+  if (job && (job.status === 'completed' || job.status === 'failed')) {
+    inFlightJobs.delete(runId);
+    return job;
+  }
+  return job; // Return without deleting if still running
+}
+
+/** Clean up old completed/failed jobs (older than maxAgeMs) */
+export function cleanupOldJobs(maxAgeMs: number = 24 * 60 * 60 * 1000): number {
+  const now = Date.now();
+  let cleaned = 0;
+  for (const [runId, job] of inFlightJobs.entries()) {
+    if ((job.status === 'completed' || job.status === 'failed') && job.completedAt) {
+      if (now - job.completedAt.getTime() > maxAgeMs) {
+        inFlightJobs.delete(runId);
+        cleaned++;
+      }
+    }
+  }
+  return cleaned;
 }
 
 // Initialize on module load
