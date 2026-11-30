@@ -19,11 +19,13 @@ import {
   listGeneratedDocuments,
   getGeneratedDocument,
   deleteGeneratedDocument,
+  getResumeRevisions,
   type ResumeTemplateView,
   type CoverLetterTemplateView,
   type GeneratedDocumentView,
   type TailoredResumeResponse,
   type GeneratedCoverLetterResponse,
+  type ResumeRevisionView,
 } from './resume.service';
 import {
   launchTailorResume,
@@ -387,6 +389,22 @@ router.delete('/generated/:id', (async (_req, res) => {
     return;
   }
   res.json({ ok: true });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/revisions/:resumeId
+ * Get revision history for a tailored resume
+ */
+router.get('/revisions/:resumeId', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { resumeId } = req.params;
+  try {
+    const revisions = await getResumeRevisions(req.user!.id, resumeId);
+    res.json({ revisions });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to fetch revisions';
+    res.status(500).json({ error: message });
+  }
 }) as RequestHandler);
 
 /**

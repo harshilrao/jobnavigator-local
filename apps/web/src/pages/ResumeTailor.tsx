@@ -13,6 +13,7 @@ import {
   checkTailorStatus,
   approveGeneratedDocument,
   exportGeneratedDocument,
+  getResumeRevisions,
   type DocumentView,
   type JobView,
   type MatchReportView,
@@ -21,10 +22,13 @@ import {
   type TailoredResumeResponse,
   type CanonicalResume,
   type TailorResumeAsyncInput,
+  type ResumeRevisionView,
 } from '../lib/api';
 import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
 import { TemplatePreviewSideBySide } from '../components/TemplatePreview';
+import { RevisionHistory } from '../components/RevisionHistory';
+import { StageDetails } from '../components/StageDetails';
 
 interface TailorState {
   step: 'select' | 'preview' | 'approved' | 'polling';
@@ -46,6 +50,12 @@ interface TailorState {
   // Polling state
   pollingRunId?: string;
   pollingProgress?: string;
+  // Revision history
+  revisions?: ResumeRevisionView[];
+  selectedRevision?: ResumeRevisionView;
+  activeTab: 'changes' | 'preview' | 'revisions' | 'html';
+  // Stage details (from tailored response)
+  stages?: TailoredResumeResponse['stages'];
 }
 
 export function ResumeTailorPage() {
@@ -62,6 +72,7 @@ export function ResumeTailorPage() {
     rejectedChanges: new Set(),
     loading: false,
     error: null,
+    activeTab: 'changes',
   });
 
   // Load initial data
@@ -220,6 +231,20 @@ export function ResumeTailorPage() {
       // Use the originalCanonicalResume from the response for comparison
       const originalResume = response.originalCanonicalResume;
 
+      // Fetch revision history if we have a generated document ID
+      // Note: This uses the generatedDocumentId as the resumeId for the revisions API
+      // The backend will walk the Resume.parentId chain (if Resume documents exist)
+      let revisions: ResumeRevisionView[] = [];
+      if (response.generatedDocumentId) {
+        try {
+          const revResult = await getResumeRevisions(response.generatedDocumentId);
+          revisions = revResult.revisions || [];
+        } catch (revErr) {
+          console.warn('[ResumeTailor] Failed to fetch revisions:', revErr);
+          revisions = [];
+        }
+      }
+
       setState(prev => ({
         ...prev,
         step: 'preview',
@@ -231,6 +256,9 @@ export function ResumeTailorPage() {
         originalResume,
         pollingRunId: undefined,
         pollingProgress: undefined,
+        revisions,
+        stages: (response as any).stages,
+        activeTab: 'changes',
       }));
       const totalDuration = Date.now() - startTime;
       console.log('[ResumeTailor] Total handleGenerate completed in', totalDuration, 'ms');
@@ -264,6 +292,14 @@ export function ResumeTailorPage() {
       nextAccepted.delete(index);
       return { ...prev, acceptedChanges: nextAccepted, rejectedChanges: nextRejected };
     });
+  };
+
+  const handleSelectRevision = (revision: ResumeRevisionView) => {
+    setState(prev => ({
+      ...prev,
+      selectedRevision: revision,
+      activeTab: 'preview', // Switch to preview tab to show comparison
+    }));
   };
 
   const handleApprove = async () => {
@@ -553,9 +589,10 @@ export function ResumeTailorPage() {
         </div>
       )}
 
-      {/* Step 2: Preview Changes */}
+      {/* Step 2: Preview Changes (Tabbed Interface) */}
       {state.step === 'preview' && state.tailoredResponse && (
         <div className="space-y-6">
+          {/* Header with tabs */}
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Review Changes</h2>
@@ -630,50 +667,138 @@ export function ResumeTailorPage() {
             </div>
           )}
 
-          {/* Template Preview (live rendered with accepted/rejected changes) */}
-          {state.templateHtml && state.templateCss && state.originalResume && (
-            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
-              <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Live Template Preview</h3>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-                This shows how your resume will look with the selected template. Accepted changes are applied, rejected changes are not.
-              </p>
-              <TemplatePreviewSideBySide
-                originalResume={state.originalResume}
-                tailoredResume={state.tailoredResponse.canonicalResume}
-                htmlTemplate={state.templateHtml}
-                cssTemplate={state.templateCss}
-                originalLabel="Original Resume"
-                tailoredLabel="Tailored Resume (with accepted changes)"
-              />
-            </div>
-          )}
+          {/* Tab Navigation */}
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+            <nav className="flex border-b border-gray-200 dark:border-gray-700 overflow-x-auto" aria-label="Resume review tabs">
+              <button
+                type="button"
+                onClick={() => setState(prev => ({ ...prev, activeTab: 'changes' }))}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                  state.activeTab === 'changes'
+                    ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
+                }`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                Changes
+              </button>
+              <button
+                type="button"
+                onClick={() => setState(prev => ({ ...prev, activeTab: 'preview' }))}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                  state.activeTab === 'preview'
+                    ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
+                }`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setState(prev => ({ ...prev, activeTab: 'revisions' }))}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                  state.activeTab === 'revisions'
+                    ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
+                }`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                Revisions
+              </button>
+              <button
+                type="button"
+                onClick={() => setState(prev => ({ ...prev, activeTab: 'html' }))}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                  state.activeTab === 'html'
+                    ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
+                }`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" /></svg>
+                HTML
+              </button>
+            </nav>
 
-          {/* Diff Viewer */}
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
-            <DiffViewer
-              changes={state.tailoredResponse.changes}
-              onAcceptChange={handleAcceptChange}
-              onRejectChange={handleRejectChange}
-              acceptedIndices={state.acceptedChanges}
-              rejectedIndices={state.rejectedChanges}
-            />
+            {/* Tab Panels */}
+            <div className="p-6">
+              {/* Changes Tab */}
+              {state.activeTab === 'changes' && (
+                <div className="space-y-6">
+                  {/* Diff Viewer */}
+                  <DiffViewer
+                    changes={state.tailoredResponse.changes}
+                    onAcceptChange={handleAcceptChange}
+                    onRejectChange={handleRejectChange}
+                    acceptedIndices={state.acceptedChanges}
+                    rejectedIndices={state.rejectedChanges}
+                  />
+                </div>
+              )}
+
+              {/* Preview Tab */}
+              {state.activeTab === 'preview' && state.templateHtml && state.templateCss && state.originalResume && (
+                <div className="space-y-6">
+                  {/* Stage Details (if available) */}
+                  {state.stages && (
+                    <div className="mb-6">
+                      <StageDetails stages={state.stages} />
+                    </div>
+                  )}
+
+                  {/* Live Template Preview */}
+                  <div>
+                    <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Live Template Preview</h3>
+                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                      This shows how your resume will look with the selected template. Accepted changes are applied, rejected changes are not.
+                    </p>
+                    <TemplatePreviewSideBySide
+                      originalResume={state.originalResume}
+                      tailoredResume={state.tailoredResponse.canonicalResume}
+                      htmlTemplate={state.templateHtml}
+                      cssTemplate={state.templateCss}
+                      originalLabel="Original Resume"
+                      tailoredLabel="Tailored Resume (with accepted changes)"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Revisions Tab */}
+              {state.activeTab === 'revisions' && (
+                <div>
+                  <RevisionHistory
+                    revisions={state.revisions || []}
+                    onSelectRevision={handleSelectRevision}
+                    currentRevisionId={state.tailoredResponse.generatedDocumentId}
+                  />
+                  {state.selectedRevision && (
+                    <div className="mt-6 p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
+                      <h3 className="font-medium text-blue-900 dark:text-blue-100 mb-3">Comparing with Revision</h3>
+                      <p className="text-sm text-blue-700 dark:text-blue-300">
+                        Selected: <strong>{state.selectedRevision.name}</strong> ({new Date(state.selectedRevision.createdAt).toLocaleDateString()})
+                        {state.selectedRevision.jobTitle && <span className="ml-2"> - {state.selectedRevision.jobTitle}</span>}
+                      </p>
+                      <p className="text-sm text-blue-700 dark:text-blue-300 mt-2">
+                        Click "View This Revision" on a revision entry to load it for comparison.
+                        This feature will load the full canonical resume from that revision for side-by-side diffing.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* HTML Preview Tab */}
+              {state.activeTab === 'html' && (
+                <div className="bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 max-h-96 overflow-auto p-4">
+                  <div
+                    className="prose dark:prose-invert max-w-none"
+                    dangerouslySetInnerHTML={{ __html: state.tailoredResponse.htmlPreview }}
+                  />
+                </div>
+              )}
+            </div>
           </div>
-
-          {/* HTML Preview */}
-          <details className="group">
-            <summary className="cursor-pointer font-medium text-gray-900 dark:text-white flex items-center gap-2">
-              <svg className="w-5 h-5 text-gray-500 group-open:rotate-90 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-              </svg>
-              HTML Preview (rendered)
-            </summary>
-            <div className="mt-4 p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 max-h-96 overflow-auto">
-              <div
-                className="prose dark:prose-invert max-w-none"
-                dangerouslySetInnerHTML={{ __html: state.tailoredResponse.htmlPreview }}
-              />
-            </div>
-          </details>
         </div>
       )}
 
@@ -695,6 +820,18 @@ export function ResumeTailorPage() {
               </div>
             </div>
           </div>
+
+          {/* Revision History (if available) */}
+          {(state.revisions && state.revisions.length > 0) && (
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+              <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Revision History</h3>
+              <RevisionHistory
+                revisions={state.revisions}
+                onSelectRevision={handleSelectRevision}
+                currentRevisionId={state.tailoredResponse.generatedDocumentId}
+              />
+            </div>
+          )}
 
           {/* Side-by-side Template Preview */}
           <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">

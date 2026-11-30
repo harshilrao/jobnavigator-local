@@ -3,7 +3,7 @@ const require = createRequire(import.meta.url);
 
 import mongoose from 'mongoose';
 import { GridFSBucket, type Db } from 'mongodb';
-import { ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
+import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument, type OriginalDocumentDoc } from '../documents/document.model';
 import { Job, type JobDoc } from '../jobs/job.model';
 import { MatchReport, type MatchReportDoc } from '../ai/ai.model';
@@ -1383,4 +1383,52 @@ function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView 
     updatedAt: doc.updatedAt.toISOString(),
     exportedAt: doc.exportedAt?.toISOString(),
   };
+}
+
+/** Resume revision view (for revision history) */
+export interface ResumeRevisionView {
+  id: string;
+  name: string;
+  jobId?: string;
+  jobTitle?: string;
+  template: string;
+  createdAt: string;
+  isCurrent: boolean;
+  changesCount?: number;
+  atsScore?: number;
+}
+
+/** Get revision history for a tailored resume (follows parentId chain) */
+export async function getResumeRevisions(ownerId: string, resumeId: string): Promise<ResumeRevisionView[]> {
+  const revisions: ResumeRevisionView[] = [];
+  let currentId: string | undefined = resumeId;
+  let isCurrent = true;
+
+  while (currentId) {
+    const resume = await Resume.findOne({ _id: currentId, ownerId }).lean() as ResumeDoc | null;
+    if (!resume) break;
+
+    // Get job title if available
+    let jobTitle: string | undefined;
+    if (resume.jobId) {
+      const job = await Job.findOne({ _id: resume.jobId, ownerId }).select('title').lean();
+      jobTitle = job?.title;
+    }
+
+    revisions.push({
+      id: resume._id.toString(),
+      name: resume.name,
+      jobId: resume.jobId?.toString(),
+      jobTitle,
+      template: resume.template,
+      createdAt: resume.createdAt.toISOString(),
+      isCurrent,
+      changesCount: resume.suggestedBullets?.length,
+    });
+
+    currentId = resume.parentId?.toString();
+    isCurrent = false;
+  }
+
+  return revisions;
 }

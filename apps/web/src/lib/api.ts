@@ -898,6 +898,52 @@ export interface TailoredResumeResponse {
   generatedDocumentId: string;
   autoScore?: MatchReportOutput;
   tracerLinks?: Record<string, string>;
+  stages?: {
+    analyze?: {
+      fitScore: number;
+      missingKeywords: Array<{ keyword: string; reason: string }>;
+      analysis: string;
+    };
+    rewrite?: {
+      summary: string;
+      experience: Array<{
+        bullets: string[];
+        suggested_bullets: string[];
+        description: string;
+      }>;
+      skills: Record<string, string[]>;
+    };
+    ats?: {
+      formatScore: number;
+      keywordScore: number;
+      semanticScore: number;
+      overallScore: number;
+      flags: Array<{
+        type: string;
+        severity: string;
+        message: string;
+        location: string;
+      }>;
+      recommendations: string[];
+    };
+    corrections?: Array<{
+      pass: number;
+      atsResult: {
+        formatScore: number;
+        keywordScore: number;
+        semanticScore: number;
+        overallScore: number;
+        flags: Array<{
+          type: string;
+          severity: string;
+          message: string;
+          location: string;
+        }>;
+        recommendations: string[];
+      };
+      changesMade: string[];
+    }>;
+  };
 }
 
 export interface GeneratedCoverLetterResponse {
@@ -948,6 +994,18 @@ export interface GeneratedDocumentView {
   createdAt: string;
   updatedAt: string;
   exportedAt?: string;
+}
+
+export interface ResumeRevisionView {
+  id: string;
+  name: string;
+  jobId?: string;
+  jobTitle?: string;
+  template: string;
+  createdAt: string;
+  isCurrent: boolean;
+  changesCount?: number;
+  atsScore?: number;
 }
 
 export interface ExportOptions {
@@ -1194,6 +1252,10 @@ export async function exportGeneratedDocument(
 export async function listGeneratedDocuments(jobId?: string): Promise<GeneratedDocumentView[]> {
   const params = jobId ? `?jobId=${encodeURIComponent(jobId)}` : '';
   return fetchJson<GeneratedDocumentView[]>(`/api/resumes/generated${params}`, undefined, getAuthToken());
+}
+
+export async function getResumeRevisions(resumeId: string): Promise<{ revisions: ResumeRevisionView[] }> {
+  return fetchJson<{ revisions: ResumeRevisionView[] }>(`/api/resumes/revisions/${encodeURIComponent(resumeId)}`, undefined, getAuthToken());
 }
 
 export async function getGeneratedDocument(id: string): Promise<GeneratedDocumentView> {
