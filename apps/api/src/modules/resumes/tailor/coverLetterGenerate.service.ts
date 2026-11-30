@@ -35,6 +35,12 @@ export interface GenerateCoverLetterJobInput {
   length: 'concise' | 'standard' | 'detailed';
   ownerId: string;
   runId: string;
+  // Additional fields from UI
+  recipientName?: string;
+  recipientTitle?: string;
+  companyAddress?: string;
+  instructions?: string;
+  matchReportId?: string;
 }
 
 /** Length instructions */
@@ -272,7 +278,7 @@ function convertToCanonicalCoverLetter(
  * Background implementation for cover letter generation
  */
 async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Promise<{ coverLetterId: string; generatedDocumentId: string }> {
-  const { resumeId, jobId, jdText, voiceId, length, ownerId, runId } = input;
+  const { resumeId, jobId, jdText, voiceId, length, ownerId, runId, recipientName, recipientTitle, companyAddress, instructions, matchReportId } = input;
 
   console.log(`[CoverLetter] Starting run ${runId} for ${resumeId} -> ${jobId || 'freeform'}`);
 
@@ -296,6 +302,12 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
     if (persona?.preferences) {
       preferences = persona.preferences as any;
     }
+  }
+
+  // Add user instructions to preferences if provided
+  if (instructions) {
+    preferences = preferences || {};
+    preferences.customNotes = instructions;
   }
 
   // Get configurable prompt
@@ -328,6 +340,11 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
   const tone = validTones.includes(resolvedVoiceId as any) ? resolvedVoiceId : 'professional';
   canonicalCoverLetter.tone = tone as CanonicalCoverLetter['tone'];
   canonicalCoverLetter.length = length;
+
+  // Set recipient details from UI input
+  if (recipientName) canonicalCoverLetter.header.recipientName = recipientName;
+  if (recipientTitle) canonicalCoverLetter.header.recipientTitle = recipientTitle;
+  if (companyAddress) canonicalCoverLetter.header.companyAddress = companyAddress;
 
   // Create new CoverLetter document
   // If source is 'original', resumeId is an OriginalDocument ID, not a Resume ID
@@ -362,7 +379,7 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
       ownerId: new mongoose.Types.ObjectId(ownerId),
       jobId: new mongoose.Types.ObjectId(resolvedJobId),
       originalResumeId: source === 'original' ? new mongoose.Types.ObjectId(resumeId) : new mongoose.Types.ObjectId(coverLetterDoc._id),
-      matchReportId: undefined,
+      matchReportId: matchReportId ? new mongoose.Types.ObjectId(matchReportId) : undefined,
       type: 'cover-letter',
       status: 'draft',
       canonicalContent: canonicalCoverLetter,
@@ -389,6 +406,11 @@ export async function launchGenerateCoverLetter(params: {
   voiceId?: string;
   length: 'concise' | 'standard' | 'detailed';
   ownerId: string;
+  recipientName?: string;
+  recipientTitle?: string;
+  companyAddress?: string;
+  instructions?: string;
+  matchReportId?: string;
 }): Promise<{ runId: string; deduplicated: boolean }> {
   const scopeKey = `${params.resumeId}:${params.jobId || 'freeform'}:${params.voiceId || 'default'}:${params.length}`;
 
@@ -407,6 +429,11 @@ export async function launchGenerateCoverLetter(params: {
       length: params.length,
       ownerId: params.ownerId,
       runId: '',
+      recipientName: params.recipientName,
+      recipientTitle: params.recipientTitle,
+      companyAddress: params.companyAddress,
+      instructions: params.instructions,
+      matchReportId: params.matchReportId,
     },
   });
 }

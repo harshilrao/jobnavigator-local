@@ -1123,6 +1123,12 @@ export interface CoverLetterAsyncInput {
   jdText?: string;
   voiceId?: string;
   length?: 'concise' | 'standard' | 'detailed';
+  // Additional UI fields
+  recipientName?: string;
+  recipientTitle?: string;
+  companyAddress?: string;
+  instructions?: string;
+  matchReportId?: string;
 }
 
 export interface CoverLetterAsyncResponse {

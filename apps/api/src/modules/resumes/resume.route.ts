@@ -458,6 +458,12 @@ const coverLetterAsyncSchema = z.object({
   jdText: z.string().optional(),
   voiceId: z.string().optional(),
   length: z.enum(['concise', 'standard', 'detailed']).default('standard'),
+  // Additional UI fields
+  recipientName: z.string().optional(),
+  recipientTitle: z.string().optional(),
+  companyAddress: z.string().optional(),
+  instructions: z.string().optional(),
+  matchReportId: z.string().optional(),
 });
 
 router.post('/cover-letter/async', (async (_req, res) => {
@@ -474,6 +480,11 @@ router.post('/cover-letter/async', (async (_req, res) => {
     voiceId: parsed.data.voiceId,
     length: parsed.data.length,
     ownerId: req.user!.id,
+    recipientName: parsed.data.recipientName,
+    recipientTitle: parsed.data.recipientTitle,
+    companyAddress: parsed.data.companyAddress,
+    instructions: parsed.data.instructions,
+    matchReportId: parsed.data.matchReportId,
   });
   res.status(deduplicated ? 200 : 202).json({ runId, deduplicated });
 }) as RequestHandler);

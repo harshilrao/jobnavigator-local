@@ -171,6 +171,11 @@ export function CoverLetterPage() {
         jobId: jobId!,
         voiceId: state.tone,
         length: state.length,
+        recipientName: state.recipientName || undefined,
+        recipientTitle: state.recipientTitle || undefined,
+        companyAddress: state.companyAddress || undefined,
+        instructions: state.instructions || undefined,
+        matchReportId: state.matchReportId || undefined,
       };
       const asyncResponse = await generateCoverLetterAsync(asyncInput);
       const { runId, deduplicated } = asyncResponse;
