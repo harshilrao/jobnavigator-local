@@ -888,4 +888,68 @@ echo '{"version":1,"requestId":"test-no-li","params":{"sources":["indeed","glass
 
 ---
 
+### Phase 6R.5 — Professional tailored resume workspace (tabbed UI, revision history, stage details) — ✅ COMPLETE
+
+- **Tabbed interface** with 4 tabs: Changes (diff viewer), Preview (stage details + side-by-side), Revisions (history), HTML (rendered preview)
+- **Revision history** component with expandable entries showing name, job title, template, creation date, changes count, current version indicator
+- **StageDetails** component with collapsible panels for all 4 pipeline stages:
+  - Stage 1: Analyze — fit score, missing keywords, analysis
+  - Stage 2: Rewrite — tailored summary, skills categories, experience rewrites (primary + suggested bullets)
+  - Stage 3: ATS Scan — three-score audit (format/keyword/semantic/overall), flags with severity, recommendations
+  - Stage 4: ATS Corrections — 2-pass max with scores, changes made, remaining flags
+- **Resume revisions API**: GET `/api/resumes/revisions/:resumeId` walks Resume.parentId chain
+- **Frontend integration**: fetch revisions after tailoring, revision comparison placeholder, stages in response
+
+**Gates executed and passing (with `MONGODB_URI` set against Atlas Free `jobnavigator_local`):**
+
+| Gate | Command | Result |
+|------|---------|--------|
+| typecheck | `npm run typecheck` | ✅ Pass (api, web, shared) |
+| lint | `npm run lint` | ⚠️ Pre-existing warnings only (2 pre-existing errors unrelated to changes) |
+| test | `npm run test` | ✅ Pass (82+ tests) |
+| build | `npm run build` | ✅ Pass (api tsc, web vite, shared tsc) |
+| smoke | `npm run smoke` | ✅ Pass (api 3, web 1) |
+
+**Files modified:**
+- `apps/api/src/modules/resumes/resume.service.ts` — Added `getResumeRevisions()` walking parentId chain
+- `apps/api/src/modules/resumes/resume.route.ts` — Added GET `/api/resumes/revisions/:resumeId`
+- `apps/web/src/lib/api.ts` — Added `ResumeRevisionView`, `getResumeRevisions()`, extended `TailoredResumeResponse` with stages
+- `apps/web/src/components/RevisionHistory.tsx` (NEW) — Expandable revision entries with comparison button
+- `apps/web/src/components/StageDetails.tsx` (NEW) — Collapsible panels for all 4 pipeline stages
+- `apps/web/src/pages/ResumeTailor.tsx` — 4-tab interface, revision fetching, stage details integration
+
+---
+
+### Phase 6R.6 — Cover letter generation (full async field support) — ✅ COMPLETE
+
+- **Async cover letter generation** now accepts all UI fields:
+  - `recipientName`, `recipientTitle`, `companyAddress` — set in canonical cover letter header
+  - `instructions` — passed to LLM via `preferences.customNotes` for additional guidance
+  - `matchReportId` — stored in GeneratedDocument for traceability
+- **Backend updates**: Extended async schema, GenerateCoverLetterJobInput, launchGenerateCoverLetter, and generateCoverLetterImpl
+- **Frontend updates**: Extended CoverLetterAsyncInput type, CoverLetter.tsx passes all collected fields
+- **Match report integration**: Optional match report ID now linked to generated document
+
+**Gates executed and passing (with `MONGODB_URI` set against Atlas Free `jobnavigator_local`):**
+
+| Gate | Command | Result |
+|------|---------|--------|
+| typecheck | `npm run typecheck` | ✅ Pass (api, web, shared) |
+| lint | `npm run lint` | ⚠️ Pre-existing warnings only (2 pre-existing errors unrelated to changes) |
+| test | `npm run test` | ✅ Pass (82 tests: api 76, web 2, shared 4) |
+| build | `npm run build` | ✅ Pass (api tsc, web vite, shared tsc) |
+| smoke | `npm run smoke` | ✅ Pass (api 3, web 1) |
+
+**Files modified:**
+- `apps/api/src/modules/resumes/resume.route.ts` — Extended async schema with 5 new optional fields
+- `apps/api/src/modules/resumes/tailor/coverLetterGenerate.service.ts` — Updated job input, launch, and implementation
+- `apps/web/src/lib/api.ts` — Extended `CoverLetterAsyncInput` interface
+- `apps/web/src/pages/CoverLetter.tsx` — Pass all UI fields to async generation
+
+---
+
+**Next step:** Phase 6R.7 — Professional templates and exports (Playwright PDF/DOCX, template editor)
+
+---
+
 **STOP — Phase 6 in progress. Awaiting implementation completion.**
