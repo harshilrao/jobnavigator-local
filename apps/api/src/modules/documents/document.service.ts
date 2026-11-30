@@ -29,7 +29,7 @@ const pdfParse: (buffer: Buffer | Uint8Array) => Promise<{ text: string; info?: 
     : (pdfParseModule as { default?: unknown }).default ?? ((() => { throw new Error('pdf-parse did not export a function'); })());
 
 const mammothModule = require('mammoth');
-const mammoth = mammothModule as { extract: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
+const mammoth = mammothModule as { extractRawText: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
 
 function checksumBuffer(buffer: Buffer): string {
   return createHash('md5').update(buffer).digest('hex');
@@ -175,7 +175,7 @@ async function extractText(buffer: Uint8Array, mimeType: string): Promise<string
     mimeType ===
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
-    const result = await mammoth.extract({ buffer: Buffer.from(buffer) });
+    const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) });
     const text = result.value ?? '';
     console.log(`[DOCUMENTS] extractText DOCX done: chars=${text.length}`);
     return text;

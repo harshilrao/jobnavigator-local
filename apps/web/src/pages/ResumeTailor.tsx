@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
   getDocuments,
   getJobMatches,
   listResumeTemplates,
+  getResumeTemplate,
   tailorResume,
   approveGeneratedDocument,
   exportGeneratedDocument,
@@ -12,11 +13,13 @@ import {
   type JobView,
   type MatchReportView,
   type ResumeTemplateView,
+  type ResumeTemplateDetail,
   type TailoredResumeResponse,
   type CanonicalResume,
 } from '../lib/api';
 import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
+import { TemplatePreviewSideBySide } from '../components/TemplatePreview';
 
 interface TailorState {
   step: 'select' | 'preview' | 'approved';
@@ -30,6 +33,11 @@ interface TailorState {
   instructions?: string;
   loading: boolean;
   error: string | null;
+  // Template content for preview
+  templateHtml?: string;
+  templateCss?: string;
+  // Original resume for comparison
+  originalResume?: CanonicalResume;
 }
 
 export function ResumeTailorPage() {
@@ -113,6 +121,22 @@ export function ResumeTailorPage() {
     }
   };
 
+  // Fetch template content when templateId changes
+  useEffect(() => {
+    if (!state.templateId) return;
+    const fetchTemplate = async () => {
+      try {
+        const template = await getResumeTemplate(state.templateId!);
+        if (template) {
+          setState(prev => ({ ...prev, templateHtml: template.htmlTemplate, templateCss: template.cssTemplate }));
+        }
+      } catch (err) {
+        console.error('Failed to load template content:', err);
+      }
+    };
+    fetchTemplate();
+  }, [state.templateId]);
+
   const handleGenerate = async () => {
     console.log('[ResumeTailor] handleGenerate called', { resumeId: state.resumeId, templateId: state.templateId, matchReportId: state.matchReportId, jobId });
     if (!state.resumeId || !state.templateId) {
@@ -138,6 +162,9 @@ export function ResumeTailorPage() {
       console.log('[ResumeTailor] tailorResume API completed in', apiDuration, 'ms');
       console.log('[ResumeTailor] tailorResume response:', response);
 
+      // Use the originalCanonicalResume from the response for comparison
+      const originalResume = response.originalCanonicalResume;
+
       setState(prev => ({
         ...prev,
         step: 'preview',
@@ -146,6 +173,7 @@ export function ResumeTailorPage() {
         loading: false,
         acceptedChanges: new Set(),
         rejectedChanges: new Set(),
+        originalResume,
       }));
       const totalDuration = Date.now() - startTime;
       console.log('[ResumeTailor] Total handleGenerate completed in', totalDuration, 'ms');
@@ -526,6 +554,24 @@ export function ResumeTailorPage() {
             </div>
           )}
 
+          {/* Template Preview (live rendered with accepted/rejected changes) */}
+          {state.templateHtml && state.templateCss && state.originalResume && (
+            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+              <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Live Template Preview</h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                This shows how your resume will look with the selected template. Accepted changes are applied, rejected changes are not.
+              </p>
+              <TemplatePreviewSideBySide
+                originalResume={state.originalResume}
+                tailoredResume={state.tailoredResponse.canonicalResume}
+                htmlTemplate={state.templateHtml}
+                cssTemplate={state.templateCss}
+                originalLabel="Original Resume"
+                tailoredLabel="Tailored Resume (with accepted changes)"
+              />
+            </div>
+          )}
+
           {/* Diff Viewer */}
           <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
             <DiffViewer
@@ -556,7 +602,7 @@ export function ResumeTailorPage() {
       )}
 
       {/* Step 3: Approved */}
-      {state.step === 'approved' && state.generatedDocId && (
+      {state.step === 'approved' && state.generatedDocId && state.tailoredResponse && state.originalResume && state.templateHtml && state.templateCss && (
         <div className="space-y-6">
           <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl p-6">
             <div className="flex items-center gap-4">
@@ -572,6 +618,22 @@ export function ResumeTailorPage() {
                 </p>
               </div>
             </div>
+          </div>
+
+          {/* Side-by-side Template Preview */}
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
+            <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Template Preview Comparison</h3>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+              Left: Your original resume &nbsp;|&nbsp; Right: Tailored resume (with accepted changes applied)
+            </p>
+            <TemplatePreviewSideBySide
+              originalResume={state.originalResume}
+              tailoredResume={state.tailoredResponse.canonicalResume}
+              htmlTemplate={state.templateHtml}
+              cssTemplate={state.templateCss}
+              originalLabel="Original Resume"
+              tailoredLabel="Tailored Resume"
+            />
           </div>
 
           <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">

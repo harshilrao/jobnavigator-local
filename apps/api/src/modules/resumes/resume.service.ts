@@ -10,6 +10,10 @@ import { MatchReport, type MatchReportDoc } from '../ai/ai.model';
 import { getEnv } from '../../config/env';
 import { createProvider, type AIProvider, buildScoringMessages, sanitizeJDText, type MatchReportOutput } from '../ai/ai.provider';
 import { getDb, getBucket } from '../documents/document.service';
+import { getSetting, getAccountIdFromOwner } from '../settings/settings.service';
+import { SETTING_KEYS } from '../settings/settings.model';
+import { exportHtmlToPdf } from './pdfExport';
+import { addTracerLinksToDocument } from './tracerLinks';
 
 const pdfParseModule = require('pdf-parse');
 const pdfParse: (buffer: Buffer | Uint8Array) => Promise<{ text: string }> =
@@ -18,7 +22,7 @@ const pdfParse: (buffer: Buffer | Uint8Array) => Promise<{ text: string }> =
     : (pdfParseModule as { default?: unknown }).default ?? ((() => { throw new Error('pdf-parse did not export a function'); })());
 
 const mammothModule = require('mammoth');
-const mammoth = mammothModule as { extract: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
+const mammoth = mammothModule as { extractRawText: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
 
 /** View types for API responses */
 export interface ResumeTemplateView {
@@ -63,6 +67,7 @@ export interface GeneratedDocumentView {
 
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
+  originalCanonicalResume: CanonicalResume;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -74,6 +79,8 @@ export interface TailoredResumeResponse {
   }>;
   warnings: string[];
   generatedDocumentId: string;
+  autoScore?: MatchReportOutput;
+  tracerLinks?: Record<string, string>;
 }
 
 export interface GeneratedCoverLetterResponse {
@@ -81,6 +88,7 @@ export interface GeneratedCoverLetterResponse {
   htmlPreview: string;
   warnings: string[];
   generatedDocumentId: string;
+  tracerLinks?: Record<string, string>;
 }
 
 /** Initialize default system templates for a user */
@@ -671,29 +679,9 @@ function buildHtml(templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc, cano
   return renderTemplate(html, data);
 }
 
-/** Export HTML to PDF using Playwright */
-async function exportHtmlToPdf(html: string, options?: { margins?: { top: number; right: number; bottom: number; left: number }; pageSize?: 'A4' | 'Letter' }): Promise<Buffer> {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch();
-  const page = await browser.newPage();
-  await page.setContent(html, { waitUntil: 'networkidle' });
-
-  const margins = options?.margins ?? { top: 20, right: 20, bottom: 20, left: 20 };
-  const pageSize = options?.pageSize ?? 'A4';
-
-  const pdfBuffer = await page.pdf({
-    format: pageSize,
-    printBackground: true,
-    margin: {
-      top: `${margins.top}mm`,
-      right: `${margins.right}mm`,
-      bottom: `${margins.bottom}mm`,
-      left: `${margins.left}mm`,
-    },
-  });
-
-  await browser.close();
-  return Buffer.from(pdfBuffer);
+/** Export HTML to PDF using Playwright (uses browser pool) */
+async function exportHtmlToPdfWrapper(html: string, options?: { margins?: { top: number; right: number; bottom: number; left: number }; pageSize?: 'A4' | 'Letter' }): Promise<Buffer> {
+  return exportHtmlToPdf(html, options);
 }
 
 /** Export HTML to DOCX (basic implementation using mammoth-compatible HTML) */
@@ -814,12 +802,48 @@ export async function tailorResume(
   console.log('[API] Generated document stored:', generated._id);
 
   console.log('[API] tailorResume complete');
+
+  // Auto-score after tailoring if enabled
+  let autoScore: MatchReportOutput | undefined;
+  try {
+    const autoScoreSetting = await getSetting(getAccountIdFromOwner(ownerId), SETTING_KEYS.TAILOR_AUTO_QUICK_SCORE);
+    if (autoScoreSetting !== 'off') {
+      console.log('[API] Auto-scoring tailored resume...', { setting: autoScoreSetting });
+      autoScore = await provider.structuredChat(
+        buildScoringMessages(
+          JSON.stringify(tailoredResume, null, 2),
+          job.description
+        ),
+        (await import('../ai/ai.provider')).MatchReportSchema,
+        { temperature: 0.1 }
+      );
+      console.log('[API] Auto-score complete:', autoScore.matchScore);
+    }
+  } catch (scoreErr) {
+    console.warn('[API] Auto-scoring failed:', scoreErr);
+    // Don't fail the tailoring if scoring fails
+  }
+
+  // Add tracer links
+  let tracerLinks: Record<string, string> = {};
+  try {
+    tracerLinks = await addTracerLinksToDocument(ownerId, {
+      jobId: input.jobId,
+      documentId: generated._id.toString(),
+    });
+  } catch (tracerErr) {
+    console.warn('[API] Tracer link generation failed:', tracerErr);
+  }
+
   return {
     canonicalResume: tailoredResume,
+    originalCanonicalResume: canonicalResume,
     htmlPreview,
     changes,
     warnings,
     generatedDocumentId: generated._id.toString(),
+    autoScore,
+    tracerLinks,
   };
 }
 
@@ -912,7 +936,18 @@ export async function generateCoverLetterService(
     templateName: template.name,
   });
 
-  return { canonicalCoverLetter, htmlPreview, warnings, generatedDocumentId: generated._id.toString() };
+  // Add tracer links
+  let tracerLinks: Record<string, string> = {};
+  try {
+    tracerLinks = await addTracerLinksToDocument(ownerId, {
+      jobId: input.jobId,
+      documentId: generated._id.toString(),
+    });
+  } catch (tracerErr) {
+    console.warn('[API] Tracer link generation failed:', tracerErr);
+  }
+
+  return { canonicalCoverLetter, htmlPreview, warnings, generatedDocumentId: generated._id.toString(), tracerLinks };
 }
 
 /** Approve a generated document (mark as approved) */
@@ -951,7 +986,7 @@ export async function exportGeneratedDocument(
   let extension: string;
 
   if (options.format === 'pdf') {
-    buffer = await exportHtmlToPdf(html, { margins: options.margins, pageSize: options.pageSize });
+    buffer = await exportHtmlToPdfWrapper(html, { margins: options.margins, pageSize: options.pageSize });
     contentType = 'application/pdf';
     extension = 'pdf';
   } else if (options.format === 'docx') {

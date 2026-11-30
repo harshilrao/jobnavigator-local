@@ -26,10 +26,47 @@ export interface CoverLetterTemplateDoc extends Document {
   updatedAt: Date;
 }
 
-/** Generated document type */
+/** Resume page format */
+export type PageFormat = 'A4' | 'Letter';
+
+/** Resume document - persistent entity (replaces GeneratedDocument for resumes) */
+export interface ResumeDoc extends Document {
+  ownerId: mongoose.Types.ObjectId;
+  name: string;
+  isBase: boolean;
+  parentId?: mongoose.Types.ObjectId; // For tailored copies
+  jobId?: mongoose.Types.ObjectId; // Job this resume was tailored for
+  template: string; // Template ID/name
+  pageFormat: PageFormat;
+  jsonData: CanonicalResume; // Full canonical resume data
+  suggestedBullets?: Array<{
+    experienceIndex: number;
+    bullets: string[];
+  }>; // LLM-suggested bullets for user review
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Cover letter document - persistent entity */
+export interface CoverLetterDoc extends Document {
+  ownerId: mongoose.Types.ObjectId;
+  name: string;
+  jobId?: mongoose.Types.ObjectId;
+  resumeId?: mongoose.Types.ObjectId; // Resume used as base
+  fromPersona: boolean; // Whether generated from persona
+  template: string; // Template ID/name
+  pageFormat: PageFormat;
+  jsonData: CanonicalCoverLetter;
+  voice: string; // Voice preset ID used
+  length: 'concise' | 'standard' | 'detailed';
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Generated document type (legacy - for backwards compat) */
 export type GeneratedDocumentType = 'resume' | 'cover-letter';
 
-/** Generated document status */
+/** Generated document status (legacy) */
 export type GeneratedDocumentStatus = 'draft' | 'approved' | 'exported';
 
 /** Canonical resume structure (stored as Mixed) */
@@ -60,6 +97,7 @@ export interface CanonicalResume {
     description?: string | null;
     highlights: string[];
     technologies: string[];
+    suggested_bullets?: string[]; // LLM-suggested alternative bullets for user review
   }>;
   education: Array<{
     institution: string;
@@ -108,10 +146,10 @@ export interface CanonicalCoverLetter {
   closing?: string | null;
   signature?: string | null;
   tone?: 'professional' | 'enthusiastic' | 'confident' | 'conversational' | null;
-  length?: 'short' | 'medium' | 'long' | null;
+  length?: 'concise' | 'standard' | 'detailed' | null;
 }
 
-/** Generated document document */
+/** Generated document document (legacy - kept for backwards compat) */
 export interface GeneratedDocumentDoc extends Document {
   ownerId: mongoose.Types.ObjectId;
   jobId: mongoose.Types.ObjectId;
@@ -128,6 +166,36 @@ export interface GeneratedDocumentDoc extends Document {
   updatedAt: Date;
   exportedAt?: Date;
 }
+
+// Resume Schema
+const ResumeSchema = new mongoose.Schema<ResumeDoc>({
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  name: { type: String, required: true, maxlength: 200 },
+  isBase: { type: Boolean, required: true, default: true, index: true },
+  parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume', index: true },
+  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', index: true },
+  template: { type: String, required: true, default: 'ATS Standard' },
+  pageFormat: { type: String, enum: ['A4', 'Letter'], default: 'A4' },
+  jsonData: { type: mongoose.Schema.Types.Mixed, required: true },
+  suggestedBullets: [{
+    experienceIndex: { type: Number, required: true },
+    bullets: [{ type: String }],
+  }],
+}, { timestamps: true });
+
+// Cover Letter Schema
+const CoverLetterSchema = new mongoose.Schema<CoverLetterDoc>({
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  name: { type: String, required: true, maxlength: 200 },
+  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', index: true },
+  resumeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume', index: true },
+  fromPersona: { type: Boolean, required: true, default: false },
+  template: { type: String, required: true, default: 'Professional Standard' },
+  pageFormat: { type: String, enum: ['A4', 'Letter'], default: 'A4' },
+  jsonData: { type: mongoose.Schema.Types.Mixed, required: true },
+  voice: { type: String, required: true, default: 'professional' },
+  length: { type: String, enum: ['concise', 'standard', 'detailed'], default: 'standard' },
+}, { timestamps: true });
 
 // Resume Template Schema
 const ResumeTemplateSchema = new mongoose.Schema<ResumeTemplateDoc>({
@@ -168,11 +236,25 @@ const GeneratedDocumentSchema = new mongoose.Schema<GeneratedDocumentDoc>({
 }, { timestamps: true });
 
 // Indexes
+ResumeSchema.index({ ownerId: 1, isBase: 1, createdAt: -1 });
+ResumeSchema.index({ ownerId: 1, jobId: 1 });
+ResumeSchema.index({ parentId: 1 });
+
+CoverLetterSchema.index({ ownerId: 1, jobId: 1 });
+CoverLetterSchema.index({ ownerId: 1, resumeId: 1 });
+CoverLetterSchema.index({ ownerId: 1, createdAt: -1 });
+
 GeneratedDocumentSchema.index({ ownerId: 1, jobId: 1, type: 1 });
 GeneratedDocumentSchema.index({ ownerId: 1, createdAt: -1 });
 GeneratedDocumentSchema.index({ originalResumeId: 1 });
 
 // Models
+export const Resume: Model<ResumeDoc> =
+  mongoose.models.Resume ?? mongoose.model<ResumeDoc>('Resume', ResumeSchema);
+
+export const CoverLetter: Model<CoverLetterDoc> =
+  mongoose.models.CoverLetter ?? mongoose.model<CoverLetterDoc>('CoverLetter', CoverLetterSchema);
+
 export const ResumeTemplate: Model<ResumeTemplateDoc> =
   mongoose.models.ResumeTemplate ?? mongoose.model<ResumeTemplateDoc>('ResumeTemplate', ResumeTemplateSchema);
 
@@ -349,6 +431,207 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helve
 .url a { color: #2d2d2d; text-decoration: none; }
 .url a:hover { text-decoration: underline; }`,
   isDefault: true,
+  isSystem: true,
+};
+
+/** Professional two-column resume template (modern, clean) */
+export const PROFESSIONAL_RESUME_TEMPLATE = {
+  name: 'Professional Two-Column',
+  description: 'Modern two-column layout with sidebar for skills/contact, optimized for ATS',
+  htmlTemplate: `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>{{basics.name}} - Resume</title>
+  <style>{{{css}}}</style>
+</head>
+<body>
+  <div class="resume-grid">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <h1 class="name">{{basics.name}}</h1>
+        {{#if basics.summary}}
+        <p class="summary">{{basics.summary}}</p>
+        {{/if}}
+      </header>
+
+      <section class="sidebar-section">
+        <h2>Contact</h2>
+        <ul class="contact-list">
+          {{#if basics.email}}<li><span class="icon">✉</span>{{basics.email}}</li>{{/if}}
+          {{#if basics.phone}}<li><span class="icon">📞</span>{{basics.phone}}</li>{{/if}}
+          {{#if basics.location}}<li><span class="icon">📍</span>{{basics.location}}</li>{{/if}}
+          {{#if basics.linkedin}}<li><span class="icon">🔗</span><a href="{{basics.linkedin}}">LinkedIn</a></li>{{/if}}
+          {{#if basics.github}}<li><span class="icon">💻</span><a href="{{basics.github}}">GitHub</a></li>{{/if}}
+          {{#if basics.website}}<li><span class="icon">🌐</span><a href="{{basics.website}}">Website</a></li>{{/if}}
+        </ul>
+      </section>
+
+      {{#if skills.length}}
+      <section class="sidebar-section">
+        <h2>Skills</h2>
+        <div class="skills-grouped">
+          {{#each skills}}
+          <div class="skill-category">
+            {{#if category}}<h3>{{category}}</h3>{{/if}}
+            <ul class="skill-tags">
+              <li>{{name}}{{#if level}} <span class="level">({{level}})</span>{{/if}}</li>
+            </ul>
+          </div>
+          {{/each}}
+        </div>
+      </section>
+      {{/if}}
+
+      {{#if certifications.length}}
+      <section class="sidebar-section">
+        <h2>Certifications</h2>
+        <ul class="cert-list">
+          {{#each certifications}}
+          <li>
+            <strong>{{name}}</strong> — {{issuer}}
+            {{#if date}}<span class="date">{{date}}</span>{{/if}}
+          </li>
+          {{/each}}
+        </ul>
+      </section>
+      {{/if}}
+
+      {{#if languages.length}}
+      <section class="sidebar-section">
+        <h2>Languages</h2>
+        <ul class="lang-list">
+          {{#each languages}}
+          <li>{{language}}{{#if proficiency}} <span class="proficiency">({{proficiency}})</span>{{/if}}</li>
+          {{/each}}
+        </ul>
+      </section>
+      {{/if}}
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      {{#if experience.length}}
+      <section class="main-section">
+        <h2>Experience</h2>
+        {{#each experience}}
+        <article class="entry">
+          <header class="entry-header">
+            <div>
+              <h3 class="title">{{title}}</h3>
+              <p class="company">{{company}}{{#if location}} · {{location}}{{/if}}</p>
+            </div>
+            <time class="dates" datetime="{{startDate}}">{{startDate}} - {{#if current}}Present{{else}}{{endDate}}{{/if}}</time>
+          </header>
+          {{#if description}}<p class="description">{{description}}</p>{{/if}}
+          {{#if highlights.length}}
+          <ul class="highlights">
+            {{#each highlights}}<li>{{this}}</li>{{/each}}
+          </ul>
+          {{/if}}
+          {{#if technologies.length}}
+          <div class="technologies"><strong>Technologies:</strong> {{join technologies ", "}}</div>
+          {{/if}}
+        </article>
+        {{/each}}
+      </section>
+      {{/if}}
+
+      {{#if projects.length}}
+      <section class="main-section">
+        <h2>Projects</h2>
+        {{#each projects}}
+        <article class="entry">
+          <header class="entry-header">
+            <h3 class="title">{{name}}</h3>
+            {{#if url}}<a class="project-link" href="{{url}}" target="_blank">View Project →</a>{{/if}}
+          </header>
+          {{#if description}}<p class="description">{{description}}</p>{{/if}}
+          {{#if highlights.length}}
+          <ul class="highlights">
+            {{#each highlights}}<li>{{this}}</li>{{/each}}
+          </ul>
+          {{/if}}
+          {{#if technologies.length}}
+          <div class="technologies"><strong>Technologies:</strong> {{join technologies ", "}}</div>
+          {{/if}}
+        </article>
+        {{/each}}
+      </section>
+      {{/if}}
+
+      {{#if education.length}}
+      <section class="main-section">
+        <h2>Education</h2>
+        {{#each education}}
+        <article class="entry">
+          <header class="entry-header">
+            <div>
+              <h3 class="degree">{{degree}}</h3>
+              <p class="institution">{{institution}}{{#if fieldOfStudy}}, {{fieldOfStudy}}{{/if}}</p>
+            </div>
+            {{#if startDate || endDate}}<time class="dates">{{startDate}} - {{endDate}}</time>{{/if}}
+          </header>
+          {{#if highlights.length}}
+          <ul class="highlights">
+            {{#each highlights}}<li>{{this}}</li>{{/each}}
+          </ul>
+          {{/if}}
+          {{#if gpa}}<p class="gpa">GPA: {{gpa}}</p>{{/if}}
+        </article>
+        {{/each}}
+      </section>
+      {{/if}}
+    </main>
+  </div>
+</body>
+</html>`,
+  cssTemplate: `@page { size: A4; margin: 0; }
+@media print {
+  .resume-grid { display: grid !important; grid-template-columns: 280px 1fr !important; }
+  .sidebar { border-right: 2px solid #2d2d2d !important; }
+}
+* { box-sizing: border-box; }
+body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 10.5pt; line-height: 1.55; color: #1a1a1a; margin: 0; background: #fff; }
+.resume-grid { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; max-width: 210mm; margin: 0 auto; box-shadow: 0 0 0 1px #e0e0e0; }
+.sidebar { background: #fafafa; padding: 32px 24px; border-right: 2px solid #e0e0e0; }
+.sidebar-header { margin-bottom: 32px; }
+.sidebar-header .name { font-size: 22pt; font-weight: 700; color: #1a1a1a; margin: 0 0 12px; line-height: 1.2; }
+.sidebar-header .summary { font-size: 10pt; color: #444; line-height: 1.6; margin: 0; }
+.sidebar-section { margin-bottom: 28px; }
+.sidebar-section h2 { font-size: 10pt; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #2d2d2d; margin: 0 0 12px; padding-bottom: 6px; border-bottom: 1px solid #e0e0e0; }
+.contact-list, .cert-list, .lang-list { list-style: none; padding: 0; margin: 0; }
+.contact-list li { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; font-size: 9.5pt; color: #444; }
+.contact-list .icon { flex-shrink: 0; width: 16px; text-align: center; color: #666; }
+.contact-list a { color: #2d2d2d; text-decoration: none; }
+.contact-list a:hover { text-decoration: underline; }
+.skills-grouped { display: flex; flex-direction: column; gap: 10px; }
+.skill-category h3 { font-size: 9pt; font-weight: 600; color: #666; text-transform: uppercase; letter-spacing: 0.5px; margin: 0 0 6px; }
+.skill-tags { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.skill-tags li { background: #fff; border: 1px solid #e0e0e0; padding: 4px 10px; border-radius: 4px; font-size: 9pt; color: #333; }
+.skill-tags .level { color: #888; font-size: 8.5pt; }
+.cert-list li, .lang-list li { margin-bottom: 10px; font-size: 9.5pt; color: #333; }
+.cert-list .date { display: block; color: #888; font-size: 8.5pt; margin-top: 2px; }
+.main-content { padding: 32px 40px; }
+.main-section { margin-bottom: 32px; }
+.main-section h2 { font-size: 12pt; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #1a1a1a; margin: 0 0 20px; padding-bottom: 8px; border-bottom: 2px solid #2d2d2d; }
+.entry { margin-bottom: 20px; }
+.entry-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.entry-header .title { font-size: 12pt; font-weight: 600; color: #1a1a1a; margin: 0; }
+.entry-header .company { font-size: 10.5pt; color: #444; margin: 2px 0 0; }
+.entry-header .degree { font-size: 12pt; font-weight: 600; color: #1a1a1a; margin: 0; }
+.entry-header .institution { font-size: 10.5pt; color: #444; margin: 2px 0 0; }
+.entry-header .dates { font-size: 9.5pt; color: #666; white-space: nowrap; font-weight: 500; }
+.project-link { font-size: 9.5pt; color: #2d2d2d; text-decoration: none; font-weight: 500; }
+.project-link:hover { text-decoration: underline; }
+.description { font-size: 10pt; color: #444; margin: 0 0 8px; line-height: 1.6; }
+.highlights { list-style: none; padding: 0; margin: 0 0 8px; }
+.highlights li { position: relative; padding-left: 18px; margin: 5px 0; font-size: 10pt; color: #333; line-height: 1.55; }
+.highlights li::before { content: "•"; position: absolute; left: 0; color: #2d2d2d; font-weight: bold; }
+.technologies { font-size: 9pt; color: #666; font-style: italic; }
+.gpa { font-size: 9.5pt; color: #666; font-style: italic; margin: 8px 0 0; }`,
+  isDefault: false,
   isSystem: true,
 };
 

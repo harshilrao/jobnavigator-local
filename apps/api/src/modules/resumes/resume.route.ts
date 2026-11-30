@@ -10,6 +10,8 @@ import {
   updateCoverLetterTemplate,
   deleteResumeTemplate,
   deleteCoverLetterTemplate,
+  getResumeTemplate,
+  getCoverLetterTemplate,
   tailorResume,
   generateCoverLetterService,
   approveGeneratedDocument,
@@ -23,6 +25,14 @@ import {
   type TailoredResumeResponse,
   type GeneratedCoverLetterResponse,
 } from './resume.service';
+import {
+  launchTailorResume,
+  isTailoringInFlight,
+  launchGenerateCoverLetter,
+  isGeneratingInFlight,
+  type VoicePreset,
+} from './tailor';
+import { getVoicePresets } from '../settings/settings.service';
 import { z } from 'zod';
 
 const router = Router();
@@ -148,6 +158,56 @@ router.patch('/templates/cover-letter/:id', (async (_req, res) => {
     return;
   }
   res.json(template);
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/templates/resume/:id
+ * Get a single resume template with full content
+ */
+router.get('/templates/resume/:id', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const template = await getResumeTemplate(req.user!.id, req.params.id);
+  if (!template) {
+    res.status(404).json({ error: 'Template not found' });
+    return;
+  }
+  res.json({
+    id: template._id.toString(),
+    ownerId: template.ownerId.toString(),
+    name: template.name,
+    description: template.description,
+    htmlTemplate: template.htmlTemplate,
+    cssTemplate: template.cssTemplate,
+    isDefault: template.isDefault,
+    isSystem: template.isSystem,
+    createdAt: template.createdAt.toISOString(),
+    updatedAt: template.updatedAt.toISOString(),
+  });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/templates/cover-letter/:id
+ * Get a single cover letter template with full content
+ */
+router.get('/templates/cover-letter/:id', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const template = await getCoverLetterTemplate(req.user!.id, req.params.id);
+  if (!template) {
+    res.status(404).json({ error: 'Template not found' });
+    return;
+  }
+  res.json({
+    id: template._id.toString(),
+    ownerId: template.ownerId.toString(),
+    name: template.name,
+    description: template.description,
+    htmlTemplate: template.htmlTemplate,
+    cssTemplate: template.cssTemplate,
+    isDefault: template.isDefault,
+    isSystem: template.isSystem,
+    createdAt: template.createdAt.toISOString(),
+    updatedAt: template.updatedAt.toISOString(),
+  });
 }) as RequestHandler);
 
 /**
@@ -326,6 +386,102 @@ router.delete('/generated/:id', (async (_req, res) => {
     return;
   }
   res.status(204).send();
+}) as RequestHandler);
+
+/**
+ * POST /api/resumes/tailor/async
+ * Launch background resume tailoring (returns runId immediately, 202)
+ */
+const tailorAsyncSchema = z.object({
+  baseResumeId: z.string().min(1), // Resume ID or "persona"
+  jobId: z.string().optional(),
+  jdText: z.string().optional(),
+});
+
+router.post('/tailor/async', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const parsed = tailorAsyncSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ errors: parsed.error.flatten().fieldErrors });
+    return;
+  }
+  const { runId, deduplicated } = await launchTailorResume({
+    baseResumeId: parsed.data.baseResumeId,
+    jobId: parsed.data.jobId,
+    jdText: parsed.data.jdText,
+    ownerId: req.user!.id,
+  });
+  res.status(deduplicated ? 200 : 202).json({ runId, deduplicated });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/tailor/status
+ * Check if tailoring is in-flight for a scope
+ */
+router.get('/tailor/status', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { baseResumeId, jobId } = req.query as { baseResumeId: string; jobId?: string };
+  if (!baseResumeId) {
+    res.status(400).json({ error: 'baseResumeId query parameter required' });
+    return;
+  }
+  const inFlight = isTailoringInFlight(req.user!.id, baseResumeId, jobId);
+  res.json({ inFlight });
+}) as RequestHandler);
+
+/**
+ * POST /api/resumes/cover-letter/async
+ * Launch background cover letter generation (returns runId immediately, 202)
+ */
+const coverLetterAsyncSchema = z.object({
+  resumeId: z.string().min(1), // Resume ID or "persona"
+  jobId: z.string().optional(),
+  jdText: z.string().optional(),
+  voiceId: z.string().optional(),
+  length: z.enum(['concise', 'standard', 'detailed']).default('standard'),
+});
+
+router.post('/cover-letter/async', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const parsed = coverLetterAsyncSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ errors: parsed.error.flatten().fieldErrors });
+    return;
+  }
+  const { runId, deduplicated } = await launchGenerateCoverLetter({
+    resumeId: parsed.data.resumeId,
+    jobId: parsed.data.jobId,
+    jdText: parsed.data.jdText,
+    voiceId: parsed.data.voiceId,
+    length: parsed.data.length,
+    ownerId: req.user!.id,
+  });
+  res.status(deduplicated ? 200 : 202).json({ runId, deduplicated });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/cover-letter/status
+ * Check if cover letter generation is in-flight for a scope
+ */
+router.get('/cover-letter/status', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { resumeId, jobId, voiceId, length } = req.query as { resumeId: string; jobId?: string; voiceId?: string; length?: string };
+  if (!resumeId) {
+    res.status(400).json({ error: 'resumeId query parameter required' });
+    return;
+  }
+  const inFlight = isGeneratingInFlight(req.user!.id, resumeId, jobId, voiceId, length);
+  res.json({ inFlight });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/voice-presets
+ * Get available voice presets for cover letters
+ */
+router.get('/voice-presets', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const presets = await getVoicePresets(req.user!.id);
+  res.json(presets);
 }) as RequestHandler);
 
 export { router as resumeRouter };

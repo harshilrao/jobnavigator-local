@@ -730,6 +730,23 @@ export interface MatchReportView {
   errorMessage?: string;
 }
 
+/** Match report output (from AI scoring) */
+export interface MatchReportOutput {
+  fitSummary: string;
+  requiredSkills: Array<{
+    skill: string;
+    requirement: 'required' | 'preferred';
+    jdEvidence: string;
+    resumeEvidence: string;
+    status: 'met' | 'partial' | 'missing' | 'unknown';
+  }>;
+  relevantKeywords: string[];
+  cautions: string[];
+  suggestedImprovements: string[];
+  matchScore: number;
+  rubric: string;
+}
+
 export async function scoreJob(
   jobId: string,
   body: ScoreJobRequest,
@@ -767,6 +784,11 @@ export interface ResumeTemplateView {
   updatedAt: string;
 }
 
+export interface ResumeTemplateDetail extends ResumeTemplateView {
+  htmlTemplate: string;
+  cssTemplate: string;
+}
+
 export interface CoverLetterTemplateView {
   id: string;
   ownerId: string;
@@ -776,6 +798,11 @@ export interface CoverLetterTemplateView {
   isSystem: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CoverLetterTemplateDetail extends CoverLetterTemplateView {
+  htmlTemplate: string;
+  cssTemplate: string;
 }
 
 export interface CanonicalResume {
@@ -857,6 +884,7 @@ export interface CanonicalCoverLetter {
 
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
+  originalCanonicalResume: CanonicalResume;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -868,6 +896,8 @@ export interface TailoredResumeResponse {
   }>;
   warnings: string[];
   generatedDocumentId: string;
+  autoScore?: MatchReportOutput;
+  tracerLinks?: Record<string, string>;
 }
 
 export interface GeneratedCoverLetterResponse {
@@ -875,6 +905,7 @@ export interface GeneratedCoverLetterResponse {
   htmlPreview: string;
   warnings: string[];
   generatedDocumentId: string;
+  tracerLinks?: Record<string, string>;
 }
 
 export interface TailorResumeInput {
@@ -989,6 +1020,14 @@ export async function deleteCoverLetterTemplate(id: string): Promise<{ ok: boole
   return fetchJson<{ ok: boolean }>(`/api/resumes/templates/cover-letter/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   }, getAuthToken());
+}
+
+export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetail | null> {
+  return fetchJson<ResumeTemplateDetail>(`/api/resumes/templates/resume/${encodeURIComponent(id)}`, undefined, getAuthToken());
+}
+
+export async function getCoverLetterTemplate(id: string): Promise<CoverLetterTemplateDetail | null> {
+  return fetchJson<CoverLetterTemplateDetail>(`/api/resumes/templates/cover-letter/${encodeURIComponent(id)}`, undefined, getAuthToken());
 }
 
 export async function tailorResume(input: TailorResumeInput): Promise<TailoredResumeResponse> {

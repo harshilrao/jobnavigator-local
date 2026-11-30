@@ -14,7 +14,6 @@ build/
 typecheck-api.txt
 
 # Environment and secrets
-.env
 .env.local
 .env.*.local
 npm-debug.log*
