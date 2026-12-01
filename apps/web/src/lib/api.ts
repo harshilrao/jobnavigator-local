@@ -184,6 +184,7 @@ export interface JobView {
     | 'missing'
     | 'blocked'
     | 'closed';
+  descriptionRetryAt?: string;
   location: JobLocation;
   salary?: JobSalary;
   remoteType: 'remote' | 'hybrid' | 'onsite' | 'unspecified';

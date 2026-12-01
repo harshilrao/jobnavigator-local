@@ -71,6 +71,7 @@ export function createJobSpyAdapter(source: JobSpySource): ScrapeSourceAdapter {
         warning: result.warnings?.join('; '),
         jobs: result.jobs.map((job) => ({
           ...job,
+          descriptionRetryAt: job.source === 'linkedin' && job.descriptionStatus === 'blocked' ? result.linkedinRetryAt : undefined,
           directJobUrl: job.directJobUrl ?? undefined,
           salary: job.salary ?? undefined,
           postedAt: job.postedAt ? new Date(job.postedAt) : undefined,

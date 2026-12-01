@@ -66,6 +66,7 @@ const workerOutputSchema = z.object({
   hasMore: z.boolean(),
   warnings: z.array(z.string()).optional(),
   error: z.string().nullable(),
+  linkedinRetryAfterSeconds: z.number().int().positive().max(10_000_000_000).optional(),
   detail: z.object({
     description: z.string(),
     descriptionStatus: z.enum(['complete', 'missing', 'blocked', 'closed']),
@@ -73,19 +74,83 @@ const workerOutputSchema = z.object({
 });
 export type JobSpyWorkerOutput = z.infer<typeof workerOutputSchema>;
 
+let linkedInRetryAt = 0;
+let linkedInTurn = Promise.resolve();
+
+// Searches and individual retries share the same worker slot and cooldown.
+// Other boards can keep running while LinkedIn requests are paused.
+async function withLinkedInWorker<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const previous = linkedInTurn;
+  let release = () => {};
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  linkedInTurn = previous.then(() => turn);
+
+  let abort = () => {};
+  const cancelled = new Promise<never>((_resolve, reject) => { abort = () => reject(signal.reason); });
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    await Promise.race([previous, cancelled]);
+    signal.throwIfAborted();
+    return await work();
+  } finally {
+    signal.removeEventListener('abort', abort);
+    release();
+  }
+}
+
+function rememberLinkedInCooldown(retryAfterSeconds?: number): Date | undefined {
+  if (retryAfterSeconds !== undefined) {
+    linkedInRetryAt = Math.max(linkedInRetryAt, Date.now() + retryAfterSeconds * 1000);
+  }
+  return linkedInRetryAt > Date.now() ? new Date(linkedInRetryAt) : undefined;
+}
+
+function linkedinCooldownMessage(retryAt: Date): string {
+  const minutes = Math.max(1, Math.ceil((retryAt.getTime() - Date.now()) / 60_000));
+  return `LinkedIn is rate-limiting requests. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}, or open a saved posting and paste the description.`;
+}
+
 /** Each request owns its process so cancelling one search leaves other sessions running. */
 export async function fetchJobsViaJobSpy(
   input: JobSpyWorkerInput,
   signal: AbortSignal,
   timeoutMs: number,
-): Promise<JobSpyWorkerOutput> {
-  return runWorker(workerInputSchema.parse(input), signal, timeoutMs);
+): Promise<JobSpyWorkerOutput & { linkedinRetryAt?: Date }> {
+  const params = workerInputSchema.parse(input);
+  if (!params.sources.includes('linkedin')) {
+    const result = await runWorker(params, signal, timeoutMs);
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+  return withLinkedInWorker(signal, async () => {
+    const pause = rememberLinkedInCooldown();
+    if (pause) throw new Error(linkedinCooldownMessage(pause));
+
+    const result = await runWorker(params, signal, timeoutMs);
+    const linkedinRetryAt = rememberLinkedInCooldown(result.linkedinRetryAfterSeconds);
+    if (result.error) throw new Error(linkedinRetryAt ? linkedinCooldownMessage(linkedinRetryAt) : result.error);
+    return linkedinRetryAt ? {
+      ...result,
+      linkedinRetryAt,
+      warnings: [...(result.warnings ?? []), linkedinCooldownMessage(linkedinRetryAt)],
+    } : result;
+  });
 }
 
-export async function fetchLinkedInDescription(linkedinUrl: string, signal: AbortSignal) {
-  const response = await runWorker({ linkedinUrl }, signal, 15_000);
-  if (!response.detail) throw new Error('The worker returned no LinkedIn detail response.');
-  return response.detail;
+type LinkedInDescription = NonNullable<JobSpyWorkerOutput['detail']> & { descriptionRetryAt?: Date };
+
+export async function fetchLinkedInDescription(linkedinUrl: string, signal: AbortSignal): Promise<LinkedInDescription> {
+  return withLinkedInWorker(signal, async () => {
+    const pause = rememberLinkedInCooldown();
+    if (pause) return { description: '', descriptionStatus: 'blocked' as const, descriptionRetryAt: pause };
+
+    const response = await runWorker({ linkedinUrl }, signal, 15_000);
+    const descriptionRetryAt = rememberLinkedInCooldown(response.linkedinRetryAfterSeconds);
+    if (response.error) throw new Error(response.error);
+    if (!response.detail) throw new Error('The worker returned no LinkedIn detail response.');
+    return { ...response.detail, descriptionRetryAt };
+  });
 }
 
 async function runWorker(params: JobSpyWorkerInput | { linkedinUrl: string }, signal: AbortSignal, timeoutMs: number): Promise<JobSpyWorkerOutput> {
@@ -141,7 +206,6 @@ async function runWorker(params: JobSpyWorkerInput | { linkedinUrl: string }, si
       try {
         const response = workerOutputSchema.parse(JSON.parse(output));
         if (response.requestId !== requestId) throw new Error('Unexpected JobSpy response.');
-        if (response.error) throw new Error(response.error);
         resolve(response);
       } catch (error) {
         reject(error);

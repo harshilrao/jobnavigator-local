@@ -76,6 +76,7 @@ export interface JobDoc extends Document {
   normalizedTitle?: string;
   description?: string;
   descriptionStatus: DescriptionStatus;
+  descriptionRetryAt?: Date;
   location: JobLocation;
   salary?: JobSalary;
   remoteType: RemoteType;
@@ -177,6 +178,7 @@ const jobSchema = new Schema<JobDoc>(
       default: 'missing',
       required: true,
     },
+    descriptionRetryAt: Date,
     location: { type: jobLocationSchema, required: true },
     salary: { type: jobSalarySchema },
     remoteType: {

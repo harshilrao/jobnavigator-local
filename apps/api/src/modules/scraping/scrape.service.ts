@@ -98,6 +98,7 @@ async function upsertJobFromRawImpl(
     title?: string;
     description?: string;
     descriptionStatus?: string;
+    descriptionRetryAt?: Date;
     location?: JobLocation;
     salary?: { min?: number; max?: number; currency?: string; period?: string };
     url?: string;
@@ -140,6 +141,12 @@ async function upsertJobFromRawImpl(
           descriptionStatus: raw.descriptionStatus === 'partial' ? 'partial' : 'complete',
           ...extractDerivedFields(raw.description),
         },
+        $unset: { descriptionRetryAt: '' },
+      });
+    } else if (raw.descriptionRetryAt && existing.descriptionStatus !== 'complete') {
+      await Job.updateOne({ _id: existing.id, descriptionStatus: { $ne: 'complete' } }, {
+        $set: { descriptionStatus: existing.description ? 'partial' : 'blocked' },
+        $max: { descriptionRetryAt: raw.descriptionRetryAt },
       });
     }
     return { saved: false, skippedReason: 'duplicate' };
@@ -168,6 +175,7 @@ async function upsertJobFromRawImpl(
       title: raw.title.trim(),
       normalizedTitle: (raw.title ?? '').trim().toLowerCase(),
       description: raw.description,
+      descriptionRetryAt: raw.descriptionRetryAt,
       descriptionStatus: (raw.descriptionStatus ?? 'missing') as
         | 'complete'
         | 'partial'
