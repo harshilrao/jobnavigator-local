@@ -110,14 +110,12 @@ export { renderDocumentTemplate } from './documentTemplate';
 export {
   ApplicationStatusSchema,
   RecordedApplicationStatusSchema,
-  QueueApplicationSchema,
   RecordApplicationStatusSchema,
   type ApplicationStatus,
   type ApplicationProvider,
   type ApplicationEvent,
   type ApplicationView,
   type ApplicationWorkspace,
-  type QueueApplication,
   type RecordedApplicationStatus,
 } from './applications';
 

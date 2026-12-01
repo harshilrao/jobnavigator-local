@@ -1,7 +1,5 @@
 import { z } from 'zod';
 
-const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid ID');
-
 export const RecordedApplicationStatusSchema = z.enum([
   'applied', 'assessment', 'interview', 'offer', 'accepted', 'rejected', 'withdrawn',
 ]);
@@ -12,13 +10,6 @@ export const ApplicationStatusSchema = z.enum([
 export type RecordedApplicationStatus = z.infer<typeof RecordedApplicationStatusSchema>;
 export type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>;
 export type ApplicationProvider = 'greenhouse' | 'lever';
-
-export const QueueApplicationSchema = z.object({
-  resumeId: objectId,
-  coverLetterId: objectId.optional(),
-  generateCoverLetter: z.boolean().default(false),
-});
-export type QueueApplication = z.infer<typeof QueueApplicationSchema>;
 
 export const RecordApplicationStatusSchema = z.object({
   status: RecordedApplicationStatusSchema,

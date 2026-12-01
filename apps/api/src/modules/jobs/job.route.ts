@@ -5,6 +5,7 @@ import {
   listJobs,
   getJob,
   updateJobDescription,
+  refreshLinkedInJobDescription,
   addJob,
   importJobs,
   setUserJob,
@@ -206,6 +207,17 @@ jobsRouter.patch(
     }
   },
 );
+
+jobsRouter.post('/:id/description/refresh', requireAuth, async (req, res, next) => {
+  try {
+    const ownerId = (req as { user?: { id: string } }).user!.id;
+    const job = await refreshLinkedInJobDescription(ownerId, req.params.id);
+    if (!job) res.status(404).json({ error: 'Job not found' });
+    else res.json(job);
+  } catch (error) {
+    next(error);
+  }
+});
 
 // PATCH /api/jobs/:id/save-state — save / ignore / viewed
 jobsRouter.patch(

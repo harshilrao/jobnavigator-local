@@ -1,7 +1,7 @@
 import { Router, type RequestHandler } from 'express';
-import { QueueApplicationSchema, RecordApplicationStatusSchema } from '@jobnavigator/shared';
+import { RecordApplicationStatusSchema } from '@jobnavigator/shared';
 import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
-import { ApplicationError, getApplicationWorkspace, listApplications, queueApplication, recordApplicationStatus } from './application.service';
+import { ApplicationError, getApplicationWorkspace, listApplications, recordApplicationStatus } from './application.service';
 
 export const applicationRouter = Router();
 applicationRouter.use(requireAuth);
@@ -20,11 +20,9 @@ function endpoint(handler: (req: AuthenticatedRequest) => Promise<unknown>, stat
 
 applicationRouter.get('/', endpoint(req => listApplications(req.user!.id)));
 applicationRouter.get('/jobs/:jobId', endpoint(req => getApplicationWorkspace(req.user!.id, req.params.jobId)));
-applicationRouter.post('/jobs/:jobId/submit', endpoint(async req => {
-  const parsed = QueueApplicationSchema.safeParse(req.body);
-  if (!parsed.success) throw new ApplicationError('Select an approved resume.', 400);
-  return queueApplication(req.user!.id, req.params.jobId, parsed.data);
-}, 202));
+applicationRouter.post('/jobs/:jobId/submit', endpoint(async () => {
+  throw new ApplicationError('Open the posting to apply and record the outcome here.', 410);
+}));
 applicationRouter.patch('/jobs/:jobId/status', endpoint(async req => {
   const parsed = RecordApplicationStatusSchema.safeParse(req.body);
   if (!parsed.success) throw new ApplicationError('Choose a valid application status.', 400);

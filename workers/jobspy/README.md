@@ -29,10 +29,10 @@ Refresh the search page once setup completes. For a Python environment elsewhere
 
 ## Search behavior
 
-- The worker makes unauthenticated requests to public search results. A board can return few results, rate-limit requests, or require sign-in. JobNavigator records provider errors in the search activity. The browser search link and employer board feeds remain available.
+- The worker makes unauthenticated requests to public search results. A board can return few results, rate-limit requests, or require sign-in. JobNavigator records provider errors in the search activity. The general Google search link remains available.
 - Indeed and Glassdoor use your selected country to choose a regional site. ZipRecruiter supports Canada and the United States. Filters vary by source.
 - **Fetch full descriptions** makes additional requests on boards that omit descriptions from search results. Clearing it can speed up large searches. Missing descriptions can be added from the posting before tailoring.
-- Greenhouse, Lever, Ashby and SmartRecruiters use employer-specific public feeds. Select an employer source and enter its board ID from the employer's careers site.
+- For LinkedIn the worker reads public detail pages for structured job descriptions or visible description text. Retry a previously saved posting from Jobs, or paste its description when it is unavailable publicly.
 
 ## Verify the worker
 

@@ -31,9 +31,9 @@ async function fetchJSON(path: string): Promise<{ status: number; body: unknown 
 describe('API smoke', () => {
   it('loads application schemas through the Node and tsx entry point', () => {
     const module = `
-      import { ApplicationStatusSchema, QueueApplicationSchema } from '@jobnavigator/shared';
+      import { ApplicationStatusSchema, RecordApplicationStatusSchema } from '@jobnavigator/shared';
       ApplicationStatusSchema.parse('applied');
-      QueueApplicationSchema.parse({ resumeId: '000000000000000000000001' });
+      RecordApplicationStatusSchema.parse({ status: 'applied' });
     `;
     execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', module], {
       cwd: fileURLToPath(new URL('../', import.meta.url)),

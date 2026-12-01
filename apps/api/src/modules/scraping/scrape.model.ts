@@ -38,7 +38,6 @@ export interface ScrapeSessionDoc extends Document {
   filterSnapshot: Record<string, unknown>;
   sources: JobSource[];
   locations: string[];
-  boardIds?: Record<string, string>;
   status: ScrapeSessionStatus;
   counts: ScrapeSourceCount[];
   totalFetched: number;
@@ -90,7 +89,6 @@ const scrapeSessionSchema = new Schema<ScrapeSessionDoc>(
     filterSnapshot: { type: Schema.Types.Mixed, required: true },
     sources: [{ type: String, required: true }],
     locations: [{ type: String }],
-    boardIds: { type: Schema.Types.Mixed },
     status: {
       type: String,
       enum: ['queued', 'running', 'paused', 'cancelled', 'completed', 'failed'],

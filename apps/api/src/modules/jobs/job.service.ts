@@ -27,6 +27,8 @@ import { JobFilterSchema, type JobFilter } from '@jobnavigator/shared';
 import { RawPosting } from './job.model';
 import { MatchReport } from '../ai/ai.model';
 import { GeneratedDocument } from '../resumes/resume.model';
+import { fetchLinkedInDescription } from '../scraping/jobspy-bridge';
+import { extractDerivedFields } from './job-description';
 
 /** Minimal CSV parser (handles quoted fields with embedded commas). No extra dependency. */
 function parseCsvLine(line: string): string[] {
@@ -270,12 +272,32 @@ export async function updateJobDescription(ownerId: string, jobId: string, descr
   const job = await Job.findOneAndUpdate(
     { _id: jobId, ownerId },
     {
-      $set: { description, descriptionStatus: 'complete' },
+      $set: { description, descriptionStatus: 'complete', ...extractDerivedFields(description) },
       $unset: { aiScore: '', aiScoreProvider: '', aiScoredAt: '' },
     },
     { new: true },
   ).populate('companyId', 'name normalizedName');
   return job ? jobToView(job) : null;
+}
+
+export async function refreshLinkedInJobDescription(ownerId: string, jobId: string): Promise<JobView | null> {
+  const job = await getJob(ownerId, jobId);
+  if (!job || job.descriptionStatus === 'complete' || job.isClosed) return job;
+
+  const listing = [job.provenance.originalUrl, ...job.sources.map(link => link.url), job.provenance.canonicalUrl]
+    .find(url => url && /^https:\/\/(?:(?:www|[a-z]{2})\.)?linkedin\.com\/jobs\/view\/(?:[^/]+-)?\d+\/?(?:[?#]|$)/i.test(url));
+  if (!listing) throw Object.assign(new Error('This posting has no public LinkedIn job URL.'), { statusCode: 400 });
+
+  const { description, descriptionStatus } = await fetchLinkedInDescription(listing, AbortSignal.timeout(15_000));
+  const updated = await Job.findOneAndUpdate(
+    { _id: jobId, ownerId, descriptionStatus: job.descriptionStatus, updatedAt: job.updatedAt },
+    { $set: description
+      ? { description, descriptionStatus, ...extractDerivedFields(description) }
+      : { descriptionStatus: job.description ? 'partial' : descriptionStatus, ...(descriptionStatus === 'closed' ? { isClosed: true } : {}) },
+    },
+    { new: true },
+  ).populate('companyId', 'name normalizedName');
+  return updated ? jobToView(updated) : getJob(ownerId, jobId);
 }
 
 export interface NewJobInput {

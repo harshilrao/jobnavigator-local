@@ -11,8 +11,6 @@ import {
   getTailorResult,
   pollJobResult,
   approveGeneratedDocument,
-  getApplicationWorkspace,
-  queueApplication,
   exportGeneratedDocument,
   getResumeRevisions,
   type DocumentView,
@@ -28,6 +26,7 @@ import { TemplateSelector } from '../components/TemplateSelector';
 import { DocumentPreview, TemplatePreviewSideBySide } from '../components/TemplatePreview';
 import { RevisionHistory } from '../components/RevisionHistory';
 import { StageDetails } from '../components/StageDetails';
+import { ResumeEditor } from '../components/ResumeEditor';
 
 interface TailorState {
   step: 'select' | 'preview' | 'approved' | 'polling';
@@ -35,6 +34,7 @@ interface TailorState {
   matchReportId?: string;
   templateId?: string;
   tailoredResponse?: TailoredResumeResponse;
+  draft?: CanonicalResume;
   acceptedChanges: Set<number>;
   rejectedChanges: Set<number>;
   generatedDocId?: string;
@@ -52,30 +52,23 @@ interface TailorState {
   // Revision history
   revisions?: ResumeRevisionView[];
   selectedRevision?: ResumeRevisionView;
-  activeTab: 'changes' | 'preview' | 'revisions' | 'html';
+  activeTab: 'changes' | 'preview' | 'revisions' | 'edit';
   // Stage details (from tailored response)
   stages?: TailoredResumeResponse['stages'];
 }
 
-function reviewResume(response: TailoredResumeResponse, rejected: Set<number>): CanonicalResume {
-  if (!rejected.size) return response.canonicalResume;
-
-  const resume = structuredClone(response.canonicalResume);
-  for (const index of rejected) {
-    const change = response.changes[index];
-    if (change.field === 'summary') {
-      resume.basics.summary = change.original ?? undefined;
-    } else if (change.section === 'experience') {
-      const match = /^experience\[(\d+)\]\.(description|highlights\[(\d+)\])$/.exec(change.field);
-      if (!match) continue;
-      const role = resume.experience[Number(match[1])];
-      if (!role) continue;
-      if (match[3] === undefined) role.description = change.original ?? '';
-      else role.highlights[Number(match[3])] = change.original ?? '';
-    }
+function setProposedText(resume: CanonicalResume, change: TailoredResumeResponse['changes'][number], accept: boolean) {
+  const value = accept ? change.proposed : change.original;
+  if (change.field === 'summary') {
+    resume.basics.summary = value ?? undefined;
+  } else if (change.section === 'experience') {
+    const match = /^experience\[(\d+)\]\.(description|highlights\[(\d+)\])$/.exec(change.field);
+    if (!match) return;
+    const role = resume.experience[Number(match[1])];
+    if (!role) return;
+    if (match[3] === undefined) role.description = value ?? '';
+    else role.highlights[Number(match[3])] = value ?? '';
   }
-  for (const role of resume.experience) role.highlights = role.highlights.filter(Boolean);
-  return resume;
 }
 
 export function ResumeTailorPage() {
@@ -86,8 +79,6 @@ export function ResumeTailorPage() {
   const [documents, setDocuments] = useState<DocumentView[]>([]);
   const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
-  const [canSubmit, setCanSubmit] = useState(false);
-  const [submitOnApproval, setSubmitOnApproval] = useState(false);
   const [state, setState] = useState<TailorState>({
     step: 'select',
     acceptedChanges: new Set(),
@@ -106,17 +97,7 @@ export function ResumeTailorPage() {
     loadTemplates();
   }, [jobId]);
 
-  useEffect(() => {
-    if (!jobId) return;
-    let mounted = true;
-    setCanSubmit(false);
-    setSubmitOnApproval(false);
-    getApplicationWorkspace(jobId).then(workspace => {
-      const status = workspace.application?.status;
-      if (mounted) setCanSubmit(!workspace.unavailableReason && (!status || status === 'action_required'));
-    }).catch(() => undefined);
-    return () => { mounted = false; };
-  }, [jobId]);
+
 
   // Auto-select resume and match report from query params
   useEffect(() => {
@@ -174,9 +155,7 @@ export function ResumeTailorPage() {
     }
   };
 
-  const reviewedResume = useMemo(() => state.tailoredResponse
-    ? reviewResume(state.tailoredResponse, state.rejectedChanges)
-    : undefined, [state.tailoredResponse, state.rejectedChanges]);
+  const reviewedResume = state.draft;
   const renderedHtml = useMemo(() => reviewedResume && state.templateHtml
     ? renderDocumentTemplate(state.templateHtml, state.templateCss ?? '', { ...reviewedResume })
     : state.tailoredResponse?.htmlPreview, [reviewedResume, state.templateHtml, state.templateCss, state.tailoredResponse]);
@@ -216,9 +195,13 @@ export function ResumeTailorPage() {
         ? (await getResumeRevisions(response.resumeId).catch(() => null))?.revisions
         : undefined;
 
+      const draft = structuredClone(response.canonicalResume);
+      for (const change of response.changes) setProposedText(draft, change, false);
+
       setState(prev => ({
         ...prev,
         step: 'preview',
+        draft,
         tailoredResponse: response,
         generatedDocId: response.generatedDocumentId,
         templateHtml: template.htmlTemplate,
@@ -232,7 +215,7 @@ export function ResumeTailorPage() {
         revisions,
         selectedRevision: undefined,
         stages: response.stages,
-        activeTab: 'preview',
+        activeTab: 'changes',
       }));
     } catch (err) {
       setState(prev => ({
@@ -246,23 +229,18 @@ export function ResumeTailorPage() {
     }
   };
 
-  const handleAcceptChange = (index: number) => {
-    setState(prev => {
-      const nextAccepted = new Set(prev.acceptedChanges);
-      const nextRejected = new Set(prev.rejectedChanges);
-      nextAccepted.add(index);
-      nextRejected.delete(index);
-      return { ...prev, acceptedChanges: nextAccepted, rejectedChanges: nextRejected };
-    });
-  };
-
-  const handleRejectChange = (index: number) => {
-    setState(prev => {
-      const nextAccepted = new Set(prev.acceptedChanges);
-      const nextRejected = new Set(prev.rejectedChanges);
-      nextRejected.add(index);
-      nextAccepted.delete(index);
-      return { ...prev, acceptedChanges: nextAccepted, rejectedChanges: nextRejected };
+  const decideChanges = (indices: number[], accept: boolean) => {
+    setState(previous => {
+      if (!previous.draft || !previous.tailoredResponse) return previous;
+      const draft = structuredClone(previous.draft);
+      const acceptedChanges = new Set(previous.acceptedChanges);
+      const rejectedChanges = new Set(previous.rejectedChanges);
+      for (const index of indices) {
+        setProposedText(draft, previous.tailoredResponse.changes[index], accept);
+        (accept ? acceptedChanges : rejectedChanges).add(index);
+        (accept ? rejectedChanges : acceptedChanges).delete(index);
+      }
+      return { ...previous, draft, acceptedChanges, rejectedChanges };
     });
   };
 
@@ -280,23 +258,27 @@ export function ResumeTailorPage() {
     setState(prev => ({ ...prev, loading: true, error: null }));
 
     try {
-      const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume);
-      let queueError: string | null = null;
-      if (jobId && canSubmit && submitOnApproval) {
-        try {
-          await queueApplication(jobId, { resumeId: approved.id, generateCoverLetter: true });
-          navigate(`/applications/${jobId}?resume=${approved.id}`);
-          return;
-        } catch (err) {
-          queueError = err instanceof Error ? err.message : 'Could not start automatic submission.';
-        }
-      }
+      const cleaned = {
+        ...reviewedResume,
+        basics: { ...reviewedResume.basics, email: reviewedResume.basics.email?.trim() || undefined },
+        skills: reviewedResume.skills.filter(skill => skill.name.trim()).map(skill => ({ ...skill, name: skill.name.trim() })),
+        experience: reviewedResume.experience.map(role => ({
+          ...role,
+          highlights: role.highlights.map(text => text.trim()).filter(Boolean),
+          technologies: role.technologies.map(text => text.trim()).filter(Boolean),
+        })),
+      };
+      const approved = await approveGeneratedDocument(state.generatedDocId, cleaned);
+      const saved = 'basics' in approved.canonicalContent ? approved.canonicalContent : cleaned;
       setState(prev => ({
         ...prev,
         step: 'approved',
         generatedDocId: approved.id,
+        draft: saved,
+        revisions: prev.revisions?.map(revision => revision.id === prev.tailoredResponse?.resumeId
+          ? { ...revision, canonicalResume: saved } : revision),
         loading: false,
-        error: queueError ? `Resume approved. ${queueError}` : null,
+        error: null,
       }));
     } catch (err) {
       setState(prev => ({
@@ -578,7 +560,7 @@ export function ResumeTailorPage() {
             <div>
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Review Changes</h2>
               <p className="text-gray-500 dark:text-gray-400">
-                Review the proposed changes before approval. Reject any change you want to undo.
+                Accept the changes you want, edit the draft, then approve the version shown in the preview.
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -595,44 +577,8 @@ export function ResumeTailorPage() {
                 disabled={state.loading}
                 className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 disabled:opacity-50 rounded-lg"
               >
-                {state.loading ? 'Approving…' : submitOnApproval ? 'Approve and submit application' : 'Approve resume'}
+                {state.loading ? 'Approving…' : 'Approve resume'}
               </button>
-            </div>
-          </div>
-
-          {canSubmit && (
-            <label className="flex items-start gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm dark:border-indigo-900 dark:bg-indigo-950/40">
-              <input type="checkbox" className="mt-1" checked={submitOnApproval}
-                onChange={event => setSubmitOnApproval(event.target.checked)} disabled={state.loading} />
-              <span><strong>Send this application after I approve the resume.</strong> Use my saved profile and answers, and generate a cover letter if the form requires one.</span>
-            </label>
-          )}
-
-          {/* Summary Stats */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
-              <div className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-                {state.tailoredResponse.changes.length}
-              </div>
-              <div className="text-sm text-gray-500 dark:text-gray-400">Total Changes</div>
-            </div>
-            <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
-              <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-                {state.acceptedChanges.size}
-              </div>
-              <div className="text-sm text-gray-500 dark:text-gray-400">Accepted</div>
-            </div>
-            <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
-              <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                {state.rejectedChanges.size}
-              </div>
-              <div className="text-sm text-gray-500 dark:text-gray-400">Rejected</div>
-            </div>
-            <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
-              <div className="text-2xl font-bold text-purple-600 dark:text-purple-400">
-                {state.tailoredResponse.changes.filter(c => c.isNew).length}
-              </div>
-              <div className="text-sm text-gray-500 dark:text-gray-400">New Additions</div>
             </div>
           </div>
 
@@ -681,7 +627,7 @@ export function ResumeTailorPage() {
                 }`}
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                Preview
+                Compare resumes
               </button>
               <button
                 type="button"
@@ -697,15 +643,15 @@ export function ResumeTailorPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setState(prev => ({ ...prev, activeTab: 'html' }))}
+                onClick={() => setState(prev => ({ ...prev, activeTab: 'edit' }))}
                 className={`flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap ${
-                  state.activeTab === 'html'
+                  state.activeTab === 'edit'
                     ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
                     : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
                 }`}
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" /></svg>
-                HTML
+                Edit resume
               </button>
             </nav>
 
@@ -713,15 +659,29 @@ export function ResumeTailorPage() {
             <div className="p-6">
               {/* Changes Tab */}
               {state.activeTab === 'changes' && (
-                <div className="space-y-6">
-                  {/* Diff Viewer */}
-                  <DiffViewer
-                    changes={state.tailoredResponse.changes}
-                    onAcceptChange={handleAcceptChange}
-                    onRejectChange={handleRejectChange}
-                    acceptedIndices={state.acceptedChanges}
-                    rejectedIndices={state.rejectedChanges}
-                  />
+                <div className="grid gap-5 lg:grid-cols-2">
+                  <section className="min-w-0 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-semibold">Proposed changes</h3>
+                      {state.tailoredResponse.changes.length > 0 && (
+                        <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
+                          onClick={() => decideChanges(state.tailoredResponse!.changes.map((_, index) => index), true)}>
+                          Accept all changes
+                        </button>
+                      )}
+                    </div>
+                    <DiffViewer
+                      changes={state.tailoredResponse.changes}
+                      onAcceptChange={index => decideChanges([index], true)}
+                      onRejectChange={index => decideChanges([index], false)}
+                      acceptedIndices={state.acceptedChanges}
+                      rejectedIndices={state.rejectedChanges}
+                    />
+                  </section>
+                  {renderedHtml && <section className="min-w-0">
+                    <h3 className="mb-2 font-semibold">Live resume preview</h3>
+                    <DocumentPreview html={renderedHtml} title="Live resume preview" />
+                  </section>}
                 </div>
               )}
 
@@ -739,7 +699,7 @@ export function ResumeTailorPage() {
                   <div>
                     <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Live Template Preview</h3>
                     <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-                      Reject a change to restore the corresponding text from your original resume.
+                      Compare the original with the draft that will be saved when you approve it.
                     </p>
                     {state.selectedRevision && (
                       <button type="button" className="mb-3 text-sm text-blue-600 dark:text-blue-300"
@@ -753,7 +713,7 @@ export function ResumeTailorPage() {
                       htmlTemplate={state.templateHtml}
                       cssTemplate={state.templateCss ?? ''}
                       originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Original Resume'}
-                      tailoredLabel="Tailored Resume"
+                      tailoredLabel="Reviewed draft"
                     />
                   </div>
                 </div>
@@ -771,9 +731,15 @@ export function ResumeTailorPage() {
                 </div>
               )}
 
-              {/* HTML Preview Tab */}
-              {state.activeTab === 'html' && renderedHtml && (
-                <DocumentPreview html={renderedHtml} title="Resume document preview" />
+              {state.activeTab === 'edit' && reviewedResume && renderedHtml && (
+                <div className="grid gap-5 lg:grid-cols-2">
+                  <ResumeEditor resume={reviewedResume} disabled={state.loading}
+                    onChange={draft => setState(previous => ({ ...previous, draft }))} />
+                  <section className="min-w-0">
+                    <h3 className="mb-2 font-semibold">Live resume preview</h3>
+                    <DocumentPreview html={renderedHtml} title="Live resume preview" />
+                  </section>
+                </div>
               )}
             </div>
           </div>
@@ -827,7 +793,7 @@ export function ResumeTailorPage() {
               htmlTemplate={state.templateHtml}
               cssTemplate={state.templateCss ?? ''}
               originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Original Resume'}
-              tailoredLabel="Tailored Resume"
+              tailoredLabel="Approved resume"
             />
           </div>
 

@@ -335,6 +335,10 @@ export function saveJobDescription(jobId: string, description: string): Promise<
   }, getAuthToken());
 }
 
+export function retryLinkedInDescription(jobId: string): Promise<JobView> {
+  return fetchJson(`/api/jobs/${encodeURIComponent(jobId)}/description/refresh`, { method: 'POST' });
+}
+
 export async function updateUserJob(
   id: string,
   update: UserJobUpdate,
@@ -624,11 +628,9 @@ export async function cancelScrapeSession(id: string): Promise<{
 
 export async function runScrapeSession(
   id: string,
-  sources?: Record<string, { identifier?: string; baseUrl?: string }>
 ): Promise<{ id: string; status: ScrapeSessionStatus }> {
   return fetchJson(`/api/scrape/sessions/${encodeURIComponent(id)}/run`, {
     method: 'POST',
-    body: JSON.stringify({ sources: sources ?? {} }),
   }, getAuthToken());
 }
 
@@ -1292,15 +1294,6 @@ export function listApplications(): Promise<import('@jobnavigator/shared').Appli
 
 export function getApplicationWorkspace(jobId: string): Promise<import('@jobnavigator/shared').ApplicationWorkspace> {
   return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}`, undefined, getAuthToken());
-}
-
-export function queueApplication(
-  jobId: string, input: import('@jobnavigator/shared').QueueApplication,
-): Promise<import('@jobnavigator/shared').ApplicationView> {
-  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/submit`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }, getAuthToken());
 }
 
 export function recordApplicationStatus(

@@ -10,7 +10,7 @@ demoRouter.get('/', (_req, res) => {
     version: APP_VERSION,
     fixtures: {
       stats: { savedJobs: 0, searches: 0, applications: 0 },
-      sources: ['Greenhouse', 'Lever', 'Manual import', 'CSV import'],
+      sources: ['LinkedIn', 'Indeed', 'Manual import', 'CSV import'],
     },
     timestamp: new Date().toISOString(),
   });

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import locationCatalog from '@/lib/locationChoices.json';
 import {
   getAdapters,
   createScrapeSession,
@@ -20,12 +21,6 @@ import {
 const POLL_INTERVAL_MS = 3000;
 
 const SOURCE_LABELS: Record<string, string> = {
-  // Phase 4 ATS adapters
-  greenhouse: 'Greenhouse',
-  lever: 'Lever',
-  ashby: 'Ashby',
-  smartrecruiters: 'SmartRecruiters',
-  // Phase 6A JobSpy aggregator sources
   linkedin: 'LinkedIn',
   indeed: 'Indeed',
   glassdoor: 'Glassdoor',
@@ -57,7 +52,6 @@ function formatElapsed(ms: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
-const JOB_BOARD_SOURCES = new Set(['linkedin', 'indeed', 'glassdoor', 'zip_recruiter', 'google']);
 const COUNTRIES = [
   { code: 'USA', label: 'United States' },
   { code: 'CAN', label: 'Canada' },
@@ -92,14 +86,9 @@ export function Scrape() {
   const [query, setQuery] = useState('');
   const [selectedSources, setSelectedSources] = useState<string[]>([]);
   
-  const [location, setLocation] = useState('');
+  const [region, setRegion] = useState('');
+  const [city, setCity] = useState('');
   const [country, setCountry] = useState<typeof COUNTRIES[number]['code'] | ''>('');
-  const [boardIds, setBoardIds] = useState<Record<string, string>>(() => {
-    if (typeof localStorage === 'undefined') return {};
-    return Object.fromEntries(['greenhouse', 'lever', 'ashby', 'smartrecruiters'].map((source) => [
-      source, localStorage.getItem(`jn_scrape_${source}`) ?? '',
-    ]));
-  });
   const [remote, setRemote] = useState(false);
   const [jobType, setJobType] = useState<'' | 'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary'>('');
   const [easyApply, setEasyApply] = useState(false);
@@ -208,6 +197,10 @@ export function Scrape() {
     }
   }, []); // Only run on mount
 
+  const regions: Record<string, string[]> = country ? locationCatalog[country] : {};
+  const searchLocation = [city, region, COUNTRIES.find(option => option.code === country)?.label]
+    .filter(Boolean).join(', ');
+
   const startScrape = async () => {
     setStreamError(null);
     setEvents([]);
@@ -220,23 +213,10 @@ export function Scrape() {
         return;
       }
 
-      const searchLocation = [location.trim(), COUNTRIES.find((option) => option.code === country)?.label]
-        .filter(Boolean).join(', ');
-      if (sources.some((source) => JOB_BOARD_SOURCES.has(source)) && !query.trim() && !searchLocation) {
+      if (!query.trim() && !searchLocation) {
         setStreamError('Enter a job title, keyword, or location.');
         return;
       }
-      const configuredSources: Record<string, { identifier: string }> = {};
-      for (const source of sources.filter((source) => !JOB_BOARD_SOURCES.has(source))) {
-        const identifier = boardIds[source]?.trim();
-        if (!identifier) {
-          setStreamError(`Enter an employer board ID for ${SOURCE_LABELS[source]}.`);
-          return;
-        }
-        configuredSources[source] = { identifier };
-        localStorage.setItem(`jn_scrape_${source}`, identifier);
-      }
-
       const created = await createScrapeSession({
         filter: {
           q: query.trim() || undefined,
@@ -250,6 +230,8 @@ export function Scrape() {
           jobType: jobType || undefined,
           easyApply: easyApply || undefined,
           country: country || undefined,
+          provinceState: region || undefined,
+          city: city || undefined,
           radiusKm: radiusKm || undefined,
           excludeKeywords: excludeKeywords || undefined,
           excludeCompanies: excludeCompanies || undefined,
@@ -275,7 +257,7 @@ export function Scrape() {
         updatedAt: created.createdAt,
       } as unknown as ScrapeSession);
 
-      const started = await runScrapeSession(created.id, configuredSources);
+      const started = await runScrapeSession(created.id);
       setActiveSession((session) => session ? { ...session, status: started.status } : session);
       openStream(created.id);
       loadSessions();
@@ -395,10 +377,9 @@ export function Scrape() {
 
   const paused = activeSession?.status === 'paused';
 
-  const selectedBoards = selectedSources.filter((source) => !JOB_BOARD_SOURCES.has(source));
-  const workerMissing = adapters.some((adapter) => JOB_BOARD_SOURCES.has(adapter.sourceId) && !adapter.configured);
+  const workerMissing = adapters.some((adapter) => !adapter.configured);
   const googleSearch = new URLSearchParams({
-    q: [query.trim(), 'jobs', location.trim(), COUNTRIES.find((option) => option.code === country)?.label]
+    q: [query.trim(), 'jobs', searchLocation]
       .filter(Boolean).join(' '),
   });
 
@@ -413,20 +394,37 @@ export function Scrape() {
         </header>
 
         <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); void startScrape(); }}>
-          <div className="grid gap-3 md:grid-cols-[1.4fr_1fr_1fr]">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr]">
             <label className="grid gap-1 text-sm font-medium">
               Job title or keywords
               <input value={query} onChange={(event) => setQuery(event.target.value)} className={fieldClass} placeholder="Software engineer" />
             </label>
             <label className="grid gap-1 text-sm font-medium">
-              City or region
-              <input value={location} onChange={(event) => setLocation(event.target.value)} className={fieldClass} placeholder="Toronto, ON" />
-            </label>
-            <label className="grid gap-1 text-sm font-medium">
               Country
-              <select value={country} onChange={(event) => setCountry(event.target.value as typeof country)} className={fieldClass}>
+              <select aria-label="Country" value={country} onChange={(event) => {
+                setCountry(event.target.value as typeof country);
+                setRegion('');
+                setCity('');
+              }} className={fieldClass}>
                 <option value="">Use board default</option>
                 {COUNTRIES.map((option) => <option key={option.code} value={option.code}>{option.label}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              Province or state
+              <select aria-label="Province or state" className={fieldClass} value={region} disabled={!country} onChange={(event) => {
+                setRegion(event.target.value);
+                setCity('');
+              }}>
+                <option value="">{country ? 'Any province or state' : 'Choose a country first'}</option>
+                {Object.keys(regions).map(name => <option key={name}>{name}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              City
+              <select aria-label="City" className={fieldClass} value={city} disabled={!region} onChange={(event) => setCity(event.target.value)}>
+                <option value="">{region ? 'Any city' : 'Choose a province or state first'}</option>
+                {(regions[region] ?? []).map(name => <option key={name}>{name}</option>)}
               </select>
             </label>
           </div>
@@ -436,11 +434,10 @@ export function Scrape() {
             {adaptersError && <p className="text-sm text-red-600 dark:text-red-400">{adaptersError}</p>}
             <div className="flex flex-wrap gap-2">
               {adapters.map((adapter) => {
-                const boardSearch = JOB_BOARD_SOURCES.has(adapter.sourceId);
                 return (
                   <label key={adapter.sourceId} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm has-[:checked]:border-indigo-500 has-[:disabled]:opacity-50 dark:border-slate-700">
                     <input type="checkbox" checked={selectedSources.includes(adapter.sourceId)}
-                      disabled={boardSearch && !adapter.configured}
+                      disabled={!adapter.configured}
                       onChange={() => toggleSource(adapter.sourceId)} className="accent-indigo-600" />
                     {SOURCE_LABELS[adapter.sourceId] ?? adapter.sourceId}
                   </label>
@@ -453,21 +450,6 @@ export function Scrape() {
               </p>
             )}
           </fieldset>
-
-          {selectedBoards.length > 0 && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              {selectedBoards.map((source) => (
-                <label key={source} className="grid gap-1 text-sm font-medium">
-                  {SOURCE_LABELS[source]} board ID
-                  <input
-                    required value={boardIds[source] ?? ''} placeholder="Employer slug or board ID"
-                    onChange={(event) => setBoardIds({ ...boardIds, [source]: event.target.value })}
-                    className={fieldClass}
-                  />
-                </label>
-              ))}
-            </div>
-          )}
 
           <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <summary className="cursor-pointer text-sm font-semibold">Search filters</summary>
