@@ -136,7 +136,7 @@ export async function uploadDocument(
   // pdf-parse/pdf.js requires a plain Uint8Array; Node.js Buffer is not reliably handled.
   const buffer = new Uint8Array(file.buffer.buffer, file.buffer.byteOffset, file.buffer.byteLength);
   try {
-    const extracted = await extractText(buffer, file.mimetype);
+    const extracted = await extractText(buffer, file.mimetype, file.originalname);
     if (extracted && extracted.length > 0) {
       extractedText = extracted;
       status = 'complete';
@@ -162,17 +162,27 @@ export async function uploadDocument(
 
 /**
  * Extract text from PDF or DOCX. Returns empty string when nothing extractable.
+ * Also detects type from filename extension as fallback for clients sending octet-stream.
  */
-async function extractText(buffer: Uint8Array, mimeType: string): Promise<string> {
-  console.log(`[DOCUMENTS] extractText start: mime=${mimeType} bytes=${buffer.length}`);
-  if (mimeType === 'application/pdf') {
+async function extractText(buffer: Uint8Array, mimeType: string, filename?: string): Promise<string> {
+  // Detect type from extension if mime is generic
+  let effectiveMime = mimeType;
+  if (mimeType === 'application/octet-stream' && filename) {
+    const ext = filename.toLowerCase().slice(filename.lastIndexOf('.'));
+    if (ext === '.pdf') effectiveMime = 'application/pdf';
+    else if (ext === '.docx') effectiveMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    console.log(`[DOCUMENTS] extractText fallback: mime=${mimeType} -> effectiveMime=${effectiveMime} (from ext: ${ext})`);
+  }
+
+  console.log(`[DOCUMENTS] extractText start: mime=${effectiveMime} bytes=${buffer.length}`);
+  if (effectiveMime === 'application/pdf') {
     const result = await pdfParse(buffer);
     const text = result.text ?? '';
     console.log(`[DOCUMENTS] extractText PDF done: chars=${text.length}`);
     return text;
   }
   if (
-    mimeType ===
+    effectiveMime ===
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
     const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) });
@@ -180,7 +190,7 @@ async function extractText(buffer: Uint8Array, mimeType: string): Promise<string
     console.log(`[DOCUMENTS] extractText DOCX done: chars=${text.length}`);
     return text;
   }
-  console.log(`[DOCUMENTS] extractText unsupported mime: ${mimeType}`);
+  console.log(`[DOCUMENTS] extractText unsupported mime: ${effectiveMime}`);
   return '';
 }
 

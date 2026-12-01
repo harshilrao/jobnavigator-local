@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { CoverLetter, GeneratedDocument, CoverLetterTemplate, type CoverLetterDoc, type CanonicalCoverLetter } from '../resume.model';
 import { Resume, type CanonicalResume } from '../resume.model';
+import { ensureDefaultTemplates } from '../resume.service';
 import { Persona, type PersonaDoc } from '../../persona/persona.model';
 import { Job, type JobDoc } from '../../jobs/job.model';
 import { OriginalDocument, type OriginalDocumentDoc } from '../../documents/document.model';
@@ -365,6 +366,8 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
   console.log(`[CoverLetter] Completed run ${runId}, created cover letter ${coverLetterDoc._id}`);
 
   // Create GeneratedDocument entry for frontend compatibility
+  await ensureDefaultTemplates(ownerId);
+
   let templateDoc = await CoverLetterTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isDefault: true });
   if (!templateDoc) {
     templateDoc = await CoverLetterTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isSystem: true });
@@ -374,10 +377,10 @@ async function generateCoverLetterImpl(input: GenerateCoverLetterJobInput): Prom
   }
 
   let generatedDocumentId: string;
-  if (templateDoc && resolvedJobId && resolvedJobId !== 'freeform') {
+  if (templateDoc) {
     const generated = await GeneratedDocument.create({
       ownerId: new mongoose.Types.ObjectId(ownerId),
-      jobId: new mongoose.Types.ObjectId(resolvedJobId),
+      jobId: resolvedJobId && resolvedJobId !== 'freeform' ? new mongoose.Types.ObjectId(resolvedJobId) : undefined,
       originalResumeId: source === 'original' ? new mongoose.Types.ObjectId(resumeId) : new mongoose.Types.ObjectId(coverLetterDoc._id),
       matchReportId: matchReportId ? new mongoose.Types.ObjectId(matchReportId) : undefined,
       type: 'cover-letter',

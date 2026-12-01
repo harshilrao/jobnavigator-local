@@ -11,7 +11,7 @@ import { getEnv } from '../../../config/env';
 import { CanonicalResumeSchema } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { buildHtml } from '../resume.service';
-import { applyCanonicalResumeDefaults, type TailoredResumeResponse } from '../resume.service';
+import { applyCanonicalResumeDefaults, type TailoredResumeResponse, ensureDefaultTemplates } from '../resume.service';
 
 /** Tailored resume output schema (matches remote) */
 export interface TailoredResumeOutput {
@@ -270,17 +270,24 @@ Return ONLY valid JSON with this schema:
 }`,
     ats: `Act as a strict Applicant Tracking System bot. Aggressively scan my updated resume against the original job description. Flag anything that would get me rejected: missing keywords, formatting issues, inconsistent date formats, vague bullet points, or anything that doesn't align with the job requirements. Be harsh — I want to fix everything before I submit.
 
-Return ONLY valid JSON with this schema:
+CRITICAL: Return ONLY valid JSON. No prose, no markdown, no code fences, no explanations.
+
+Return ONLY valid JSON with this exact schema:
 {
-  "formatScore": number,
-  "keywordScore": number,
-  "semanticScore": number,
-  "overallScore": number,
+  "formatScore": 0,
+  "keywordScore": 0,
+  "semanticScore": 0,
+  "overallScore": 0,
   "flags": [
-    { "type": "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment", "severity": "critical" | "warning" | "info", "message": "string", "location": "string" }
+    { "type": "missing_keyword", "severity": "critical", "message": "string", "location": "string" }
   ],
   "recommendations": ["string"]
-}`,
+}
+
+Allowed values:
+- formatScore, keywordScore, semanticScore, overallScore: integers 0-100
+- type: "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment"
+- severity: "critical" | "warning" | "info"`,
     ats_correction: `You are an expert resume editor. Fix the following ATS issues in the resume while maintaining authenticity. Do NOT invent experience, skills, or facts not present in the original resume.
 
 ISSUES TO FIX:
@@ -424,7 +431,7 @@ async function stage2Rewrite(
 
 /**
  * Stage 3: ATS Scan - Check rewritten resume against JD (three scores)
- * Falls back to single-score schema if three-score fails
+ * Falls back to simplified three-score schema if primary fails, then to defaults if both fail
  */
 async function stage3ATSScan(
   ownerId: string,
@@ -437,45 +444,57 @@ async function stage3ATSScan(
   console.log(`[Tailor] Stage 3: Calling LLM (ats)...`);
 
   try {
-    const result = await callLLMWithJson<ATSScanOutput>(messages, config, { temperature: 0.1, maxTokens: 6000 });
-    console.log(`[Tailor] Stage 3: LLM returned successfully (three-score)`);
+    const result = await callLLMWithJson<ATSScanOutput>(messages, config, { temperature: 0.1, maxTokens: 8000 });
+    console.log(`[Tailor] Stage 3: LLM returned successfully (three-score) - format=${result.formatScore}, keyword=${result.keywordScore}, semantic=${result.semanticScore}, overall=${result.overallScore}`);
     return result;
   } catch (e) {
-    console.warn(`[Tailor] Stage 3: Three-score schema failed, trying fallback single-score: ${e instanceof Error ? e.message : String(e)}`);
+    console.warn(`[Tailor] Stage 3: Primary three-score failed, trying simplified three-score fallback: ${e instanceof Error ? e.message : String(e)}`);
 
-    // Fallback: simpler single-score schema with explicit enum values
-    const fallbackPrompt = `Act as a strict Applicant Tracking System bot. Aggressively scan my updated resume against the original job description. Flag anything that would get me rejected: missing keywords, formatting issues, inconsistent date formats, vague bullet points, or anything that doesn't align with the job requirements. Be harsh — I want to fix everything before I submit.
+    // Fallback: simplified three-score schema (same structure, less verbose prompt)
+    const fallbackPrompt = `Scan this resume against the job description. Return ONLY JSON:
 
-Return ONLY valid JSON with this exact schema (no extra fields, no markdown, no code fences):
 {
-  "atsScore": 0,
-  "flags": [
-    { "type": "missing_keyword", "severity": "critical", "message": "string", "location": "string" }
-  ],
+  "formatScore": 0,
+  "keywordScore": 0,
+  "semanticScore": 0,
+  "overallScore": 0,
+  "flags": [{"type": "missing_keyword", "severity": "warning", "message": "string", "location": "string"}],
   "recommendations": ["string"]
 }
 
-Allowed values:
-- type: "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment"
-- severity: "critical" | "warning" | "info"
-
-atsScore is 0-100 integer.`;
+Scores: 0-100 integers. overallScore = weighted avg (format 20%, keyword 40%, semantic 40%).
+Types: missing_keyword|formatting|date_format|vague_bullet|alignment
+Severity: critical|warning|info`;
 
     const fallbackMessages = buildStageMessages(tailoredResume, jdText, fallbackPrompt);
-    const fallbackResult = await callLLMWithJson<{ atsScore: number; flags: ATSScanOutput['flags']; recommendations: string[] }>(fallbackMessages, config, { temperature: 0.1, maxTokens: 6000 });
+    try {
+      const fallbackResult = await callLLMWithJson<ATSScanOutput>(fallbackMessages, config, { temperature: 0.1, maxTokens: 8000 });
 
-    // Derive three scores from single score
-    const derived: ATSScanOutput = {
-      formatScore: fallbackResult.atsScore,
-      keywordScore: fallbackResult.atsScore,
-      semanticScore: fallbackResult.atsScore,
-      overallScore: fallbackResult.atsScore,
-      flags: fallbackResult.flags,
-      recommendations: fallbackResult.recommendations,
-    };
+      // Validate scores are in range
+      const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
+      const derived: ATSScanOutput = {
+        formatScore: clamp(fallbackResult.formatScore),
+        keywordScore: clamp(fallbackResult.keywordScore),
+        semanticScore: clamp(fallbackResult.semanticScore),
+        overallScore: clamp(fallbackResult.overallScore),
+        flags: Array.isArray(fallbackResult.flags) ? fallbackResult.flags : [],
+        recommendations: Array.isArray(fallbackResult.recommendations) ? fallbackResult.recommendations : [],
+      };
 
-    console.log(`[Tailor] Stage 3: LLM returned successfully (fallback single-score)`);
-    return derived;
+      console.log(`[Tailor] Stage 3: Fallback three-score succeeded - format=${derived.formatScore}, keyword=${derived.keywordScore}, semantic=${derived.semanticScore}, overall=${derived.overallScore}`);
+      return derived;
+    } catch (fallbackError) {
+      // Both three-score attempts failed - return neutral default
+      console.error(`[Tailor] Stage 3: Fallback also failed, using neutral default: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`);
+      return {
+        formatScore: 50,
+        keywordScore: 50,
+        semanticScore: 50,
+        overallScore: 50,
+        flags: [],
+        recommendations: ['ATS scan could not complete - manual review recommended'],
+      };
+    }
   }
 }
 
@@ -693,6 +712,7 @@ async function tailorResumeImpl(input: TailorResumeJobInput): Promise<TailoredRe
 
   let finalResume = workingResume;
   let analyzeResult: AnalyzeOutput | null = null;
+  let rewriteOutput: TailoredResumeOutput | null = null;
   let atsResult: ATSScanOutput | null = null;
   const corrections: Array<{ pass: number; atsResult: ATSScanOutput; changesMade: string[] }> = [];
 
@@ -710,7 +730,7 @@ async function tailorResumeImpl(input: TailorResumeJobInput): Promise<TailoredRe
     // Stage 2: Rewrite with missing keywords
     console.log(`[Tailor] Stage 2: Rewriting experience with XYZ formula...`);
     try {
-      const rewriteOutput = await stage2Rewrite(ownerId, workingResume, resolvedJd, analyzeResult.missingKeywords, config);
+      rewriteOutput = await stage2Rewrite(ownerId, workingResume, resolvedJd, analyzeResult.missingKeywords, config);
       const { resume: tailoredResume, suggestedBullets } = applyTailoredOutput(workingResume, rewriteOutput);
       finalResume = tailoredResume;
       console.log(`[Tailor] Stage 2 complete: experience entries=${finalResume.experience.length}, skills categories=${Object.keys(finalResume.skills).length}`);
@@ -730,7 +750,7 @@ async function tailorResumeImpl(input: TailorResumeJobInput): Promise<TailoredRe
     }
 
     // Add ATS recommendations to suggested bullets for user awareness
-    if (atsResult.recommendations.length > 0) {
+    if ((atsResult.recommendations?.length ?? 0) > 0) {
       console.log(`[Tailor] ATS Recommendations:`, atsResult.recommendations);
     }
 
@@ -905,6 +925,10 @@ Return ONLY valid JSON with this schema:
   // Always create GeneratedDocument for frontend compatibility
   let generatedDocumentId: string;
   let fallbackTemplate: typeof templateDoc | null = null;
+
+  // Ensure default templates exist before trying to find one
+  await ensureDefaultTemplates(ownerId);
+
   if (templateDoc && resolvedJobId && resolvedJobId !== 'freeform') {
     const generated = await GeneratedDocument.create({
       ownerId: new mongoose.Types.ObjectId(ownerId),
@@ -947,7 +971,7 @@ Return ONLY valid JSON with this schema:
   // Build stages object for response
   const stages: TailoredResumeResponse['stages'] = {
     analyze: analyzeResult || undefined,
-    rewrite: undefined, // Could add rewrite output here if needed
+    rewrite: rewriteOutput || undefined,
     ats: atsResult || undefined,
     corrections: corrections.length > 0 ? corrections.map(c => ({
       pass: c.pass,
@@ -966,7 +990,7 @@ Return ONLY valid JSON with this schema:
     generatedDocumentId,
     autoScore: undefined,
     tracerLinks: {},
-    stages: stages.analyze || stages.ats ? stages : undefined,
+    stages: stages.analyze || stages.rewrite || stages.ats ? stages : undefined,
   };
 }
 

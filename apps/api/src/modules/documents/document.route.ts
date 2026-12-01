@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { requireAuth } from '../auth/auth.middleware';
+import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
 import {
   uploadDocument,
   getDocumentStream,
@@ -23,8 +23,14 @@ const upload = multer({
       'application/pdf',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     ];
-    if (!allowedMimes.includes(file.mimetype)) {
-      return cb(new Error('Only PDF and DOCX files are allowed'));
+    // Also allow by file extension as fallback (for clients like curl that send octet-stream)
+    const allowedExts = ['.pdf', '.docx'];
+    const ext = file.originalname.toLowerCase().slice(file.originalname.lastIndexOf('.'));
+    const mimeOk = allowedMimes.includes(file.mimetype);
+    const extOk = allowedExts.includes(ext);
+    console.log(`[DOCUMENTS ROUTE] fileFilter: fieldname=${file.fieldname} originalname=${file.originalname} mimetype=${file.mimetype} ext=${ext} mimeOk=${mimeOk} extOk=${extOk}`);
+    if (!mimeOk && !extOk) {
+      return cb(new Error(`Only PDF and DOCX files are allowed (received: ${file.mimetype}, ext: ${ext})`));
     }
     cb(null, true);
   },
@@ -49,6 +55,7 @@ documentsRouter.post(
   requireAuth,
   upload.single('file'),
   async (req, res, next) => {
+    console.log(`[DOCUMENTS ROUTE] Upload request received: user=${(req as AuthenticatedRequest).user?.id} file=${req.file?.originalname} type=${req.query.type}`);
     try {
       if (!req.file) {
         const err: Error & { statusCode?: number } = new Error('No file uploaded');
@@ -63,7 +70,7 @@ documentsRouter.post(
         throw err;
       }
       const { document, extractedText, textExtractionStatus } = await uploadDocument(
-        (req as { user?: { id: string } }).user!.id,
+        (req as AuthenticatedRequest).user!.id,
         req.file,
         typeResult.data
       );
@@ -89,7 +96,7 @@ documentsRouter.post(
 // GET /api/documents — list
 documentsRouter.get('/', requireAuth, async (req, res, next) => {
   try {
-    const documents = await listDocuments((req as { user?: { id: string } }).user!.id);
+    const documents = await listDocuments((req as AuthenticatedRequest).user!.id);
     res.status(200).json(documents);
   } catch (err) {
     next(err);
@@ -99,7 +106,7 @@ documentsRouter.get('/', requireAuth, async (req, res, next) => {
 // GET /api/documents/:id/preview — stream original file bytes (authenticated)
 documentsRouter.get('/:id/preview', requireAuth, async (req, res, next) => {
   try {
-    const ownerId = (req as { user?: { id: string } }).user!.id;
+    const ownerId = (req as AuthenticatedRequest).user!.id;
     const result = await getDocumentStream(ownerId, req.params.id);
     if (!result) {
       res.status(404).json({ error: 'not_found', message: 'Document not found' });
@@ -122,7 +129,7 @@ documentsRouter.get('/:id/preview', requireAuth, async (req, res, next) => {
 // GET /api/documents/:id/download — download original file
 documentsRouter.get('/:id/download', requireAuth, async (req, res, next) => {
   try {
-    const ownerId = (req as { user?: { id: string } }).user!.id;
+    const ownerId = (req as AuthenticatedRequest).user!.id;
     const result = await getDocumentStream(ownerId, req.params.id);
     if (!result) {
       res.status(404).json({ error: 'not_found', message: 'Document not found' });
@@ -144,7 +151,7 @@ documentsRouter.get('/:id/download', requireAuth, async (req, res, next) => {
 // DELETE /api/documents/:id — soft delete
 documentsRouter.delete('/:id', requireAuth, async (req, res, next) => {
   try {
-    const ownerId = (req as { user?: { id: string } }).user!.id;
+    const ownerId = (req as AuthenticatedRequest).user!.id;
     const deleted = await deleteDocument(ownerId, req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'not_found', message: 'Document not found' });

@@ -13,7 +13,7 @@ export interface UserDoc extends Document {
 
 const userSchema = new Schema<UserDoc>(
   {
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true },
     role: { type: String, required: true, default: 'owner' },
     accountStatus: { type: String, required: true, default: 'active' },

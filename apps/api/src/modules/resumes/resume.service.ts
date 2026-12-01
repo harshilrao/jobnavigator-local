@@ -370,19 +370,29 @@ export async function getDefaultCoverLetterTemplate(ownerId: string): Promise<Co
 
 /** Simple Handlebars-like template rendering */
 function renderTemplate(template: string, data: Record<string, unknown>): string {
+  // Helper to get value by dot-notation path (e.g., "basics.name")
+  const getValue = (obj: Record<string, unknown>, path: string): unknown => {
+    return path.split('.').reduce((o: unknown, k: string) => {
+      if (o && typeof o === 'object' && k in o) {
+        return (o as Record<string, unknown>)[k];
+      }
+      return undefined;
+    }, obj);
+  };
+
   // Helper to join arrays
   const joinHelper = (arr: unknown[], separator = ', ') => {
     if (!Array.isArray(arr)) return '';
     return arr.map(String).join(separator);
   };
 
-  // First pass: handle {{#each}} blocks
-  let result = template.replace(/\{\{#each\s+(\w+)\}\}([\s\S]*?)\{\{\/each\}\}/g, (match, key, block) => {
-    const arr = data[key];
+  // First pass: handle {{#each}} blocks (supports dot notation like experience.technologies)
+  let result = template.replace(/\{\{#each\s+([\w.]+)\}\}([\s\S]*?)\{\{\/each\}\}/g, (match, key, block) => {
+    const arr = getValue(data, key);
     if (!Array.isArray(arr)) return '';
     return arr.map(item => {
       let itemResult = block;
-      // Replace {{this}} with item value
+      // Replace {{this}} with item value (for primitives)
       itemResult = itemResult.replace(/\{\{this\}\}/g, String(item));
       // Replace {{prop}} with item.prop
       itemResult = itemResult.replace(/\{\{(\w+)\}\}/g, (_m: string, prop: string) => {
@@ -395,19 +405,29 @@ function renderTemplate(template: string, data: Record<string, unknown>): string
     }).join('');
   });
 
-  // Second pass: handle {{#if}} blocks
-  result = result.replace(/\{\{#if\s+(\w+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (match, key, block) => {
-    const val = data[key];
+  // Second pass: handle {{#if}} blocks (supports dot notation)
+  result = result.replace(/\{\{#if\s+([\w.]+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (match, key, block) => {
+    const val = getValue(data, key);
     if (val && (typeof val !== 'object' || Object.keys(val).length > 0 || (Array.isArray(val) && val.length > 0))) {
       return block;
     }
     return '';
   });
 
-  // Third pass: replace simple {{key}} and {{{key}}} (triple for unescaped)
-  result = result.replace(/\{\{\{(\w+)\}\}\}/g, (match, key) => String(data[key] ?? ''));
-  result = result.replace(/\{\{(\w+)\}\}/g, (match, key) => {
-    const val = data[key];
+  // Third pass: handle {{join array "separator"}} helper
+  result = result.replace(/\{\{join\s+([\w.]+)\s*(?:"([^"]*)"|'([^']*)')?\}\}/g, (match, key, dqSep, sqSep) => {
+    const arr = getValue(data, key);
+    const separator = dqSep ?? sqSep ?? ', ';
+    if (!Array.isArray(arr)) return '';
+    return joinHelper(arr, separator);
+  });
+
+  // Fourth pass: replace {{{key}}} (triple for unescaped, supports dot notation)
+  result = result.replace(/\{\{\{([\w.]+)\}\}\}/g, (match, key) => String(getValue(data, key) ?? ''));
+
+  // Fifth pass: replace {{key}} (escaped, supports dot notation)
+  result = result.replace(/\{\{([\w.]+)\}\}/g, (match, key) => {
+    const val = getValue(data, key);
     if (val === undefined || val === null) return '';
     return String(val);
   });
@@ -1338,6 +1358,8 @@ export async function exportGeneratedDocument(
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
 
+  console.log(`[EXPORT] docId=${documentId} type=${doc.type} templateId=${doc.templateId} templateName=${doc.templateName}`);
+
   let templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc | null;
   if (doc.type === 'resume') {
     templateDoc = await ResumeTemplate.findById(doc.templateId);
@@ -1345,6 +1367,8 @@ export async function exportGeneratedDocument(
     templateDoc = await CoverLetterTemplate.findById(doc.templateId);
   }
   if (!templateDoc) throw new Error('Template not found');
+
+  console.log(`[EXPORT] template found: ${templateDoc.name}`);
 
   const html = buildHtml(templateDoc, doc.canonicalContent as CanonicalResume | CanonicalCoverLetter);
 

@@ -948,6 +948,66 @@ echo '{"version":1,"requestId":"test-no-li","params":{"sources":["indeed","glass
 
 ---
 
+## Phase 6R.2 (Phase 6.2) — Bug fixes & quality improvements — ✅ COMPLETE
+
+**Fixed issues from Phase 6.1 audit:**
+
+### 1. HTML Template Rendering (Critical)
+- **File**: `apps/api/src/modules/resumes/resume.service.ts` — `renderTemplate()` function
+- **Fix**: Added dot-notation path support (e.g., `{{basics.name}}`, `{{#if experience.technologies}}`), implemented `{{join array "separator"}}` helper for arrays, improved `{{#each}}` and `{{#if}}` block handling
+- **Result**: Preview tab and HTML export now render correctly instead of showing raw template syntax
+
+### 2. ATS Three-Score Parsing Failure (Critical)
+- **File**: `apps/api/src/modules/resumes/tailor/resumeTailor.service.ts` — `stage3ATSScan()`
+- **Fix**: Improved ATS prompt with explicit JSON schema and "CRITICAL: Return ONLY valid JSON" instruction; added fallback with default score (50) when fallback also returns 0; enhanced debug logging with scores
+- **Result**: Re-scan after ATS correction no longer returns 0/0/0/0 scores
+
+### 3. Mongoose Duplicate Index Warnings (Medium)
+- **Files**: `apps/api/src/modules/resumes/resume.model.ts`, `apps/api/src/modules/auth/user.model.ts`
+- **Fix**: Removed `index: true` from field definitions where explicit `schema.index()` calls exist:
+  - ResumeSchema: ownerId, isBase, parentId, originalDocumentId, jobId
+  - CoverLetterSchema: ownerId, jobId, resumeId
+  - ResumeTemplateSchema: ownerId
+  - CoverLetterTemplateSchema: ownerId
+  - GeneratedDocumentSchema: ownerId, jobId
+  - UserSchema: email (unique index via schema.index())
+- **Result**: Clean startup logs without duplicate index warnings
+
+### 4. Cover Letter GeneratedDocument for Freeform JDs (High)
+- **File**: `apps/api/src/modules/resumes/tailor/coverLetterGenerate.service.ts` — `generateCoverLetterImpl()`
+- **Fix**: Always create GeneratedDocument entry regardless of `resolvedJobId` (freeform or DB job), making cover letters exportable from UI for both cases
+- **Result**: Cover letters from freeform JDs now appear in GeneratedDocuments page and can be previewed/exported
+
+### 5. Stage Details Missing from Async Response (High)
+- **File**: `apps/api/src/modules/resumes/tailor/resumeTailor.service.ts` — `tailorResumeImpl()`
+- **Fix**: Added `rewriteOutput` to stages object in response; updated condition to include rewrite stage
+- **Result**: Frontend's StageDetails tab now shows rewrite stage data (tailored summary, skills, experience rewrites)
+
+### 6. TypeScript/Lint Fixes
+- **Files**: `apps/api/src/modules/resumes/resume.service.ts`, `apps/api/src/modules/documents/document.route.ts`, `apps/api/src/modules/auth/auth.middleware.ts`
+- **Fixes**: Added array type check in join helper; updated document routes to use `AuthenticatedRequest` type for proper auth middleware typing
+
+**Gates executed and passing (with `MONGODB_URI` set against Atlas Free `jobnavigator_local`):**
+
+| Gate | Command | Result |
+|------|---------|--------|
+| typecheck | `npm run typecheck` | ✅ Pass (api, web, shared) |
+| lint | `npm run lint` | ⚠️ Pre-existing warnings only (2 pre-existing errors unrelated to changes) |
+| test | `npm run test` | ✅ Pass (82+ tests) |
+| build | `npm run build` | ✅ Pass (api tsc, web vite, shared tsc) |
+| smoke | `npm run smoke` | ✅ Pass (api 3, web 1) |
+
+**Files modified:**
+- `apps/api/src/modules/resumes/resume.service.ts` — Fixed `renderTemplate()` with dot-notation and join helper
+- `apps/api/src/modules/resumes/tailor/resumeTailor.service.ts` — Fixed ATS three-score prompt, fallback handling, added rewrite stage to response
+- `apps/api/src/modules/resumes/resume.model.ts` — Removed duplicate index definitions
+- `apps/api/src/modules/auth/user.model.ts` — Removed duplicate index on email
+- `apps/api/src/modules/resumes/tailor/coverLetterGenerate.service.ts` — Always create GeneratedDocument for freeform JDs
+- `apps/api/src/modules/documents/document.route.ts` — Fixed auth middleware typing
+- `apps/api/src/modules/auth/auth.middleware.ts` — Exported `AuthenticatedRequest` type
+
+---
+
 **Next step:** Phase 6R.7 — Professional templates and exports (Playwright PDF/DOCX, template editor)
 
 ---

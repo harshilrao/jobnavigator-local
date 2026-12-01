@@ -170,12 +170,12 @@ export interface GeneratedDocumentDoc extends Document {
 
 // Resume Schema
 const ResumeSchema = new mongoose.Schema<ResumeDoc>({
-  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   name: { type: String, required: true, maxlength: 200 },
-  isBase: { type: Boolean, required: true, default: true, index: true },
-  parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume', index: true },
-  originalDocumentId: { type: mongoose.Schema.Types.ObjectId, ref: 'OriginalDocument', index: true },
-  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', index: true },
+  isBase: { type: Boolean, required: true, default: true },
+  parentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume' },
+  originalDocumentId: { type: mongoose.Schema.Types.ObjectId, ref: 'OriginalDocument' },
+  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job' },
   template: { type: String, required: true, default: 'ATS Standard' },
   pageFormat: { type: String, enum: ['A4', 'Letter'], default: 'A4' },
   jsonData: { type: mongoose.Schema.Types.Mixed, required: true },
@@ -187,10 +187,10 @@ const ResumeSchema = new mongoose.Schema<ResumeDoc>({
 
 // Cover Letter Schema
 const CoverLetterSchema = new mongoose.Schema<CoverLetterDoc>({
-  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   name: { type: String, required: true, maxlength: 200 },
-  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', index: true },
-  resumeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume', index: true },
+  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job' },
+  resumeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resume' },
   fromPersona: { type: Boolean, required: true, default: false },
   template: { type: String, required: true, default: 'Professional Standard' },
   pageFormat: { type: String, enum: ['A4', 'Letter'], default: 'A4' },
@@ -223,8 +223,8 @@ const CoverLetterTemplateSchema = new mongoose.Schema<CoverLetterTemplateDoc>({
 
 // Generated Document Schema
 const GeneratedDocumentSchema = new mongoose.Schema<GeneratedDocumentDoc>({
-  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', required: true, index: true },
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', required: true },
   originalResumeId: { type: mongoose.Schema.Types.ObjectId, ref: 'OriginalDocument', required: true },
   matchReportId: { type: mongoose.Schema.Types.ObjectId, ref: 'MatchReport' },
   type: { type: String, enum: ['resume', 'cover-letter'], required: true },

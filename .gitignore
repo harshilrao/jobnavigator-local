@@ -55,3 +55,10 @@ coverage/
 
 # MongoDB data (local dev)
 data/
+
+#test
+test-export.docx
+test-export.html
+test-export.pdf
+test-resume.docx
+test-resume.txt
