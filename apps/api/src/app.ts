@@ -26,6 +26,7 @@ export function createApp(): Application {
     cors({
       origin: env.WEB_ORIGIN ?? 'http://localhost:5173',
       credentials: true,
+      exposedHeaders: ['Content-Disposition'],
     })
   );
 

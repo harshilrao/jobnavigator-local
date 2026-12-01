@@ -105,3 +105,5 @@ export type {
   ResumeTemplateView,
   CoverLetterTemplateView,
 } from './resumes';
+
+export { renderDocumentTemplate } from './documentTemplate';

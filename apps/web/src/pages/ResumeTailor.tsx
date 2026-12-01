@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { renderDocumentTemplate } from '@jobnavigator/shared';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
@@ -6,11 +7,9 @@ import {
   getJobMatches,
   listResumeTemplates,
   getResumeTemplate,
-  tailorResume,
   tailorResumeAsync,
   getTailorResult,
   pollJobResult,
-  checkTailorStatus,
   approveGeneratedDocument,
   exportGeneratedDocument,
   getResumeRevisions,
@@ -18,15 +17,13 @@ import {
   type JobView,
   type MatchReportView,
   type ResumeTemplateView,
-  type ResumeTemplateDetail,
   type TailoredResumeResponse,
   type CanonicalResume,
-  type TailorResumeAsyncInput,
   type ResumeRevisionView,
 } from '../lib/api';
 import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
-import { TemplatePreviewSideBySide } from '../components/TemplatePreview';
+import { DocumentPreview, TemplatePreviewSideBySide } from '../components/TemplatePreview';
 import { RevisionHistory } from '../components/RevisionHistory';
 import { StageDetails } from '../components/StageDetails';
 
@@ -56,6 +53,27 @@ interface TailorState {
   activeTab: 'changes' | 'preview' | 'revisions' | 'html';
   // Stage details (from tailored response)
   stages?: TailoredResumeResponse['stages'];
+}
+
+function reviewResume(response: TailoredResumeResponse, rejected: Set<number>): CanonicalResume {
+  if (!rejected.size) return response.canonicalResume;
+
+  const resume = structuredClone(response.canonicalResume);
+  for (const index of rejected) {
+    const change = response.changes[index];
+    if (change.field === 'summary') {
+      resume.basics.summary = change.original ?? undefined;
+    } else if (change.section === 'experience') {
+      const match = /^experience\[(\d+)\]\.(description|highlights\[(\d+)\])$/.exec(change.field);
+      if (!match) continue;
+      const role = resume.experience[Number(match[1])];
+      if (!role) continue;
+      if (match[3] === undefined) role.description = change.original ?? '';
+      else role.highlights[Number(match[3])] = change.original ?? '';
+    }
+  }
+  for (const role of resume.experience) role.highlights = role.highlights.filter(Boolean);
+  return resume;
 }
 
 export function ResumeTailorPage() {
@@ -131,155 +149,82 @@ export function ResumeTailorPage() {
       const tmpls = await listResumeTemplates();
       setTemplates(tmpls);
       // Auto-select default template
-      const defaultTmpl = tmpls.find(t => t.isDefault);
+      const defaultTmpl = tmpls.find(t => t.isDefault && !t.isSystem) ?? tmpls.find(t => t.isDefault) ?? tmpls[0];
       if (defaultTmpl) {
-        setState(prev => ({ ...prev, templateId: defaultTmpl.id }));
+        setState(prev => ({ ...prev, templateId: prev.templateId ?? defaultTmpl.id }));
       }
     } catch (err) {
       console.error('Failed to load templates:', err);
     }
   };
 
-  // Fetch template content when templateId changes
-  useEffect(() => {
-    if (!state.templateId) return;
-    const fetchTemplate = async () => {
-      try {
-        const template = await getResumeTemplate(state.templateId!);
-        if (template) {
-          setState(prev => ({ ...prev, templateHtml: template.htmlTemplate, templateCss: template.cssTemplate }));
-        }
-      } catch (err) {
-        console.error('Failed to load template content:', err);
-      }
-    };
-    fetchTemplate();
-  }, [state.templateId]);
+  const reviewedResume = useMemo(() => state.tailoredResponse
+    ? reviewResume(state.tailoredResponse, state.rejectedChanges)
+    : undefined, [state.tailoredResponse, state.rejectedChanges]);
+  const renderedHtml = useMemo(() => reviewedResume && state.templateHtml
+    ? renderDocumentTemplate(state.templateHtml, state.templateCss ?? '', { ...reviewedResume })
+    : state.tailoredResponse?.htmlPreview, [reviewedResume, state.templateHtml, state.templateCss, state.tailoredResponse]);
 
   const handleGenerate = async () => {
-    console.log('[ResumeTailor] handleGenerate called', { resumeId: state.resumeId, templateId: state.templateId, matchReportId: state.matchReportId, jobId });
-    if (!state.resumeId || !state.templateId) {
-      console.log('[ResumeTailor] Missing resumeId or templateId');
+    if (!state.resumeId || !state.templateId || !jobId) {
       setState(prev => ({ ...prev, error: 'Please select a resume and template' }));
       return;
     }
 
-    const startTime = Date.now();
-    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting...' }));
+    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting…' }));
 
     try {
-      // First check if there's already a job in-flight for this scope
-      console.log('[ResumeTailor] Checking for existing tailoring job...');
-      const status = await checkTailorStatus(state.resumeId, jobId!);
-      if (status.inFlight) {
-        console.log('[ResumeTailor] Job already in-flight for this scope');
-        setState(prev => ({ ...prev, error: 'A tailoring job is already in progress for this resume and job. Please wait or check status.' }));
-        return;
-      }
-
-      // Launch async tailoring job
-      console.log('[ResumeTailor] Launching async tailorResume...');
-      const asyncInput: TailorResumeAsyncInput = {
+      const template = await getResumeTemplate(state.templateId);
+      if (!template) throw new Error('The selected template is unavailable. Choose another template.');
+      const { runId } = await tailorResumeAsync({
         baseResumeId: state.resumeId,
-        jobId: jobId!,
-      };
-      const asyncResponse = await tailorResumeAsync(asyncInput);
-      const { runId, deduplicated } = asyncResponse;
-      console.log('[ResumeTailor] Async job launched:', { runId, deduplicated });
-
-      if (deduplicated) {
-        setState(prev => ({ ...prev, error: 'A tailoring job is already in progress for this resume and job.' }));
-        return;
-      }
-
-      // Update state to show polling
-      setState(prev => ({ ...prev, pollingRunId: runId, pollingProgress: 'Job started, waiting for AI...' }));
-
-      // Poll for result
-      console.log('[ResumeTailor] Polling for result...');
-      const result = await pollJobResult<TailoredResumeResponse>(
-        getTailorResult,
-        runId,
-        {
-          intervalMs: 3000,
-          timeoutMs: 600000, // 10 minutes (Ollama multi-stage pipeline can take longer)
-          onProgress: (status) => {
-            console.log('[ResumeTailor] Poll status:', status);
-            const progressMessages: Record<string, string> = {
-              pending: 'Job queued...',
-              running: 'AI is tailoring your resume...',
-              completed: 'Tailoring complete!',
-              failed: 'Tailoring failed',
-            };
-            setState(prev => ({ ...prev, pollingProgress: progressMessages[status] || status }));
-          },
-        }
-      );
-
-      console.log('[ResumeTailor] Poll result:', result);
-
-      if (result.status === 'failed') {
-        throw new Error(result.error || 'Tailoring failed');
-      }
-
-      if (!result.result) {
-        throw new Error('No result returned from tailoring job');
-      }
-
-      const response = result.result;
-
-      // Use the originalCanonicalResume from the response for comparison
-      const originalResume = response.originalCanonicalResume;
-
-      // Fetch revision history if we have a generated document ID
-      // Note: This uses the generatedDocumentId as the resumeId for the revisions API
-      // The backend will walk the Resume.parentId chain (if Resume documents exist)
-      let revisions: ResumeRevisionView[] = [];
-      if (response.generatedDocumentId) {
-        try {
-          const revResult = await getResumeRevisions(response.generatedDocumentId);
-          revisions = revResult.revisions || [];
-        } catch (revErr) {
-          console.warn('[ResumeTailor] Failed to fetch revisions:', revErr);
-          revisions = [];
-        }
-      }
-
-      console.log('[ResumeTailor] handleGenerate: About to set state', {
-        step: 'preview',
-        hasTailoredResponse: !!response,
-        generatedDocId: response.generatedDocumentId,
-        hasOriginalResume: !!originalResume,
-        revisionsCount: revisions.length,
-        hasStages: !!(response as any).stages,
-        activeTab: 'preview',
+        jobId,
+        templateId: state.templateId,
+        matchReportId: state.matchReportId,
+        instructions: state.instructions?.trim() || undefined,
       });
+      setState(prev => ({ ...prev, pollingRunId: runId }));
+
+      const result = await pollJobResult(getTailorResult, runId, {
+        intervalMs: 3000,
+        onProgress: status => setState(prev => ({
+          ...prev,
+          pollingProgress: status === 'pending' ? 'Job queued…' : 'Tailoring your resume…',
+        })),
+      });
+      if (result.status === 'failed' || !result.result) {
+        throw new Error(result.error || 'No result returned from tailoring');
+      }
+      const response = result.result;
+      const revisions = response.resumeId
+        ? (await getResumeRevisions(response.resumeId).catch(() => null))?.revisions
+        : undefined;
 
       setState(prev => ({
         ...prev,
         step: 'preview',
         tailoredResponse: response,
         generatedDocId: response.generatedDocumentId,
+        templateHtml: template.htmlTemplate,
+        templateCss: template.cssTemplate,
         loading: false,
         acceptedChanges: new Set(),
         rejectedChanges: new Set(),
-        originalResume,
+        originalResume: response.originalCanonicalResume,
         pollingRunId: undefined,
         pollingProgress: undefined,
         revisions,
-        stages: (response as any).stages,
-        // Default to 'preview' tab so users see the actual resume immediately
+        selectedRevision: undefined,
+        stages: response.stages,
         activeTab: 'preview',
       }));
-      const totalDuration = Date.now() - startTime;
-      console.log('[ResumeTailor] Total handleGenerate completed in', totalDuration, 'ms');
-      console.log('[ResumeTailor] State updated to preview step, activeTab should be preview');
     } catch (err) {
-      const totalDuration = Date.now() - startTime;
-      console.error('[ResumeTailor] Error after', totalDuration, 'ms:', err);
       setState(prev => ({
         ...prev,
+        step: 'select',
         loading: false,
+        pollingRunId: undefined,
+        pollingProgress: undefined,
         error: err instanceof Error ? err.message : 'Failed to generate tailored resume',
       }));
     }
@@ -314,14 +259,12 @@ export function ResumeTailorPage() {
   };
 
   const handleApprove = async () => {
-    if (!state.tailoredResponse || !state.generatedDocId) return;
+    if (!state.tailoredResponse || !state.generatedDocId || !reviewedResume) return;
 
     setState(prev => ({ ...prev, loading: true, error: null }));
 
     try {
-      // The tailorResume endpoint already saves the document as a draft with generatedDocumentId
-      // We just need to approve it using that ID
-      const approved = await approveGeneratedDocument(state.generatedDocId);
+      const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume);
       setState(prev => ({
         ...prev,
         step: 'approved',
@@ -368,7 +311,7 @@ export function ResumeTailorPage() {
     if (state.step === 'preview') {
       setState(prev => ({ ...prev, step: 'select', tailoredResponse: undefined }));
     } else if (state.step === 'approved') {
-      setState(prev => ({ ...prev, step: 'preview' }));
+      setState(prev => ({ ...prev, step: 'select', tailoredResponse: undefined }));
     } else {
       navigate(-1);
     }
@@ -493,7 +436,7 @@ export function ResumeTailorPage() {
                         name="resume"
                         value={doc.id}
                         checked={state.resumeId === doc.id}
-                        onChange={() => setState(prev => ({ ...prev, resumeId: doc.id }))}
+                        onChange={() => setState(prev => ({ ...prev, resumeId: doc.id, matchReportId: undefined }))}
                         className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300"
                       />
                       <div className="ml-4 flex-1 min-w-0">
@@ -531,7 +474,7 @@ export function ResumeTailorPage() {
                   <div className="text-sm text-gray-500 dark:text-gray-400">AI will analyze the job description directly</div>
                 </div>
               </label>
-              {matchReports.map(report => (
+              {matchReports.filter(report => report.resumeId === state.resumeId).map(report => (
                 <label
                   key={report.id}
                   className={`flex items-center p-4 rounded-lg border-2 cursor-pointer transition-colors ${
@@ -568,6 +511,7 @@ export function ResumeTailorPage() {
               <textarea
                 value={state.instructions || ''}
                 onChange={e => setState(prev => ({ ...prev, instructions: e.target.value }))}
+                maxLength={4000}
                 placeholder="e.g., Emphasize my leadership experience, keep it to 1 page, highlight cloud skills..."
                 rows={3}
                 className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -594,14 +538,13 @@ export function ResumeTailorPage() {
               disabled={state.loading || !state.resumeId || !state.templateId}
               className="w-full py-3 px-4 text-lg font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
             >
-              {state.loading ? 'Generating... (Ollama may take 60-120s, check console)' : 'Generate Tailored Resume'}
+              {state.loading ? 'Generating…' : 'Generate Tailored Resume'}
             </button>
           </div>
         </div>
       )}
 
       {/* Step 2: Preview Changes (Tabbed Interface) */}
-      {(() => { console.log('[ResumeTailor] Render check:', { step: state.step, hasResponse: !!state.tailoredResponse, activeTab: state.activeTab, hasTemplateHtml: !!state.templateHtml, hasTemplateCss: !!state.templateCss, hasOriginalResume: !!state.originalResume }); return null; })()}
       {state.step === 'preview' && state.tailoredResponse && (
         <div className="space-y-6">
           {/* Header with tabs */}
@@ -609,7 +552,7 @@ export function ResumeTailorPage() {
             <div>
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Review Changes</h2>
               <p className="text-gray-500 dark:text-gray-400">
-                Accept or reject each proposed change. Changes marked as "New" are additions not in your original resume.
+                Review the proposed changes before approval. Reject any change you want to undo.
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -749,7 +692,7 @@ export function ResumeTailorPage() {
               )}
 
               {/* Preview Tab */}
-              {state.activeTab === 'preview' && state.templateHtml && state.templateCss && state.originalResume && (
+              {state.activeTab === 'preview' && state.templateHtml && state.originalResume && reviewedResume && (
                 <div className="space-y-6">
                   {/* Stage Details (if available) */}
                   {state.stages && (
@@ -762,15 +705,21 @@ export function ResumeTailorPage() {
                   <div>
                     <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Live Template Preview</h3>
                     <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-                      This shows how your resume will look with the selected template. Accepted changes are applied, rejected changes are not.
+                      Reject a change to restore the corresponding text from your original resume.
                     </p>
+                    {state.selectedRevision && (
+                      <button type="button" className="mb-3 text-sm text-blue-600 dark:text-blue-300"
+                        onClick={() => setState(prev => ({ ...prev, selectedRevision: undefined }))}>
+                        Compare with original resume
+                      </button>
+                    )}
                     <TemplatePreviewSideBySide
-                      originalResume={state.originalResume}
-                      tailoredResume={state.tailoredResponse.canonicalResume}
+                      originalResume={state.selectedRevision?.canonicalResume ?? state.originalResume}
+                      tailoredResume={reviewedResume}
                       htmlTemplate={state.templateHtml}
-                      cssTemplate={state.templateCss}
-                      originalLabel="Original Resume"
-                      tailoredLabel="Tailored Resume (with accepted changes)"
+                      cssTemplate={state.templateCss ?? ''}
+                      originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Original Resume'}
+                      tailoredLabel="Tailored Resume"
                     />
                   </div>
                 </div>
@@ -782,32 +731,15 @@ export function ResumeTailorPage() {
                   <RevisionHistory
                     revisions={state.revisions || []}
                     onSelectRevision={handleSelectRevision}
-                    currentRevisionId={state.tailoredResponse.generatedDocumentId}
+                    currentRevisionId={state.tailoredResponse.resumeId ?? ''}
                   />
-                  {state.selectedRevision && (
-                    <div className="mt-6 p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
-                      <h3 className="font-medium text-blue-900 dark:text-blue-100 mb-3">Comparing with Revision</h3>
-                      <p className="text-sm text-blue-700 dark:text-blue-300">
-                        Selected: <strong>{state.selectedRevision.name}</strong> ({new Date(state.selectedRevision.createdAt).toLocaleDateString()})
-                        {state.selectedRevision.jobTitle && <span className="ml-2"> - {state.selectedRevision.jobTitle}</span>}
-                      </p>
-                      <p className="text-sm text-blue-700 dark:text-blue-300 mt-2">
-                        Click "View This Revision" on a revision entry to load it for comparison.
-                        This feature will load the full canonical resume from that revision for side-by-side diffing.
-                      </p>
-                    </div>
-                  )}
+
                 </div>
               )}
 
               {/* HTML Preview Tab */}
-              {state.activeTab === 'html' && (
-                <div className="bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 max-h-96 overflow-auto p-4">
-                  <div
-                    className="prose dark:prose-invert max-w-none"
-                    dangerouslySetInnerHTML={{ __html: state.tailoredResponse.htmlPreview }}
-                  />
-                </div>
+              {state.activeTab === 'html' && renderedHtml && (
+                <DocumentPreview html={renderedHtml} title="Resume document preview" />
               )}
             </div>
           </div>
@@ -815,7 +747,7 @@ export function ResumeTailorPage() {
       )}
 
       {/* Step 3: Approved */}
-      {state.step === 'approved' && state.generatedDocId && state.tailoredResponse && state.originalResume && state.templateHtml && state.templateCss && (
+      {state.step === 'approved' && state.generatedDocId && state.tailoredResponse && state.originalResume && state.templateHtml && reviewedResume && (
         <div className="space-y-6">
           <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl p-6">
             <div className="flex items-center gap-4">
@@ -840,7 +772,7 @@ export function ResumeTailorPage() {
               <RevisionHistory
                 revisions={state.revisions}
                 onSelectRevision={handleSelectRevision}
-                currentRevisionId={state.tailoredResponse.generatedDocumentId}
+                currentRevisionId={state.tailoredResponse.resumeId ?? ''}
               />
             </div>
           )}
@@ -849,14 +781,14 @@ export function ResumeTailorPage() {
           <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
             <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Template Preview Comparison</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-              Left: Your original resume &nbsp;|&nbsp; Right: Tailored resume (with accepted changes applied)
+              Compare the saved resume with your original or a previous revision.
             </p>
             <TemplatePreviewSideBySide
-              originalResume={state.originalResume}
-              tailoredResume={state.tailoredResponse.canonicalResume}
+              originalResume={state.selectedRevision?.canonicalResume ?? state.originalResume}
+              tailoredResume={reviewedResume}
               htmlTemplate={state.templateHtml}
-              cssTemplate={state.templateCss}
-              originalLabel="Original Resume"
+              cssTemplate={state.templateCss ?? ''}
+              originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Original Resume'}
               tailoredLabel="Tailored Resume"
             />
           </div>
@@ -916,7 +848,7 @@ export function ResumeTailorPage() {
               onClick={handleBack}
               className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg"
             >
-              Back to Changes
+              Tailor Another Resume
             </button>
             <button
               type="button"

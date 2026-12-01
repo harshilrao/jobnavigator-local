@@ -1,3 +1,4 @@
+import { DocumentPreview } from '../components/TemplatePreview';
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -691,10 +692,7 @@ export function CoverLetterPage() {
 
           {/* Letter Preview */}
           <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-8 max-w-2xl mx-auto">
-            <div
-              className="prose dark:prose-invert max-w-none whitespace-pre-wrap font-serif"
-              dangerouslySetInnerHTML={{ __html: state.coverLetterResponse.htmlPreview }}
-            />
+            <DocumentPreview html={state.coverLetterResponse.htmlPreview} title="Cover letter preview" />
           </div>
 
           {/* Raw JSON for debugging */}

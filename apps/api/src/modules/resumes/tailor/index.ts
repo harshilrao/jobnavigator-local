@@ -1,8 +1,6 @@
 export {
   launchTailorResume,
   isTailoringInFlight,
-  type TailoredResumeOutput,
-  type TailorResumeJobInput,
 } from './resumeTailor.service';
 export {
   launchGenerateCoverLetter,

@@ -111,7 +111,7 @@ Return ONLY valid JSON with this schema:
   ],
   "analysis": "string"
 }`,
-  [SETTING_KEYS.CV_TAILOR_REWRITE_PROMPT]: `Rewrite my experience section using the 5 missing keywords you identified. Structure every bullet point using Google's XYZ formula: Accomplished [X], as measured by [Y], by doing [Z]. Maintain my authentic experience — do not fabricate achievements. If a bullet point doesn't have a clear metric, use scope, frequency, or qualitative improvement instead.
+  [SETTING_KEYS.CV_TAILOR_REWRITE_PROMPT]: `Rewrite my experience section using relevant keywords that are supported by the base resume. Structure every bullet point using Google's XYZ formula: Accomplished [X], as measured by [Y], by doing [Z]. Maintain my authentic experience — do not fabricate achievements. If a bullet point doesn't have a clear metric, use scope, frequency, or qualitative improvement instead.
 
 Return ONLY valid JSON with this schema:
 {
