@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Sidebar } from '@/layout/Sidebar';
 import { TopBar, type Theme } from '@/layout/TopBar';
 import { Dashboard } from '@/pages/Dashboard';
@@ -15,6 +15,7 @@ import { GeneratedDocuments } from '@/pages/GeneratedDocuments';
 import {
   getCurrentUser,
   logout,
+  subscribeToSession,
 } from '@/lib/api';
 
 function storedTheme(): Theme {
@@ -25,12 +26,24 @@ function storedTheme(): Theme {
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const user = getCurrentUser();
-  return user ? <>{children}</> : <Navigate to="/login" replace />;
+  const { pathname, search, hash } = useLocation();
+  return user
+    ? <>{children}</>
+    : <Navigate to="/login" replace state={{ returnTo: pathname + search + hash }} />;
+}
+
+function SignInRoute({ signedIn }: { signedIn: boolean }) {
+  const { state } = useLocation();
+  const returnTo = state?.returnTo;
+  const destination = typeof returnTo === 'string' && returnTo.startsWith('/') && !returnTo.startsWith('//') && !returnTo.includes('\\')
+    ? returnTo
+    : '/';
+  return signedIn ? <Navigate to={destination} replace /> : <Login />;
 }
 
 export function App() {
   const [theme, setTheme] = useState<Theme>(storedTheme);
-  const [user, setUser] = useState(() => getCurrentUser());
+  const user = useSyncExternalStore(subscribeToSession, getCurrentUser);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
@@ -47,17 +60,12 @@ export function App() {
     setTheme((t) => (t === 'light' ? 'dark' : t === 'dark' ? 'system' : 'light'));
   }, []);
 
-  const handleLogin = useCallback(() => {
-    setUser(getCurrentUser());
-  }, []);
-
   const handleLogout = useCallback(async () => {
     try {
       await logout();
     } catch {
       /* The API client clears local credentials even when the server is unavailable. */
     } finally {
-      setUser(null);
       setMobileOpen(false);
     }
   }, []);
@@ -84,7 +92,7 @@ export function App() {
         <main id="workspace-main" className="workspace-main" tabIndex={-1}>
           <div className="workspace-content">
             <Routes>
-              <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login onLogin={handleLogin} />} />
+              <Route path="/login" element={<SignInRoute signedIn={!!user} />} />
               <Route
                 path="/"
                 element={

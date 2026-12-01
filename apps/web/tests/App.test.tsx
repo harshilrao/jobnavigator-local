@@ -7,8 +7,7 @@ const user = { id: '1', email: 'test@example.com' };
 
 describe('App', () => {
   beforeEach(() => {
-    api.setAuthToken(null);
-    api.setCurrentUser(null);
+    api.setSession(null);
     window.history.replaceState(null, '', '/');
     vi.spyOn(api, 'getJobs').mockResolvedValue({ jobs: [], total: 0, page: 1, limit: 1, totalPages: 0 });
     vi.spyOn(api, 'listApplications').mockResolvedValue([]);
@@ -26,11 +25,39 @@ describe('App', () => {
   });
 
   it('shows the application workflow to signed-in visitors', async () => {
-    api.setCurrentUser(user);
+    api.setSession({ accessToken: 'access', user });
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Your job search' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Applications' }).getAttribute('href')).toBe('/applications');
     expect(await screen.findByText('No applications yet')).toBeTruthy();
+  });
+
+  it('returns to the same job after an expired session requires sign-in', async () => {
+    const path = '/applications/example-job?resume=abc';
+    window.history.replaceState(null, '', path);
+    api.setSession({ accessToken: 'expired', user });
+    const nativeFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/api/auth/refresh')
+        || new Headers(init?.headers).get('Authorization') === 'Bearer expired') {
+        return new Response(null, { status: 401 });
+      }
+      return Response.json({
+        jobId: 'example-job', title: 'Software Developer', source: 'manual', documents: [],
+      });
+    });
+    vi.spyOn(api, 'login').mockResolvedValue({ accessToken: 'fresh', user });
+    try {
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Sign in' });
+      fireEvent.change(screen.getByLabelText('Email'), { target: { value: user.email } });
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(await screen.findByRole('heading', { name: 'Software Developer' })).toBeTruthy();
+      expect(window.location.pathname + window.location.search).toBe(path);
+    } finally {
+      globalThis.fetch = nativeFetch;
+    }
   });
 
   it('reveals workspace navigation immediately after sign-in', async () => {

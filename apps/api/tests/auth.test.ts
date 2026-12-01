@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import http from 'http';
 import mongoose from 'mongoose';
+import { getEnv } from '../src/config/env';
 import { createApp } from '../src/app';
 import { connectDB, closeDB } from '../src/config/mongodb';
 import { User } from '../src/modules/auth/user.model';
@@ -187,6 +188,46 @@ dbDescribe('Auth integration (requires MONGODB_URI)', () => {
       refreshToken,
     });
     expect(status).toBe(200);
+  });
+
+  it('rotates the browser refresh cookie and revokes it on logout', async () => {
+    const origin = getEnv().WEB_ORIGIN ?? 'http://localhost:5173';
+    const registration = await fetch(`${baseURL}/api/auth/register`, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: randEmail(), password: 'Str0ng!Pass123' }),
+    });
+    expect(registration.status).toBe(201);
+    const cookieHeader = registration.headers.get('set-cookie') ?? '';
+    expect(cookieHeader).toMatch(/^jn_refresh=/);
+    expect(cookieHeader).toContain('HttpOnly');
+    expect(cookieHeader).toContain('SameSite=Strict');
+    expect(cookieHeader).toContain('Path=/api/auth');
+    expect((await registration.json()).refreshToken).toBeUndefined();
+
+    const cookie = cookieHeader.split(';')[0];
+    const wrongOrigin = await fetch(`${baseURL}/api/auth/refresh`, {
+      method: 'POST', headers: { Origin: 'http://localhost:9999', Cookie: cookie },
+    });
+    expect(wrongOrigin.status).toBe(400);
+
+    const refreshed = await fetch(`${baseURL}/api/auth/refresh`, {
+      method: 'POST', headers: { Origin: origin, Cookie: cookie },
+    });
+    expect(refreshed.status).toBe(200);
+    const rotated = (refreshed.headers.get('set-cookie') ?? '').split(';')[0];
+    expect(rotated).toMatch(/^jn_refresh=/);
+    expect(rotated).not.toBe(cookie);
+
+    const exited = await fetch(`${baseURL}/api/auth/logout`, {
+      method: 'POST', headers: { Origin: origin, Cookie: rotated },
+    });
+    expect(exited.status).toBe(200);
+    expect(exited.headers.get('set-cookie')).toMatch(/^jn_refresh=;/);
+    const revoked = await fetch(`${baseURL}/api/auth/refresh`, {
+      method: 'POST', headers: { Origin: origin, Cookie: rotated },
+    });
+    expect(revoked.status).toBe(401);
   });
 
   it('enforces rate limiting on public routes', async () => {
