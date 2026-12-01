@@ -11,6 +11,7 @@ import { getEnv } from '../../../config/env';
 import { CanonicalResumeSchema } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { buildHtml } from '../resume.service';
+import { applyCanonicalResumeDefaults, type TailoredResumeResponse } from '../resume.service';
 
 /** Tailored resume output schema (matches remote) */
 export interface TailoredResumeOutput {
@@ -639,33 +640,10 @@ Extract the canonical resume JSON.`;
 }
 
 /**
- * Apply defaults to canonical resume to ensure all required fields exist
- */
-function applyCanonicalResumeDefaults(resume: Partial<CanonicalResume>): CanonicalResume {
-  return {
-    basics: {
-      name: resume.basics?.name || '',
-      email: resume.basics?.email,
-      phone: resume.basics?.phone,
-      location: resume.basics?.location,
-      linkedin: resume.basics?.linkedin,
-      github: resume.basics?.github,
-      website: resume.basics?.website,
-      summary: resume.basics?.summary,
-    },
-    skills: resume.skills || [],
-    experience: resume.experience || [],
-    education: resume.education || [],
-    projects: resume.projects || [],
-    certifications: resume.certifications || [],
-    languages: resume.languages || [],
-  };
-}
-
-/**
  * Background implementation for resume tailoring (multi-stage)
+ * Returns TailoredResumeResponse compatible with synchronous tailorResume
  */
-async function tailorResumeImpl(input: TailorResumeJobInput): Promise<{ resumeId: string; generatedDocumentId: string; suggestedBulletsCount: number; stages: { analyze: AnalyzeOutput; ats: ATSScanOutput; corrections?: Array<{ pass: number; atsResult: ATSScanOutput; changesMade: string[] }> } }> {
+async function tailorResumeImpl(input: TailorResumeJobInput): Promise<TailoredResumeResponse> {
   const { baseResumeId, jobId, jdText, ownerId, runId } = input;
 
   console.log(`[Tailor] Starting run ${runId} for ${baseResumeId} -> ${jobId || 'freeform'}`);
@@ -838,7 +816,6 @@ Return ONLY valid JSON with this schema:
 
   console.log(`[Tailor] Completed run ${runId}, created resume ${tailoredDoc._id}`);
 
-  // Create GeneratedDocument entry for frontend compatibility
   // Get the default template to use for the generated document
   let templateDoc = await ResumeTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isDefault: true });
   if (!templateDoc) {
@@ -849,7 +826,85 @@ Return ONLY valid JSON with this schema:
     templateDoc = await ResumeTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId) });
   }
 
+  // Compute changes/diff between workingResume and finalResume
+  const changes: TailoredResumeResponse['changes'] = [];
+  const warnings: string[] = [];
+
+  // Compare basics
+  if (workingResume.basics.summary !== finalResume.basics.summary) {
+    changes.push({
+      section: 'basics',
+      field: 'summary',
+      original: workingResume.basics.summary ?? null,
+      proposed: finalResume.basics.summary ?? '',
+      reason: 'Tailored for job alignment',
+      isNew: !workingResume.basics.summary,
+    });
+  }
+
+  // Compare experience bullets and descriptions
+  for (let i = 0; i < finalResume.experience.length; i++) {
+    const orig = workingResume.experience[i];
+    const tailored = finalResume.experience[i];
+    if (!orig) continue;
+
+    if (orig.description !== tailored.description) {
+      changes.push({
+        section: 'experience',
+        field: `experience[${i}].description`,
+        original: orig.description ?? null,
+        proposed: tailored.description ?? '',
+        reason: 'Rewritten for job alignment',
+        isNew: !orig.description,
+      });
+    }
+
+    // Compare highlights (bullets)
+    const origHighlights = orig.highlights || [];
+    const tailoredHighlights = tailored.highlights || [];
+    const maxLen = Math.max(origHighlights.length, tailoredHighlights.length);
+    for (let j = 0; j < maxLen; j++) {
+      const origBullet = origHighlights[j];
+      const tailoredBullet = tailoredHighlights[j];
+      if (origBullet !== tailoredBullet) {
+        changes.push({
+          section: 'experience',
+          field: `experience[${i}].highlights[${j}]`,
+          original: origBullet,
+          proposed: tailoredBullet || '',
+          reason: j >= origHighlights.length ? 'Added for job alignment' : 'Rewritten for job alignment',
+          isNew: j >= origHighlights.length,
+        });
+      }
+    }
+  }
+
+  // Compare skills
+  const origSkillNames = new Set(workingResume.skills.map(s => s.name.toLowerCase()));
+  for (const skill of finalResume.skills) {
+    if (!origSkillNames.has(skill.name.toLowerCase())) {
+      changes.push({
+        section: 'skills',
+        field: skill.name,
+        proposed: skill.name,
+        reason: `Added skill for job: ${skill.category || 'General'}`,
+        isNew: true,
+      });
+    }
+  }
+
+  // Add ATS warnings if any
+  if (atsResult && atsResult.flags.length > 0) {
+    for (const flag of atsResult.flags) {
+      if (flag.severity === 'critical' || flag.severity === 'warning') {
+        warnings.push(`[ATS] ${flag.type}: ${flag.message} (${flag.location})`);
+      }
+    }
+  }
+
+  // Always create GeneratedDocument for frontend compatibility
   let generatedDocumentId: string;
+  let fallbackTemplate: typeof templateDoc | null = null;
   if (templateDoc && resolvedJobId && resolvedJobId !== 'freeform') {
     const generated = await GeneratedDocument.create({
       ownerId: new mongoose.Types.ObjectId(ownerId),
@@ -865,19 +920,53 @@ Return ONLY valid JSON with this schema:
     generatedDocumentId = generated._id.toString();
     console.log(`[Tailor] Created GeneratedDocument ${generatedDocumentId}`);
   } else {
-    // If no template or no job, use the resume ID as fallback
-    generatedDocumentId = tailoredDoc._id.toString();
+    // Create GeneratedDocument anyway with template fallback
+    fallbackTemplate = templateDoc || await ResumeTemplate.findOne({ ownerId: new mongoose.Types.ObjectId(ownerId), isSystem: true });
+    const generated = await GeneratedDocument.create({
+      ownerId: new mongoose.Types.ObjectId(ownerId),
+      jobId: resolvedJobId && resolvedJobId !== 'freeform' ? new mongoose.Types.ObjectId(resolvedJobId) : new mongoose.Types.ObjectId(),
+      originalResumeId: source === 'original' ? new mongoose.Types.ObjectId(baseResumeId) : new mongoose.Types.ObjectId(tailoredDoc._id),
+      matchReportId: undefined,
+      type: 'resume',
+      status: 'draft',
+      canonicalContent: finalResume,
+      templateId: fallbackTemplate?._id,
+      templateName: fallbackTemplate?.name || 'ATS Standard',
+    });
+    generatedDocumentId = generated._id.toString();
+    console.log(`[Tailor] Created GeneratedDocument (fallback) ${generatedDocumentId}`);
   }
 
+  // Build HTML preview from template (if not already built)
+  let htmlPreview = '';
+  const templateForPreview = templateDoc || fallbackTemplate;
+  if (templateForPreview) {
+    htmlPreview = buildHtml(templateForPreview, finalResume);
+  }
+
+  // Build stages object for response
+  const stages: TailoredResumeResponse['stages'] = {
+    analyze: analyzeResult || undefined,
+    rewrite: undefined, // Could add rewrite output here if needed
+    ats: atsResult || undefined,
+    corrections: corrections.length > 0 ? corrections.map(c => ({
+      pass: c.pass,
+      atsResult: c.atsResult,
+      changesMade: c.changesMade,
+    })) : undefined,
+  };
+
+  // Return full TailoredResumeResponse structure
   return {
-    resumeId: tailoredDoc._id.toString(),
+    canonicalResume: finalResume,
+    originalCanonicalResume: workingResume,
+    htmlPreview,
+    changes,
+    warnings,
     generatedDocumentId,
-    suggestedBulletsCount: tailoredDoc.suggestedBullets?.length || 0,
-    stages: {
-      analyze: analyzeResult!,
-      ats: atsResult!,
-      corrections: corrections.length > 0 ? corrections : undefined,
-    },
+    autoScore: undefined,
+    tracerLinks: {},
+    stages: stages.analyze || stages.ats ? stages : undefined,
   };
 }
 

@@ -245,6 +245,16 @@ export function ResumeTailorPage() {
         }
       }
 
+      console.log('[ResumeTailor] handleGenerate: About to set state', {
+        step: 'preview',
+        hasTailoredResponse: !!response,
+        generatedDocId: response.generatedDocumentId,
+        hasOriginalResume: !!originalResume,
+        revisionsCount: revisions.length,
+        hasStages: !!(response as any).stages,
+        activeTab: 'preview',
+      });
+
       setState(prev => ({
         ...prev,
         step: 'preview',
@@ -258,11 +268,12 @@ export function ResumeTailorPage() {
         pollingProgress: undefined,
         revisions,
         stages: (response as any).stages,
-        activeTab: 'changes',
+        // Default to 'preview' tab so users see the actual resume immediately
+        activeTab: 'preview',
       }));
       const totalDuration = Date.now() - startTime;
       console.log('[ResumeTailor] Total handleGenerate completed in', totalDuration, 'ms');
-      console.log('[ResumeTailor] State updated to preview step');
+      console.log('[ResumeTailor] State updated to preview step, activeTab should be preview');
     } catch (err) {
       const totalDuration = Date.now() - startTime;
       console.error('[ResumeTailor] Error after', totalDuration, 'ms:', err);
@@ -590,6 +601,7 @@ export function ResumeTailorPage() {
       )}
 
       {/* Step 2: Preview Changes (Tabbed Interface) */}
+      {(() => { console.log('[ResumeTailor] Render check:', { step: state.step, hasResponse: !!state.tailoredResponse, activeTab: state.activeTab, hasTemplateHtml: !!state.templateHtml, hasTemplateCss: !!state.templateCss, hasOriginalResume: !!state.originalResume }); return null; })()}
       {state.step === 'preview' && state.tailoredResponse && (
         <div className="space-y-6">
           {/* Header with tabs */}

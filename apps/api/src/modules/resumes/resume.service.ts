@@ -81,6 +81,52 @@ export interface TailoredResumeResponse {
   generatedDocumentId: string;
   autoScore?: MatchReportOutput;
   tracerLinks?: Record<string, string>;
+  stages?: {
+    analyze?: {
+      fitScore: number;
+      missingKeywords: Array<{ keyword: string; reason: string }>;
+      analysis: string;
+    };
+    rewrite?: {
+      summary: string;
+      experience: Array<{
+        bullets: string[];
+        suggested_bullets: string[];
+        description: string;
+      }>;
+      skills: Record<string, string[]>;
+    };
+    ats?: {
+      formatScore: number;
+      keywordScore: number;
+      semanticScore: number;
+      overallScore: number;
+      flags: Array<{
+        type: string;
+        severity: string;
+        message: string;
+        location: string;
+      }>;
+      recommendations: string[];
+    };
+    corrections?: Array<{
+      pass: number;
+      atsResult: {
+        formatScore: number;
+        keywordScore: number;
+        semanticScore: number;
+        overallScore: number;
+        flags: Array<{
+          type: string;
+          severity: string;
+          message: string;
+          location: string;
+        }>;
+        recommendations: string[];
+      };
+      changesMade: string[];
+    }>;
+  };
 }
 
 export interface GeneratedCoverLetterResponse {
@@ -386,7 +432,7 @@ function nullableToUndefined<T>(value: T | null | undefined): T | undefined {
 }
 
 /** Deep-apply defaults to canonical resume from AI response */
-function applyCanonicalResumeDefaults(resume: RawCanonicalResume): CanonicalResume {
+export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): CanonicalResume {
   return {
     basics: {
       name: resume.basics?.name ?? '',
