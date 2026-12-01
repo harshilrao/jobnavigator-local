@@ -147,8 +147,12 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const original = await Packer.toBuffer(new Document({
       sections: [{ children: [
         new Paragraph('Morgan Chen'),
+        new Paragraph('Northline & Co. | Software Developer'),
+        new Paragraph('Technologies: TypeScript, PostgreSQL'),
         new Paragraph('Built dashboards for the support team.'),
-        new Paragraph('Skills: TypeScript, PostgreSQL'),
+        new Paragraph('Skills'),
+        new Paragraph('Programming Languages: TypeScript'),
+        new Paragraph('Backend & Databases: PostgreSQL'),
       ] }],
     }));
     const upload = new FormData();
@@ -182,7 +186,9 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const rewritten = 'Developed dashboards for the support team.';
     const corrected = 'Developed support team dashboards.';
     replies.push(
-      sampleResume,
+      { ...sampleResume, skills: [{ name: 'Programming Languages', level: 'advanced' }], experience: [
+        { ...sampleResume.experience[0], company: 'northline & co.', technologies: ['Kubernetes'] },
+      ] },
       { fitScore: 8, missingKeywords: [], analysis: 'Relevant experience' },
       { summary: 'Developer with dashboard experience.', experience: [{ bullets: [rewritten], description: 'Migrated to Kubernetes and reduced costs by 30%.' }],
         skills: ['TypeScript', 'Unsupported Skill'] },
@@ -207,6 +213,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(result.originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
     expect(result.canonicalResume.experience[0].highlights).toEqual([corrected]);
     expect(result.canonicalResume.skills.map(skill => skill.name)).toEqual(['TypeScript', 'PostgreSQL']);
+    expect(result.canonicalResume.experience[0]).toMatchObject({ company: 'Northline & Co.', technologies: ['PostgreSQL', 'TypeScript'] });
     expect(result.changes).toContainEqual(expect.objectContaining({ original: sampleResume.experience[0].highlights[0], proposed: corrected }));
     expect(result.stages?.ats?.overallScore).toBe(83);
     expect(result.stages?.keywordCoverage?.keywords).toEqual([

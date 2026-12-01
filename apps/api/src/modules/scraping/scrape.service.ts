@@ -20,12 +20,11 @@ import {
 import {
   createAdapter,
   isSourceSupported,
-  isJobSpySource,
   listAdapters,
-  type ScrapeSource,
   type ScrapeSourceDescriptor,
 } from './adapters';
 import { type JobFilter } from '@jobnavigator/shared';
+import { extractDerivedFields } from '../jobs/job-description';
 
 
 /**
@@ -72,93 +71,6 @@ async function resolveCompany(
     { upsert: true, new: true },
   ).exec();
   return company?._id;
-}
-
-/**
- * Extract derived fields from job description text.
- * These are clearly labelled as DERIVED and not employer-verified.
- */
-function extractDerivedFields(description?: string): {
-  derivedSkills: string[];
-  derivedExperienceYears?: string;
-  derivedEducation?: string;
-  derivedBenefits: string[];
-  derivedRequirements: string[];
-} {
-  const result = {
-    derivedSkills: [] as string[],
-    derivedExperienceYears: undefined as string | undefined,
-    derivedEducation: undefined as string | undefined,
-    derivedBenefits: [] as string[],
-    derivedRequirements: [] as string[],
-  };
-
-  if (!description) return result;
-
-  const text = description.toLowerCase();
-
-  // Common skill keywords to look for
-  const skillKeywords = [
-    'javascript', 'typescript', 'python', 'java', 'c++', 'c#', 'go', 'rust', 'ruby', 'php',
-    'react', 'angular', 'vue', 'svelte', 'next.js', 'nuxt', 'node.js', 'express', 'django',
-    'flask', 'spring', 'rails', 'laravel', 'aws', 'azure', 'gcp', 'docker', 'kubernetes',
-    'terraform', 'ansible', 'jenkins', 'gitlab', 'github', 'ci/cd', 'sql', 'nosql', 'mongodb',
-    'postgresql', 'mysql', 'redis', 'elasticsearch', 'kafka', 'rabbitmq', 'graphql', 'rest',
-    'microservices', 'agile', 'scrum', 'kanban', 'jira', 'confluence', 'testing', 'jest',
-    'cypress', 'playwright', 'selenium', 'tdd', 'bdd', 'machine learning', 'ai', 'data science',
-    'pandas', 'numpy', 'tensorflow', 'pytorch', 'spark', 'hadoop', 'airflow', 'dbt',
-  ];
-
-  // Extract skills mentioned in description
-  for (const skill of skillKeywords) {
-    if (text.includes(skill)) {
-      result.derivedSkills.push(skill);
-    }
-  }
-
-  // Extract experience years (e.g., "5 years", "3+ years", "2-5 years")
-  const experienceMatch = text.match(/(\d+\+?\s*(?:-|to)\s*\d+\s*years?|\d+\+?\s*years?)/i);
-  if (experienceMatch) {
-    result.derivedExperienceYears = experienceMatch[1].trim();
-  }
-
-  // Extract education requirements
-  const educationKeywords = [
-    'bachelor', 'master', 'phd', 'doctorate', 'degree', 'diploma', 'certification',
-    'associate', 'bs', 'ms', 'ba', 'ma',
-  ];
-  for (const edu of educationKeywords) {
-    if (text.includes(edu)) {
-      result.derivedEducation = edu;
-      break;
-    }
-  }
-
-  // Extract benefits
-  const benefitKeywords = [
-    'health insurance', 'dental', 'vision', '401k', '401(k)', 'pension', 'rrsp',
-    'paid time off', 'pto', 'vacation', 'sick leave', 'parental leave',
-    'remote work', 'flexible hours', 'work from home', 'wfh', 'hybrid',
-    'learning budget', 'education stipend', 'conference', 'training',
-    'stock options', 'equity', 'bonus', 'profit sharing',
-    'gym', 'wellness', 'mental health', 'therapy',
-  ];
-  for (const benefit of benefitKeywords) {
-    if (text.includes(benefit)) {
-      result.derivedBenefits.push(benefit);
-    }
-  }
-
-  // Extract requirements (look for "requirements", "qualifications", "must have" sections)
-  const reqSection = text.match(/(?:requirements?|qualifications?|must have|should have|we need)[:\s]*([^.]*(?:\.[^.]*){0,10})/i);
-  if (reqSection && reqSection[1]) {
-    const reqText = reqSection[1].trim();
-    // Split by bullet points or semicolons
-    const items = reqText.split(/[•*;\n-]/).map(s => s.trim()).filter(s => s.length > 10 && s.length < 200);
-    result.derivedRequirements = items.slice(0, 10); // Limit to 10
-  }
-
-  return result;
 }
 
 function webUrl(value?: string): string | undefined {
@@ -217,14 +129,19 @@ async function upsertJobFromRawImpl(
   }).exec();
   if (existing) {
     if (directJobUrl && (!existing.provenance.canonicalUrl || existing.provenance.canonicalUrl === existing.provenance.originalUrl)) {
-      existing.provenance.canonicalUrl = directJobUrl;
+      await Job.updateOne({ _id: existing.id, 'provenance.canonicalUrl': existing.provenance.canonicalUrl }, {
+        $set: { 'provenance.canonicalUrl': directJobUrl },
+      });
     }
     if (raw.description?.trim() && existing.descriptionStatus !== 'complete') {
-      existing.description = raw.description;
-      existing.descriptionStatus = raw.descriptionStatus === 'partial' ? 'partial' : 'complete';
-      existing.set(extractDerivedFields(raw.description));
+      await Job.updateOne({ _id: existing.id, descriptionStatus: { $ne: 'complete' } }, {
+        $set: {
+          description: raw.description,
+          descriptionStatus: raw.descriptionStatus === 'partial' ? 'partial' : 'complete',
+          ...extractDerivedFields(raw.description),
+        },
+      });
     }
-    if (existing.isModified()) await existing.save();
     return { saved: false, skippedReason: 'duplicate' };
   }
 
@@ -264,7 +181,7 @@ async function upsertJobFromRawImpl(
       sources: [{ source, url, sourceJobId: raw.sourceJobId, retrievedAt: now }],
       provenance,
       qualityStatus: 'limited',
-      isClosed: false,
+      isClosed: raw.descriptionStatus === 'closed',
       savedState: 'none',
 
       // Phase 6A: JobSpy-specific fields
@@ -547,9 +464,9 @@ export async function getScrapeEvents(
 export async function runScrapeSession(
   sessionId: string,
   ownerId: string,
-  userConfiguredSources: Partial<Record<JobSource, { identifier: string; baseUrl?: string }>>,
+  getAdapter = createAdapter,
 ): Promise<void> {
-  console.log('[Scrape Service] runScrapeSession started:', { sessionId, ownerId, userConfiguredSources });
+  console.log('[Scrape Service] runScrapeSession started:', { sessionId, ownerId });
 
   // Atomically transition status from 'queued' OR 'paused' to 'running'.
   // This allows resuming a paused session.
@@ -581,13 +498,6 @@ export async function runScrapeSession(
     }
     throw new Error(`Session is ${existing.status}, cannot run`);
   }
-
-  const boardIds = { ...session.boardIds };
-  for (const source of session.sources) {
-    const identifier = userConfiguredSources[source]?.identifier;
-    if (!isJobSpySource(source) && identifier && !boardIds[source]) boardIds[source] = identifier;
-  }
-  if (Object.keys(boardIds).length > 0) session.boardIds = boardIds;
 
   const currentOffset = session.nextOffset ?? 0;
   const batchLimit = session.batchLimit ?? 10;
@@ -655,16 +565,13 @@ export async function runScrapeSession(
         counts: session.counts,
       });
 
-      const boardId = boardIds[source];
-      const adapter = isJobSpySource(source) || boardId
-        ? createAdapter(source as ScrapeSource, boardId ?? '', userConfiguredSources[source]?.baseUrl)
-        : undefined;
+      const adapter = getAdapter(source);
       if (!adapter) {
         sourceCount.failed += 1;
         totalFailed += 1;
         await emitEvent(session.id, ownerId, 'error', {
           source,
-          message: `Set the employer board ID for ${source} before searching.`,
+          message: `${source} is no longer available for new searches.`,
         });
         continue;
       }
@@ -730,11 +637,9 @@ export async function runScrapeSession(
           jobsProcessedInBatch += 1;
           const searchable = [rawJob.title, rawJob.company, rawJob.location, rawJob.description]
             .filter(Boolean).join(' ').toLowerCase();
-          const localQueryMismatch = !isJobSpySource(source) && filter.q &&
-            !filter.q.toLowerCase().split(/\s+/).every((word) => searchable.includes(word));
           const excluded = (terms: string | undefined, value: string) => terms?.toLowerCase()
             .split(',').map((term) => term.trim()).some((term) => term && value.includes(term));
-          if (localQueryMismatch || excluded(filter.excludeKeywords, searchable) ||
+          if (excluded(filter.excludeKeywords, searchable) ||
               excluded(filter.excludeCompanies, rawJob.company?.toLowerCase() ?? '')) {
             sourceCount.skipped += 1;
             totalSkipped += 1;
@@ -743,10 +648,7 @@ export async function runScrapeSession(
           sourceCount.matchedFilters += 1;
 
           // Check description status.
-          if (
-            rawJob.descriptionStatus === 'missing' ||
-            rawJob.descriptionStatus === 'blocked'
-          ) {
+          if (rawJob.descriptionStatus !== 'complete') {
             sourceCount.missingDescriptions += 1;
           }
 

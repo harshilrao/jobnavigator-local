@@ -325,7 +325,7 @@ export const DEFAULT_RESUME_TEMPLATE = {
     <section>
       <h2>Skills</h2>
       <ul class="skills">
-        {{#each skills}}<li>{{name}}{{#if level}} ({{level}}){{/if}}{{#unless @last}}, {{/unless}}</li>{{/each}}
+        {{#each skills}}<li>{{name}}{{#unless @last}}, {{/unless}}</li>{{/each}}
       </ul>
     </section>
     {{/if}}
@@ -454,7 +454,7 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
           <div class="skill-category">
             {{#if category}}<h3>{{category}}</h3>{{/if}}
             <ul class="skill-tags">
-              <li>{{name}}{{#if level}} <span class="level">({{level}})</span>{{/if}}</li>
+              <li>{{name}}</li>
             </ul>
           </div>
           {{/each}}

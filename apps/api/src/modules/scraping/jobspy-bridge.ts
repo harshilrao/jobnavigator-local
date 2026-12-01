@@ -66,6 +66,10 @@ const workerOutputSchema = z.object({
   hasMore: z.boolean(),
   warnings: z.array(z.string()).optional(),
   error: z.string().nullable(),
+  detail: z.object({
+    description: z.string(),
+    descriptionStatus: z.enum(['complete', 'missing', 'blocked', 'closed']),
+  }).optional(),
 });
 export type JobSpyWorkerOutput = z.infer<typeof workerOutputSchema>;
 
@@ -75,13 +79,22 @@ export async function fetchJobsViaJobSpy(
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<JobSpyWorkerOutput> {
+  return runWorker(workerInputSchema.parse(input), signal, timeoutMs);
+}
+
+export async function fetchLinkedInDescription(linkedinUrl: string, signal: AbortSignal) {
+  const response = await runWorker({ linkedinUrl }, signal, 15_000);
+  if (!response.detail) throw new Error('The worker returned no LinkedIn detail response.');
+  return response.detail;
+}
+
+async function runWorker(params: JobSpyWorkerInput | { linkedinUrl: string }, signal: AbortSignal, timeoutMs: number): Promise<JobSpyWorkerOutput> {
   signal.throwIfAborted();
   const { python, script } = workerPaths();
   if (!python || !script || !isJobSpyConfigured()) {
     throw new Error('Install the local JobSpy worker first. See workers/jobspy/README.md.');
   }
   const requestId = randomUUID();
-  const params = workerInputSchema.parse(input);
 
   return new Promise((resolve, reject) => {
     const child = spawn(python, [script], { windowsHide: true, stdio: 'pipe' });

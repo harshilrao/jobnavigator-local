@@ -15,6 +15,7 @@ import {
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { isGroundedRewrite } from './resumeRewritePolicy';
+import { sourcePhrasePattern, sourceResumeFacts } from './sourceResumeFacts';
 import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
 
 const texts = z.array(z.string().trim().min(1));
@@ -107,7 +108,9 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string) {
 
   const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
   if (!resume) throw new Error('Base resume not found');
-  return { resume: resume.jsonData, originalDocumentId: resume.originalDocumentId, parentId: resume._id, name: resume.name };
+  const approved = await GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
+    .select('canonicalContent').sort({ updatedAt: -1 }).lean();
+  return { resume: approved?.canonicalContent ?? resume.jsonData, originalDocumentId: resume.originalDocumentId, parentId: resume._id, name: resume.name };
 }
 
 /**
@@ -268,6 +271,7 @@ export async function extractCanonicalResume(
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
 Transcribe the contact details, employers, skills, and metrics from the source. If information is absent, omit it or use empty arrays.
+Copy employer names exactly as printed, including their suffixes and punctuation. A skill must be an individual ability, language or tool. A heading such as Programming Languages is a category, never a skill. Put the named tools used in each role in that role's technologies. Leave proficiency levels empty.
 Return ONLY valid JSON matching the CanonicalResume schema.
 
 Schema:
@@ -300,8 +304,11 @@ Extract the canonical resume JSON.`;
       .passthrough()
       .transform((data, ctx) => {
         const normalized = parseResume(data);
-        if (normalized.success) return normalized.data;
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid resume fields' });
+        const source = resumeText.normalize('NFKC');
+        if (normalized.success && normalized.data.experience.every(role =>
+          !role.company.trim() || sourcePhrasePattern(role.company.normalize('NFKC')).test(source),
+        )) return sourceResumeFacts(normalized.data, resumeText);
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'The resume must use employer names found in the source.' });
         return z.NEVER;
       }),
   });
@@ -350,9 +357,10 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     ];
   }
 
+  const parsedSource = source.originalText ? undefined : parseResume(source.resume).data;
   const workingResume = source.originalText
     ? await extractCanonicalResume(config, source.originalText)
-    : parseResume(source.resume).data;
+    : parsedSource && sourceResumeFacts(parsedSource);
   if (!workingResume?.basics.name.trim()) throw new Error('Could not identify the name on the base resume.');
 
   const [multiStage, atsCorrection] = await Promise.all([

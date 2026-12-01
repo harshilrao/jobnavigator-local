@@ -5,6 +5,7 @@ import {
   addJob,
   getJob,
   saveJobDescription,
+  retryLinkedInDescription,
   deleteJob,
   deleteAllJobs,
   updateUserJob,
@@ -59,6 +60,7 @@ export function Jobs() {
   const [adding, setAdding] = useState(false);
   const [descriptionError, setDescriptionError] = useState('');
   const [savingDescription, setSavingDescription] = useState(false);
+  const [retryingDescription, setRetryingDescription] = useState(false);
   const [jobs, setJobs] = useState<JobView[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<JobFilter>({ page: 1, limit: DEFAULT_LIMIT, sort: 'createdAt', order: 'desc' });
@@ -526,7 +528,7 @@ export function Jobs() {
             }}
             className="rounded border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
-            <option value="none">All states</option>
+            <option value="none">All saved statuses</option>
             <option value="saved">Saved</option>
             <option value="ignored">Ignored</option>
             <option value="viewed">Viewed</option>
@@ -775,8 +777,32 @@ export function Jobs() {
                 </div>
               )}
               {selectedJob.descriptionStatus !== 'complete' && (
-                <details className="rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+                <details key={selectedJob.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700">
                   <summary className="cursor-pointer text-sm font-semibold">Add the job description</summary>
+                  {selectedJob.provenance.source === 'linkedin' && !selectedJob.isClosed && (
+                    <button type="button" disabled={retryingDescription || savingDescription}
+                      className="mt-3 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50 dark:border-slate-700"
+                      onClick={async () => {
+                        setDescriptionError('');
+                        setRetryingDescription(true);
+                        try {
+                          const updated = await retryLinkedInDescription(selectedJob.id);
+                          setSelectedJob(current => current?.id === updated.id ? updated : current);
+                          setJobs(items => items.map(item => item.id === updated.id ? updated : item));
+                          if (updated.descriptionStatus !== 'complete') {
+                            setDescriptionError(updated.isClosed
+                              ? 'LinkedIn says this posting is no longer available. You can paste a copy below.'
+                              : 'LinkedIn did not return a public description. Open the posting and paste the text below.');
+                          }
+                        } catch {
+                          setDescriptionError('Could not retrieve the description. Check the local JobSpy worker or paste the text below.');
+                        } finally {
+                          setRetryingDescription(false);
+                        }
+                      }}>
+                      {retryingDescription ? 'Retrieving…' : 'Retry LinkedIn description'}
+                    </button>
+                  )}
                   <form className="mt-3 grid gap-3" onSubmit={async event => {
                     event.preventDefault();
                     const data = new FormData(event.currentTarget);
@@ -798,7 +824,7 @@ export function Jobs() {
                         className="mt-1 block min-h-32 w-full rounded-lg border border-slate-300 bg-transparent p-2 dark:border-slate-700" />
                     </label>
                     {descriptionError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{descriptionError}</p>}
-                    <button type="submit" disabled={savingDescription} className="w-fit rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                    <button type="submit" disabled={savingDescription || retryingDescription} className="w-fit rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
                       {savingDescription ? 'Saving…' : 'Save description'}
                     </button>
                   </form>

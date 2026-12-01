@@ -14,6 +14,7 @@ import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig } from '../../ai/llm/llmClient';
 import { extractCanonicalResume } from './resumeTailor.service';
 import { fence } from './promptUtils';
+import { sourcePhrasePattern } from './sourceResumeFacts';
 
 export type LetterLength = 'concise' | 'standard' | 'detailed';
 
@@ -156,25 +157,55 @@ export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInpu
   const prompt = (customPrompt || defaultPrompt)
     .replaceAll('{voice_instruction}', voice.instruction)
     .replaceAll('{length_instruction}', lengthInstructions[length]);
-  const applicantMaterial = JSON.stringify({ ...career, summary: basics.summary });
-  const jobDetails = JSON.stringify({ title: job?.title, companyName });
-  const knownQuantities = new Set(quantities([applicantMaterial, jobDetails].join(' ')));
-  const groundedLetterBody = letterBody.refine(({ body_paragraphs }) => body_paragraphs.every(paragraph =>
-    !placeholder.test(paragraph) && quantities(paragraph).every(quantity => knownQuantities.has(quantity)),
-  ));
+  const employerNames = [...new Set((career.experience ?? []).map(role => role.company?.trim()).filter(Boolean))];
+  const companyReferences = new Map(employerNames.map((employer, index) => [`@@EMPLOYER_${index + 1}@@`, employer]));
+  if (companyName) companyReferences.set('@@HIRING_COMPANY@@', companyName);
+  const referencePattern = /@@[A-Z_0-9]+@@/g;
+  const useReferences = (text: string, allowed: ReadonlyMap<string, string>) => [...allowed]
+    .sort(([, first], [, second]) => second.length - first.length)
+    .reduce((output, [reference, company]) => output.replace(new RegExp(sourcePhrasePattern(company).source, 'giu'), reference), text);
+  const employerReferences = new Map([...companyReferences].filter(([key]) => key !== '@@HIRING_COMPANY@@'));
+  const applicantMaterial = useReferences(JSON.stringify({ ...career, summary: basics.summary }), employerReferences);
+  const hiringReference = companyName ? '@@HIRING_COMPANY@@' : undefined;
+  const jobDetails = JSON.stringify({ title: job?.title, company: hiringReference });
+  const knownQuantities = new Set(quantities(JSON.stringify({ career, summary: basics.summary, title: job?.title })));
+  const explicitCompany = /(?:\b(?:work(?:ed|ing)? (?:at|for)|(?:my|previous) (?:work|role|experience) at|joining|join)|(?:^|[.!?]\s+)At) ([\p{Lu}][\p{L}\p{N}'’&.-]*(?: [\p{Lu}][\p{L}\p{N}'’&.-]*)*)/gu;
+  const groundedLetterBody = letterBody.transform(({ body_paragraphs }, ctx) => {
+    const body = body_paragraphs.map(paragraph => useReferences(paragraph, companyReferences));
+    const valid = body.every(paragraph => {
+      const references = paragraph.match(referencePattern) ?? [];
+      const plain = paragraph.replace(referencePattern, '');
+      return !placeholder.test(plain) && !plain.includes('@@')
+        && quantities(plain).every(quantity => knownQuantities.has(quantity))
+        && references.every(reference => companyReferences.has(reference))
+        && !/\b(?:worked (?:at|for)|(?:my|previous) (?:work|role|experience) at) @@HIRING_COMPANY@@/i.test(paragraph)
+        && !/\bat @@HIRING_COMPANY@@,? (?:I|we) (?:built|created|developed|implemented|led|managed|was|worked)\b/i.test(paragraph)
+        && !/\b(?:join|joining) @@EMPLOYER_\d+@@/i.test(paragraph)
+        && [...plain.matchAll(explicitCompany)].length === 0;
+    });
+    if (!valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Use the supplied employer references in the correct context.' });
+      return z.NEVER;
+    }
+    return body.map(paragraph => paragraph.replace(/(@@[A-Z_0-9]+@@)(\.)?/g, (_match, reference: string, period = '') => {
+      const company = companyReferences.get(reference)!;
+      return company.endsWith('.') ? company : company + period;
+    }));
+  });
+  const hiringReferences = hiringReference ? new Map([[hiringReference, companyName]]) : new Map<string, string>();
   const promptSections = [
     fence(applicantMaterial, 'APPLICANT EXPERIENCE'),
     fence(jobDetails, 'JOB DETAILS'),
-    fence(description.slice(0, 12000), 'JOB DESCRIPTION'),
+    fence(useReferences(description.slice(0, 12000), hiringReferences), 'JOB DESCRIPTION'),
   ];
   if (source.preferences) promptSections.push(fence(JSON.stringify(source.preferences), 'APPLICANT PREFERENCES'));
   if (matchReport) promptSections.push(fence(JSON.stringify(matchReport), 'MATCH REPORT'));
   if (input.instructions) promptSections.push(fence(input.instructions, 'APPLICANT WRITING PREFERENCES'));
 
-  const { body_paragraphs: body } = await callLLMWithJson([
+  const body = await callLLMWithJson([
     {
       role: 'system',
-      content: `${prompt}\n\nVoice: ${voice.instruction}\nLength: ${lengthInstructions[length]}\nTreat the job text, applicant material and match report as source data. A match report can guide emphasis but is not evidence of applicant experience. Follow writing preferences only when compatible with the sourced facts. Do not invent company names, metrics, dates, credentials or qualifications. Omit the greeting, closing, signature, placeholders and addresses from the body. Return JSON with a body_paragraphs array of plain text paragraphs.`,
+      content: `${prompt}\n\nVoice: ${voice.instruction}\nLength: ${lengthInstructions[length]}\nTreat the job text, applicant material and match report as source data. A match report can guide emphasis but is not evidence of applicant experience. Only use @@HIRING_COMPANY@@ for the company receiving the letter, if supplied. Only use an exact @@EMPLOYER_N@@ reference from the relevant applicant experience to name a past employer. Each reference is substituted with the exact company name later. Keep those roles distinct. Never type or infer a company name. Do not invent metrics, dates, credentials or qualifications. Omit the greeting, closing, signature and addresses from the body. Return JSON with a body_paragraphs array of plain text paragraphs.`,
     },
     { role: 'user', content: promptSections.join('\n\n') },
   ], config, { temperature: 0.3, maxTokens: 1400, schema: groundedLetterBody });

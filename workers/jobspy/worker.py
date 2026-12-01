@@ -2,13 +2,18 @@
 """Read JobSpy requests and write one JSON response per input line."""
 
 from datetime import date, datetime
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 import math
+import re
 import sys
-from urllib.parse import urlsplit
+from threading import Event
+from urllib.parse import urljoin, urlsplit
 
+from bs4 import BeautifulSoup
 from jobspy import scrape_jobs
+import requests
 
 SOURCES = {"linkedin", "indeed", "glassdoor", "zip_recruiter", "google"}
 COUNTRIES = {"USA": "usa", "CAN": "canada", "IND": "india"}
@@ -33,6 +38,89 @@ def public_url(value):
 
 def amount(value):
     return value if isinstance(value, (float, int)) and math.isfinite(value) else None
+
+
+def linkedin_job_id(value):
+    url = public_url(value)
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not re.fullmatch(r"(?:(?:www|[a-z]{2})\.)?linkedin\.com", parts.netloc.lower()):
+        return None
+    match = re.fullmatch(r"/jobs/view/(?:[^/]+-)?([0-9]+?)/?", parts.path)
+    return match[1] if match else None
+
+
+def linkedin_description(html):
+    soup = BeautifulSoup(html, "html.parser")
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(script.get_text())
+        except (TypeError, ValueError):
+            continue
+        pending = list(data) if isinstance(data, list) else [data]
+        while pending:
+            item = pending.pop()
+            if not isinstance(item, dict):
+                continue
+            graph = item.get("@graph")
+            if isinstance(graph, list):
+                pending.extend(graph)
+            kind = item.get("@type")
+            if kind == "JobPosting" or (isinstance(kind, list) and "JobPosting" in kind):
+                description = BeautifulSoup(text(item.get("description")), "html.parser").get_text("\n", strip=True)
+                if description:
+                    return description[:50_000]
+    content = soup.select_one(".show-more-less-html__markup, [itemprop=description]")
+    return content.get_text("\n", strip=True)[:50_000] if content else ""
+
+
+def fetch_linkedin_description(job_id):
+    if not job_id:
+        return "", "missing"
+    url = f"https://www.linkedin.com/jobs/view/{job_id}/"
+    try:
+        for _ in range(3):
+            with requests.get(url, timeout=(4, 5), allow_redirects=False, stream=True) as response:
+                if response.status_code in (401, 403, 429, 999):
+                    return "", "blocked"
+                if response.is_redirect:
+                    destination = urljoin(url, response.headers["Location"])
+                    if linkedin_job_id(destination) == job_id and destination != url:
+                        url = destination
+                        continue
+                    if re.search(r"/login|/authwall|/checkpoint|/uas/", urlsplit(destination).path):
+                        return "", "blocked"
+                    return "", "missing"
+                if response.status_code == 410:
+                    return "", "closed"
+                if response.status_code != 200:
+                    return "", "missing"
+                page = bytearray()
+                for chunk in response.iter_content(chunk_size=32_768):
+                    page.extend(chunk)
+                    if len(page) > 2_000_000:
+                        return "", "missing"
+                description = linkedin_description(page.decode("utf-8", errors="replace"))
+                return (description, "complete") if description else ("", "missing")
+    except requests.RequestException:
+        pass
+    return "", "missing"
+
+
+def enrich_linkedin_jobs(jobs):
+    blocked = Event()
+
+    def enrich(job):
+        if job["description"]:
+            return
+        description, status = ("", "blocked") if blocked.is_set() else fetch_linkedin_description(linkedin_job_id(job["url"]))
+        if status == "blocked":
+            blocked.set()
+        job["description"], job["descriptionStatus"] = description, status
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(enrich, jobs))
 
 
 def normalize_job(job, source):
@@ -97,7 +185,7 @@ def scrape_source(source, params, limit):
         "offset": params.get("offset", 0),
         "job_type": params.get("jobType"),
         "hours_old": params.get("hoursOld"),
-        "fetch_description": params.get("fetchDescription", True),
+        "fetch_description": source != "linkedin" and params.get("fetchDescription", True),
         "description_format": "plain",
         "verbose": 0,
     }
@@ -116,6 +204,8 @@ def scrape_source(source, params, limit):
     # Explicitly stop pagination if it returns an oversized page without offset support.
     has_more = len(rows) == limit + 1
     jobs = [normalized for job in rows[:limit] if (normalized := normalize_job(job, source))]
+    if source == "linkedin" and params.get("fetchDescription", True):
+        enrich_linkedin_jobs(jobs)
     error = text(frame.attrs.get("errors", {}).get(source))
     warning = " ".join(frame.attrs.get("warnings", {}).get(source, []))
     return jobs, has_more, error, warning
@@ -129,6 +219,12 @@ def process_request(line):
         if request.get("version") != 1:
             raise ValueError("Unsupported worker protocol version.")
         params = request["params"]
+        if "linkedinUrl" in params:
+            job_id = linkedin_job_id(params["linkedinUrl"])
+            if not job_id:
+                raise ValueError("A public LinkedIn job URL is required.")
+            description, status = fetch_linkedin_description(job_id)
+            return {**response, "detail": {"description": description, "descriptionStatus": status}}
         sources = params.get("sources")
         if not isinstance(sources, list) or not sources or any(source not in SOURCES for source in sources):
             raise ValueError("Choose one or more supported job boards.")

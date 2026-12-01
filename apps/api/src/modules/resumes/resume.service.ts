@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { renderDocumentTemplate, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { CanonicalResumeSchema, renderDocumentTemplate, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument } from '../documents/document.model';
 import { Job } from '../jobs/job.model';
@@ -11,6 +11,7 @@ import { getSetting, getAccountIdFromOwner } from '../settings/settings.service'
 import { SETTING_KEYS } from '../settings/settings.model';
 import { exportHtmlToPdf } from './pdfExport';
 import { addTracerLinksToDocument } from './tracerLinks';
+import { sourcePhrasePattern, sourceResumeFacts } from './tailor/sourceResumeFacts';
 
 /** View types for API responses */
 export interface ResumeTemplateView {
@@ -458,6 +459,7 @@ async function extractCanonicalResume(
 ): Promise<CanonicalResume> {
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
+Copy employer names exactly and use individual skills instead of category headings. List technologies only for the role that used them.
 If information is not present in the resume text, omit the field or use empty arrays.
 Return ONLY valid JSON matching the CanonicalResume schema.
 
@@ -494,11 +496,14 @@ Extract the canonical resume JSON.`;
     { role: 'user' as const, content: userPrompt },
   ];
 
-  const { CanonicalResumeSchema } = await import('@jobnavigator/shared');
   console.log('[API] Calling extractCanonicalResume (structuredChat)...');
   const result = await provider.structuredChat(messages, CanonicalResumeSchema, { temperature: 0.1, maxTokens: 4000 });
   console.log('[API] extractCanonicalResume complete');
-  return applyCanonicalResumeDefaults(result);
+  const canonical = CanonicalResumeSchema.parse(applyCanonicalResumeDefaults(result));
+  if (canonical.experience.some(role => role.company.trim() && !sourcePhrasePattern(role.company).test(resumeText))) {
+    throw new Error('The extracted employer names do not match the uploaded resume. Try generating again.');
+  }
+  return sourceResumeFacts(canonical, resumeText);
 }
 
 /** Tailor canonical resume for a specific job using match report */
@@ -555,6 +560,11 @@ Propose a tailored resume. For each change, include: section, field, original (i
   // Apply defaults to nested fields
   const canonicalResumeResult = applyCanonicalResumeDefaults(canonicalResumeInput);
   if (!canonicalResumeResult.basics.name.trim()) throw new Error('The tailored resume is missing the candidate name. Try again.');
+  canonicalResumeResult.skills = canonicalResume.skills;
+  canonicalResumeResult.experience = canonicalResume.experience.map(role => {
+    const edit = canonicalResumeResult.experience.find(item => item.company === role.company && item.title === role.title && item.startDate === role.startDate);
+    return edit ? { ...role, description: edit.description, highlights: edit.highlights } : role;
+  });
   const changes = (rawResult.changes ?? []).map(c => ({ ...c, isNew: c.isNew ?? false }));
   const warnings = rawResult.warnings ?? [];
   // Validate final result against strict schema
@@ -708,7 +718,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
     const skillsByCategory = canonical.skills.reduce((acc, skill) => {
       const cat = skill.category || 'General';
       if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(skill.name + (skill.level ? ` (${skill.level})` : ''));
+      acc[cat].push(skill.name);
       return acc;
     }, Object.create(null) as Record<string, string[]>);
 
@@ -1184,23 +1194,22 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
     const resume = await Resume.findOne({ _id: currentId, ownerId }).lean() as ResumeDoc | null;
     if (!resume) break;
 
-    // Get job title if available
-    let jobTitle: string | undefined;
-    if (resume.jobId) {
-      const job = await Job.findOne({ _id: resume.jobId, ownerId }).select('title').lean();
-      jobTitle = job?.title;
-    }
+    const [job, approved] = await Promise.all([
+      resume.jobId ? Job.findOne({ _id: resume.jobId, ownerId }).select('title').lean() : null,
+      GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
+        .select('canonicalContent').sort({ updatedAt: -1 }).lean(),
+    ]);
 
     revisions.push({
       id: resume._id.toString(),
       name: resume.name,
       jobId: resume.jobId?.toString(),
-      jobTitle,
+      jobTitle: job?.title,
       template: resume.template,
       createdAt: resume.createdAt.toISOString(),
       isCurrent,
       changesCount: resume.suggestedBullets?.length,
-      canonicalResume: resume.jsonData,
+      canonicalResume: approved?.canonicalContent as CanonicalResume | undefined ?? resume.jsonData,
     });
 
     currentId = resume.parentId?.toString();

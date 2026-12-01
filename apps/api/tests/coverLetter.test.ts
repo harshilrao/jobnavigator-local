@@ -91,7 +91,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Cover letter generation', () =
       ownerId, jobId, originalResumeId: new Types.ObjectId(), resumeId: new Types.ObjectId(), type: 'resume', status: 'approved',
       canonicalContent: {
         basics: { name: 'Morgan Chen', email: 'morgan@example.invalid', summary: 'Built dashboards for 6 teams.' },
-        experience: [],
+        experience: [{ company: "Earlier Employer Ltd.", title: "Developer", highlights: ["Built dashboards for 6 teams."] }],
       },
     });
     const report = await MatchReport.create({
@@ -105,8 +105,8 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Cover letter generation', () =
       cssTemplate: 'main { color: black; }',
     });
     replies.push(
-      { body_paragraphs: ['I invented [COMPANY NAME] and improved retention by 25%.'] },
-      { greeting: 'Dear Imaginary Contact,', signature: 'Invented Name', body_paragraphs: ['I built dashboards for 6 teams.'] },
+      { body_paragraphs: ['At Imaginary Employer, I built dashboards for 6 teams.'] },
+      { greeting: 'Dear Imaginary Contact,', signature: 'Invented Name', body_paragraphs: ['I built dashboards for 6 teams at @@EMPLOYER_1@@.'] },
     );
     const started = await request('/api/resumes/cover-letter/async', {
       resumeId: resume.id, jobId, templateId: template.id, matchReportId: report.id,
@@ -123,8 +123,8 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Cover letter generation', () =
     expect(canonicalCoverLetter.header).toMatchObject({ senderName: 'Morgan Chen', companyName: 'Northline & Co.', recipientTitle: 'Recruiting Lead', companyAddress: '100 Northline Avenue' });
     expect(canonicalCoverLetter.salutation).toBe('Dear Sam Taylor,');
     expect(canonicalCoverLetter.signature).toBe('Morgan Chen');
-    expect(canonicalCoverLetter.body).toEqual(['I built dashboards for 6 teams.']);
-    expect(htmlPreview).toBe('<main><h1>Northline &amp; Co.</h1><p>I built dashboards for 6 teams.</p></main>');
+    expect(canonicalCoverLetter.body).toEqual(['I built dashboards for 6 teams at Earlier Employer Ltd.']);
+    expect(htmlPreview).toBe('<main><h1>Northline &amp; Co.</h1><p>I built dashboards for 6 teams at Earlier Employer Ltd.</p></main>');
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).toContain('Use a straightforward voice.');
     expect(prompts[0]).toContain('Emphasize accessible dashboards.');
@@ -139,7 +139,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Cover letter generation', () =
     expect(docx.status).toBe(200);
     const extracted = await mammoth.extractRawText({ buffer: Buffer.from(await docx.arrayBuffer()) });
     expect(extracted.value).toContain('Dear Sam Taylor,');
-    expect(extracted.value).toContain('I built dashboards for 6 teams.');
+    expect(extracted.value).toContain('I built dashboards for 6 teams at Earlier Employer Ltd.');
   }, 15_000);
 
   it('keeps saved layouts while exposing one built-in choice and handles freeform jobs', async () => {

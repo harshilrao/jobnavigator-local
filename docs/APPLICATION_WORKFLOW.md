@@ -12,42 +12,32 @@ ollama pull qwen2.5:7b
 npm run dev
 ```
 
-Set `OLLAMA_MODEL=qwen2.5:7b` in the API's local `.env`. Use `qwen2.5:3b` on a machine with less memory. Both run locally. Job discovery, form filling, and the application tracker use no paid AI API. See the [Ollama Qwen model sizes](https://ollama.com/library/qwen2.5) and [JobSpy setup](../workers/jobspy/README.md).
+Set `OLLAMA_MODEL=qwen2.5:7b` in the API's local `.env`. Use `qwen2.5:3b` on a machine with less memory. Both run locally. Job discovery and the application tracker use no paid AI API. See the [Ollama Qwen model sizes](https://ollama.com/library/qwen2.5) and [JobSpy setup](../workers/jobspy/README.md).
 
 For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER=nvidia`, `NVIDIA_API_KEY`, and a catalog model ID in `NVIDIA_MODEL`. The default NVIDIA model is `meta/llama-3.3-70b-instruct`. Confirm prototype access and model availability on your account before sending real resume data. The key stays in the API process. xAI's Grok API has metered rates. [NVIDIA developer access](https://docs.api.nvidia.com/nim/docs/product) · [xAI pricing](https://docs.x.ai/developers/pricing)
 
 ## Workflow
 
-1. Search in **Discover**. LinkedIn, Indeed, ZipRecruiter, Glassdoor, and Google Jobs use the local JobSpy worker. **Open Google Search** opens the general web query. Use **Jobs → Add a posting from a link** to save a result from that search. If a provider omits the description, paste it into the saved job before tailoring.
-2. Open a result in **Jobs** and choose **Tailor resume**. The ATS review shows supported job terms present in the draft, supported terms still missing, and terms that need evidence. Review the wording before approval.
-3. On a supported posting, select **Send this application after I approve the resume** for automatic submission. Alternatively, approve the resume and open **Applications** to select a specific approved cover letter. The workflow can generate one when a supported form requires it.
-4. Follow preparation, submission and receipt in **Applications**. Update assessment, interview, offer, accepted, rejected or withdrawn as the employer responds. External board statuses are recorded from your updates.
-
-| Posting destination | Discovery | Submission |
-| --- | --- | --- |
-| LinkedIn, Indeed, ZipRecruiter, Glassdoor | Public listings through JobSpy, subject to source availability | Supported direct employer form when included, otherwise open the board posting |
-| Google Jobs | Public job results through JobSpy | Follow the employer destination |
-| General Google Search | Open the browser search | Follow the employer destination |
-| Public Greenhouse or Lever job form | Public employer feed or direct URL from a listing | Automatic on recognized forms with available applicant details and explicit approval |
-
-A form that requires login, verification, additional information or unsupported controls is marked **Needs attention**. Add exact screening answers under **Application profile and screening answers**, or complete the posting in your browser. If the submit action ran and receipt is uncertain, verify the application's status on the employer site or in your inbox. JobNavigator holds automatic retries for that posting.
-
-The official board integrations require employer or approved partner access. [LinkedIn Apply Connect](https://learn.microsoft.com/en-us/linkedin/talent/apply-connect) · [Indeed Apply](https://docs.indeed.com/indeed-apply/ats) · [ZipRecruiter partner platform](https://www.ziprecruiter.com/partner/documentation/)
+1. In **Discover**, select LinkedIn, Indeed, ZipRecruiter, Glassdoor, or Google Jobs. Choose a country, then a province or state and optionally a city. **Open Google Search** runs a general web search. Add a posting from that search in **Jobs**.
+2. Leave **Fetch full descriptions** enabled for tailoring. Open a saved job with a missing LinkedIn description and choose **Retry LinkedIn description**. If the board requires sign-in, open the posting yourself and paste its description in **Jobs**.
+3. Choose **Tailor resume**. Accept suggestions while watching the live preview, or edit the text in **Edit resume**. **Compare resumes** shows the original and current draft. **Approve resume** saves the reviewed text for PDF, DOCX, and HTML export.
+4. In **Create cover letter**, choose the approved resume for this job. The letter uses the selected posting for the hiring company and the resume for past employers.
+5. Open the job's application page to apply. Record the result under **Applications** as the employer responds.
 
 ## Architecture
 
 ```text
-Discover → saved posting with employer URL → tailor → approved resume
-                                               ↓
-                    Applications API → persistent MongoDB queue
-                                               ↓
-                    Employer form ← local worker + profile + PDFs
-                                               ↓
-                       receipt or handoff → application timeline
+Discover filters → scrape session → local JobSpy search → listing metadata
+                                                           ↓
+                                  LinkedIn public detail → saved job and description status
+                                                           ↓
+                            Compare + edit ← source resume and draft → approved snapshot
+                                                                              ↓
+                               Application timeline ← posting URL      PDF, DOCX, cover letter
 ```
 
-The provider boundary is `apps/api/src/modules/applications/hostedApplication.ts`. URL matching in `applicationTargets.ts` identifies recognized employer forms, and the worker pins each attempt to that posting. The persistent queue deduplicates equivalent employer URLs per user. The worker records its submission boundary before clicking Submit. A worker interruption before this boundary allows a safe retry. An interruption after the boundary requires receipt verification.
-
-Use an authorized adapter for any future native board integration. Candidate-facing status synchronization needs an authorized portal or inbox source and a stable application ID or other reliable association. The current timeline accepts applicant-recorded employer updates. Playwright fixture tests use synthetic applicant details and intercepted employer URLs.
-
-For future parallel development, use a separate Git worktree per area. For example, assign discovery and provider fixtures to `fcc-codex`, document quality and keyword tests to `fcc-claude`, and browser workflow verification to `fcc-pi`. Those tools are optional development assistants. The API runtime runs the packaged local worker and model provider.
+- The React form sends the chosen location to the API as a source-native search string. It uses an offline GeoNames snapshot of the United States, Canada and India, including provinces, states and territories and the populated places in the cities15000 dataset. The free dataset is attributed to [GeoNames](https://www.geonames.org/) and used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Source files were [cities15000.zip](https://download.geonames.org/export/dump/cities15000.zip) and [admin1CodesASCII.txt](https://download.geonames.org/export/dump/admin1CodesASCII.txt).
+- The API owns authenticated scrape sessions, deduplication and progress. It starts the local Python worker for searches and saved-posting retries. For LinkedIn, the worker checks each public listing for a `JobPosting` description or visible job-description markup. It uses the numeric job identifier on LinkedIn's public host, requests two details concurrently at most and stops starting new detail requests after a block. An existing complete description takes priority over a retry.
+- A missing, blocked or closed description stays explicit in the saved record. The paste fallback also updates description-derived requirements and skills. Both paths feed the same tailoring and ATS workflow.
+- The document pipeline derives concrete skills and role technologies from the uploaded resume. During review the browser keeps a draft of accepted suggestions and edits. The approved canonical snapshot is the source for export and for cover letters based on a reviewed resume. Cover-letter company references are resolved from the saved job and approved experience after generation.
+- The application tracker reads existing history. A previous attempt that reached submission is shown as unconfirmed until the applicant verifies it. Application outcomes are recorded manually. A future native board integration would need an authorized submission API and a reliable employer receipt ID. [LinkedIn Apply Connect](https://learn.microsoft.com/en-us/linkedin/talent/apply-connect) · [Indeed Apply](https://docs.indeed.com/indeed-apply/ats) · [ZipRecruiter partner platform](https://www.ziprecruiter.com/partner/documentation/)
