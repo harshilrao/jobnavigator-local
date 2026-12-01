@@ -2,7 +2,7 @@
 
 ## Start locally
 
-From the repository root on Windows, with MongoDB and Ollama running:
+From the repository root on Windows, with MongoDB and Ollama running and [Python 3.10 or later installed](../workers/jobspy/README.md#setup):
 
 ```powershell
 npm ci

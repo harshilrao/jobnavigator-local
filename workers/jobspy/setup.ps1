@@ -1,88 +1,107 @@
 <#
 .SYNOPSIS
-    Sets up the JobSpy Python worker virtual environment and installs dependencies.
-.DESCRIPTION
-    Creates a Python 3.10+ virtual environment in workers/jobspy/.venv and installs
-    the pinned dependencies from requirements.txt.
-.NOTES
-    Run from the repository root: .\workers\jobspy\setup.ps1
+    Sets up the JobSpy Python worker.
+.PARAMETER PythonPath
+    Optional path to a Python 3.10+ executable for creating the virtual environment.
+.EXAMPLE
+    .\workers\jobspy\setup.ps1
 #>
 
-param()
+param([string]$PythonPath)
 
 $ErrorActionPreference = 'Stop'
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$workerDir = $scriptDir
+$workerDir = $PSScriptRoot
 $venvDir = Join-Path $workerDir '.venv'
-$isWindows = $env:OS -eq 'Windows_NT'
-$pythonExe = if ($isWindows) { Join-Path $venvDir 'Scripts\python.exe' } else { Join-Path $venvDir 'bin/python' }
-$pipExe = if ($isWindows) { Join-Path $venvDir 'Scripts\pip.exe' } else { Join-Path $venvDir 'bin/pip' }
+$runningOnWindows = $env:OS -eq 'Windows_NT'
+$venvPython = if ($runningOnWindows) { Join-Path $venvDir 'Scripts\python.exe' } else { Join-Path $venvDir 'bin/python' }
 $requirements = Join-Path $workerDir 'requirements.txt'
+
+function Resolve-CompatiblePython {
+    param([string]$Executable)
+
+    # Windows PowerShell can turn native stderr into a terminating error on redirection.
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $resolved = & $Executable -c 'import sys; print(sys.executable) if sys.version_info >= (3, 10) else sys.exit(1)' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $resolved -is [string] -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        return $resolved
+    }
+}
+
+function Get-RegisteredPython {
+    # Listing runtimes works with both Windows launchers and does not trigger an install.
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    foreach ($launcher in (Get-Command py -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        foreach ($line in (& $launcher.Source -0p 2>$null)) {
+            if ($line -match '\s(?<path>(?:[A-Za-z]:\\|\\\\).*\.exe)\s*$') {
+                $Matches.path
+            }
+        }
+    }
+}
 
 Write-Host "=== JobSpy Worker Setup ===" -ForegroundColor Green
 Write-Host "Worker directory: $workerDir"
 Write-Host "Venv directory: $venvDir"
 
-# Check Python version
-if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-    if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
-        Write-Error "Python 3.10+ not found in PATH. Please install Python first."
-        exit 1
-    }
-    $pythonCmd = 'python3'
+if ((Test-Path -LiteralPath $venvPython -PathType Leaf) -and (Resolve-CompatiblePython $venvPython)) {
+    Write-Host "Using the existing virtual environment."
 } else {
-    $pythonCmd = 'python'
-}
+    if ($PythonPath) {
+        if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
+            throw "Python executable not found at '$PythonPath'."
+        }
+        $python = Resolve-CompatiblePython (Resolve-Path -LiteralPath $PythonPath).Path
+        if (-not $python) {
+            throw "The executable at '$PythonPath' could not run Python 3.10 or later."
+        }
+    } else {
+        $python = $null
+        $candidates = @(
+            if ($runningOnWindows) { Get-RegisteredPython }
+            Get-Command python, python3 -CommandType Application -All -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty Source
+        )
+        foreach ($candidate in ($candidates | Select-Object -Unique)) {
+            $python = Resolve-CompatiblePython $candidate
+            if ($python) { break }
+        }
+        if (-not $python) {
+            if ($runningOnWindows) {
+                throw 'Python 3.10 or later is required. Run winget install --exact --id Python.Python.3.12, then open a new PowerShell window and rerun setup.ps1.'
+            }
+            throw 'Python 3.10 or later is required. Install Python with venv support and rerun setup.ps1.'
+        }
+    }
 
-$versionOutput = & $pythonCmd --version 2>&1
-Write-Host "Found: $versionOutput"
-
-# Create venv if not exists
-if (-not (Test-Path $venvDir)) {
-    Write-Host "Creating virtual environment..." -ForegroundColor Yellow
-    & $pythonCmd -m venv $venvDir
+    Write-Host "Creating the virtual environment with $python"
+    & $python -m venv $venvDir
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "Failed to create virtual environment"
-        exit 1
+        throw 'Failed to create the JobSpy virtual environment.'
     }
-} else {
-    Write-Host "Virtual environment already exists" -ForegroundColor Gray
 }
 
-# Upgrade pip
-Write-Host "Upgrading pip..." -ForegroundColor Yellow
-& $pipExe install --upgrade pip
+Write-Host "Installing requirements from $requirements..."
+& $venvPython -m pip --disable-pip-version-check install -r $requirements
 if ($LASTEXITCODE -ne 0) {
-    Write-Warning "pip upgrade failed (non-fatal)"
+    throw 'Failed to install the JobSpy dependencies.'
 }
 
-# Install requirements
-Write-Host "Installing requirements from $requirements..." -ForegroundColor Yellow
-& $pipExe install -r $requirements
+Write-Host "Verifying JobSpy installation..."
+& $venvPython -c "from importlib.metadata import version; from jobspy import scrape_jobs; print('JobSpy ' + version('python-jobspy'))"
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Failed to install requirements"
-    exit 1
+    throw 'JobSpy import test failed.'
 }
 
-# Verify jobspy is importable
-Write-Host "Verifying JobSpy installation..." -ForegroundColor Yellow
-& $pythonExe -c "from importlib.metadata import version; from jobspy import scrape_jobs; print('JobSpy ' + version('python-jobspy'))"
+$worker = Join-Path $workerDir 'worker.py'
+& $venvPython -m py_compile $worker
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "JobSpy import test failed"
-    exit 1
-}
-
-# Test worker script syntax
-Write-Host "Checking worker script syntax..." -ForegroundColor Yellow
-& $pythonExe -m py_compile (Join-Path $workerDir 'worker.py')
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Worker script syntax check failed"
-    exit 1
+    throw 'Worker script syntax check failed.'
 }
 
 Write-Host "`n=== Setup Complete ===" -ForegroundColor Green
-Write-Host "Worker ready at: $workerDir\worker.py"
-Write-Host "Python executable: $pythonExe"
-Write-Host ""
+Write-Host "Worker ready at: $worker"
+Write-Host "Python executable: $venvPython"
 Write-Host "See workers/jobspy/README.md for a diagnostic request."
