@@ -1,63 +1,29 @@
-import type {
-  ScrapeSource,
-  ScrapeSourceAdapter,
-  SourcePolicies,
-} from '@jobnavigator/shared';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { FetchJobsParams, FetchJobsResult, RawJob } from '@jobnavigator/shared';
 
-/**
- * Base policies for a polite, respectful scraper.
- * Concurrency cap of 2 per source, 2 second rate limit, 10 second timeout.
- */
-export const DEFAULT_POLICIES: SourcePolicies = {
-  rateLimitMs: 2000,
-  concurrency: 2,
-  timeoutMs: 10000,
-  respectsRobots: true,
-  requiresAuth: false,
-};
-
-/**
- * Sleep helper for polite backoff between requests.
- */
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Rate limiter: ensures at least `rateLimitMs` between calls.
- * Call before each HTTP request to the same source.
- */
 export class RateLimiter {
-  private lastCall = 0;
+  private nextSlot = 0;
   constructor(private readonly minIntervalMs: number) {}
-  async wait(): Promise<void> {
+
+  async wait(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const now = Date.now();
-    const elapsed = now - this.lastCall;
-    if (elapsed < this.minIntervalMs) {
-      await sleep(this.minIntervalMs - elapsed);
-    }
-    this.lastCall = Date.now();
+    const slot = Math.max(now, this.nextSlot);
+    this.nextSlot = slot + this.minIntervalMs;
+    if (slot > now) await delay(slot - now, undefined, { signal });
   }
 }
 
-/**
- * Adapter registry: maps sourceId -> adapter instance.
- * Only adapters that are actually implemented and tested should be registered.
- */
-const adapters = new Map<ScrapeSource, ScrapeSourceAdapter>();
-
-export function registerAdapter(adapter: ScrapeSourceAdapter): void {
-  adapters.set(adapter.sourceId, adapter);
-}
-
-export function getAdapter(sourceId: ScrapeSource): ScrapeSourceAdapter | undefined {
-  return adapters.get(sourceId);
-}
-
-export function listAdapters(): ScrapeSourceAdapter[] {
-  return Array.from(adapters.values());
-}
-
-export function isSourceSupported(sourceId: string): sourceId is ScrapeSource {
-  return adapters.has(sourceId as ScrapeSource);
+/** Public employer feeds return entire boards; filter the same result set before paging. */
+export function pageBoardJobs(jobs: RawJob[], params: FetchJobsParams): FetchJobsResult {
+  const terms = params.query?.trim().toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+  const location = params.location?.split(',')[0].trim().toLowerCase();
+  const filtered = jobs.filter((job) => {
+    const searchable = [job.title, job.company, job.location, job.description].filter(Boolean).join(' ').toLowerCase();
+    return terms.every((term) => searchable.includes(term)) &&
+      (!location || job.location?.toLowerCase().includes(location));
+  });
+  const offset = params.offset ?? 0;
+  const end = offset + (params.limit ?? filtered.length);
+  return { jobs: filtered.slice(offset, end), hasMore: filtered.length > end };
 }

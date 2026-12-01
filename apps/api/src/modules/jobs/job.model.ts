@@ -13,6 +13,7 @@ export type JobSource =
   | 'indeed'
   | 'glassdoor'
   | 'zip_recruiter'
+  | 'google'
   | 'other';
 
 export type RemoteType = 'remote' | 'hybrid' | 'onsite' | 'unspecified';
@@ -147,6 +148,7 @@ const jobProvenanceSchema = new Schema<JobProvenance>({
       'indeed',
       'glassdoor',
       'zip_recruiter',
+      'google',
       'other',
     ],
     required: true,

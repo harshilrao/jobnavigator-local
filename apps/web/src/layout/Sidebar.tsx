@@ -1,81 +1,83 @@
-import { NavLink } from 'react-router-dom';
-
-export type Theme = 'light' | 'dark' | 'system';
-export type Page =
-  | 'dashboard'
-  | 'jobs'
-  | 'searches'
-  | 'documents'
-  | 'generated-documents'
-  | 'settings'
-  | 'login'
-  | 'scrape';
+import { Link, NavLink } from 'react-router-dom';
+import { WorkspaceIcon, type WorkspaceIconName } from './WorkspaceIcon';
 
 export interface User {
   id: string;
   email: string;
 }
 
-const NAV: { key: Page; label: string; path: string }[] = [
-  { key: 'dashboard', label: 'Dashboard', path: '/' },
-  { key: 'jobs', label: 'Jobs', path: '/jobs' },
-  { key: 'scrape', label: 'Scrape', path: '/scrape' },
-  { key: 'searches', label: 'Searches', path: '/searches' },
-  { key: 'documents', label: 'Documents', path: '/documents' },
-  { key: 'generated-documents', label: 'Generated Docs', path: '/generated-documents' },
-  { key: 'settings', label: 'Settings', path: '/settings' },
+const navigation: { label: string; links: { label: string; path: string; icon: WorkspaceIconName }[] }[] = [
+  {
+    label: 'Workspace',
+    links: [
+      { label: 'Dashboard', path: '/', icon: 'dashboard' },
+      { label: 'Discover jobs', path: '/scrape', icon: 'search' },
+      { label: 'Jobs', path: '/jobs', icon: 'jobs' },
+      { label: 'Applications', path: '/applications', icon: 'applications' },
+    ],
+  },
+  {
+    label: 'Documents',
+    links: [
+      { label: 'My documents', path: '/documents', icon: 'documents' },
+      { label: 'Tailored documents', path: '/generated-documents', icon: 'generated' },
+    ],
+  },
 ];
+
+export function BrandLink({ className, onClick }: { className?: string; onClick?: () => void }) {
+  return (
+    <Link to="/" className={`workspace-brand ${className ?? ''}`} onClick={onClick}>
+      <span className="workspace-brand-mark"><WorkspaceIcon name="logo" /></span>
+      <span>JobNavigator Local</span>
+    </Link>
+  );
+}
 
 export function Sidebar({
   user,
+  mobileOpen,
+  onNavigate,
   onLogout,
 }: {
-  user: User | null;
+  user: User;
+  mobileOpen: boolean;
+  onNavigate: () => void;
   onLogout: () => void;
 }) {
+  const initials = user.email.slice(0, 1).toUpperCase();
+
   return (
-    <aside className="w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col">
-      <div className="p-4">
-        <div className="text-sm font-semibold tracking-wide text-slate-500 uppercase mb-4">JobNavigator</div>
-        <nav className="space-y-1">
-          {NAV.map((item) => (
-            <NavLink
-              key={item.key}
-              to={item.path}
-              className={({ isActive }) => `w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition ${
-                isActive
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
-      </div>
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 mt-auto">
-        {user ? (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 px-2">
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-                {user.email}
-              </span>
-            </div>
-            <button
-              onClick={onLogout}
-              className="w-full py-2 px-3 rounded-lg text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 border border-transparent hover:border-red-200 dark:hover:border-red-900/40 transition"
-            >
-              Log out
-            </button>
+    <aside id="workspace-navigation" className={`workspace-sidebar ${mobileOpen ? 'workspace-sidebar-open' : ''}`}>
+      <BrandLink className="workspace-sidebar-brand" onClick={onNavigate} />
+      <nav aria-label="Main navigation" className="workspace-nav">
+        {navigation.map(group => (
+          <div key={group.label}>
+            <h2>{group.label}</h2>
+            <ul>
+              {group.links.map(link => (
+                <li key={link.path}>
+                  <NavLink to={link.path} end={link.path === '/'} onClick={onNavigate} className="workspace-nav-link">
+                    <WorkspaceIcon name={link.icon} />
+                    {link.label}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
           </div>
-        ) : (
-          <NavLink
-            to="/login"
-            className="w-full py-2 px-3 rounded-lg text-sm text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 border border-transparent hover:border-indigo-200 dark:hover:border-indigo-900/40 transition"
-          >
-            Sign in
-          </NavLink>
-        )}
+        ))}
+        <NavLink to="/settings" onClick={onNavigate} className="workspace-nav-link">
+          <WorkspaceIcon name="settings" />
+          Settings
+        </NavLink>
+      </nav>
+
+      <div className="workspace-sidebar-account">
+        <span className="workspace-avatar" aria-hidden="true">{initials}</span>
+        <span className="truncate" title={user.email}>{user.email}</span>
+        <button type="button" onClick={onLogout} aria-label="Log out" title="Log out">
+          <WorkspaceIcon name="logout" />
+        </button>
       </div>
     </aside>
   );

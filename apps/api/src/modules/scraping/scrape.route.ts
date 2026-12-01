@@ -10,7 +10,7 @@ import {
   subscribeToScrapeSession,
   runScrapeSession,
 } from './scrape.service';
-import { JobFilterSchema, type JobFilter } from '@jobnavigator/shared';
+import { JobFilterSchema, ScrapeSourceSchema, type JobFilter } from '@jobnavigator/shared';
 import type { JobSource } from '../jobs/job.model';
 
 const scrapeRouter = Router();
@@ -31,7 +31,7 @@ function validateBody(schema: z.ZodSchema): RequestHandler {
 
 const createSessionSchema = z.object({
   filter: JobFilterSchema.optional(),
-  sources: z.array(z.string()).min(1, 'At least one source is required'),
+  sources: z.array(ScrapeSourceSchema.exclude(['other'])).min(1, 'At least one source is required'),
   locations: z.array(z.string()).optional(),
 });
 
@@ -74,6 +74,12 @@ scrapeRouter.post(
   },
 );
 
+const runSourcesSchema = z.object({
+  sources: z.record(z.enum(['greenhouse', 'lever', 'ashby', 'smartrecruiters']), z.object({
+    identifier: z.string().trim().min(1).max(120).regex(/^[a-z0-9._-]+$/i),
+  })).default({}),
+});
+
 // POST /api/scrape/sessions/:id/run — start/resume a scrape session.
 // Runs in the background; progress is delivered through SSE events and the
 // session status/counts fields, which the client polls or streams.
@@ -97,10 +103,12 @@ scrapeRouter.post(
         return;
       }
 
-      const body = req.body as {
-        sources?: Record<string, { identifier?: string; baseUrl?: string }>;
-      };
-      const userConfiguredSources = body.sources ?? {};
+      const config = runSourcesSchema.safeParse(req.body ?? {});
+      if (!config.success) {
+        res.status(400).json({ error: 'invalid_board', message: 'Enter a valid employer board identifier.' });
+        return;
+      }
+      const userConfiguredSources = config.data.sources;
 
       // Fire and forget: the long-running loop updates the session document and
       // emits SSE events, which the client observes via GET /sessions/:id and
@@ -108,7 +116,7 @@ scrapeRouter.post(
       void runScrapeSession(
         req.params.id,
         ownerId,
-        userConfiguredSources as Record<JobSource, { identifier: string; baseUrl?: string }>,
+        userConfiguredSources,
       ).catch((err) => {
         console.error(`Scrape session ${req.params.id} failed:`, err);
       });

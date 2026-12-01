@@ -66,6 +66,7 @@ export const ScrapeSourceSchema = z.enum([
   'indeed',
   'glassdoor',
   'zip_recruiter',
+  'google',
 ]);
 
 export type ScrapeSource = z.infer<typeof ScrapeSourceSchema>;
@@ -158,6 +159,7 @@ export interface RawJob {
   company?: string;
   location?: string;
   url: string;
+  directJobUrl?: string;
   description?: string;
   descriptionStatus?: 'complete' | 'partial' | 'missing' | 'blocked' | 'closed';
   salary?: { min?: number; max?: number; currency?: string; period?: 'hour' | 'month' | 'year' };
@@ -184,4 +186,5 @@ export interface JobDetail {
 export interface FetchJobsResult {
   jobs: RawJob[];
   hasMore: boolean;
+  warning?: string;
 }

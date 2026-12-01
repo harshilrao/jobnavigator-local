@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { renderDocumentTemplate } from '@jobnavigator/shared';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
   getDocuments,
@@ -11,6 +11,8 @@ import {
   getTailorResult,
   pollJobResult,
   approveGeneratedDocument,
+  getApplicationWorkspace,
+  queueApplication,
   exportGeneratedDocument,
   getResumeRevisions,
   type DocumentView,
@@ -84,6 +86,8 @@ export function ResumeTailorPage() {
   const [documents, setDocuments] = useState<DocumentView[]>([]);
   const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
+  const [canSubmit, setCanSubmit] = useState(false);
+  const [submitOnApproval, setSubmitOnApproval] = useState(false);
   const [state, setState] = useState<TailorState>({
     step: 'select',
     acceptedChanges: new Set(),
@@ -100,6 +104,18 @@ export function ResumeTailorPage() {
     loadDocuments();
     loadMatchReports();
     loadTemplates();
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!jobId) return;
+    let mounted = true;
+    setCanSubmit(false);
+    setSubmitOnApproval(false);
+    getApplicationWorkspace(jobId).then(workspace => {
+      const status = workspace.application?.status;
+      if (mounted) setCanSubmit(!workspace.unavailableReason && (!status || status === 'action_required'));
+    }).catch(() => undefined);
+    return () => { mounted = false; };
   }, [jobId]);
 
   // Auto-select resume and match report from query params
@@ -265,11 +281,22 @@ export function ResumeTailorPage() {
 
     try {
       const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume);
+      let queueError: string | null = null;
+      if (jobId && canSubmit && submitOnApproval) {
+        try {
+          await queueApplication(jobId, { resumeId: approved.id, generateCoverLetter: true });
+          navigate(`/applications/${jobId}?resume=${approved.id}`);
+          return;
+        } catch (err) {
+          queueError = err instanceof Error ? err.message : 'Could not start automatic submission.';
+        }
+      }
       setState(prev => ({
         ...prev,
         step: 'approved',
         generatedDocId: approved.id,
         loading: false,
+        error: queueError ? `Resume approved. ${queueError}` : null,
       }));
     } catch (err) {
       setState(prev => ({
@@ -525,10 +552,9 @@ export function ResumeTailorPage() {
           {/* Template Selection */}
           <div className="space-y-6">
             <TemplateSelector
-              type="resume"
+              templates={templates}
               selectedId={state.templateId}
               onSelect={id => setState(prev => ({ ...prev, templateId: id }))}
-              onCreateNew={() => {}}
             />
 
             {/* Generate Button */}
@@ -569,10 +595,18 @@ export function ResumeTailorPage() {
                 disabled={state.loading}
                 className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 disabled:opacity-50 rounded-lg"
               >
-                {state.loading ? 'Approving...' : 'Approve & Continue'}
+                {state.loading ? 'Approving…' : submitOnApproval ? 'Approve and submit application' : 'Approve resume'}
               </button>
             </div>
           </div>
+
+          {canSubmit && (
+            <label className="flex items-start gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm dark:border-indigo-900 dark:bg-indigo-950/40">
+              <input type="checkbox" className="mt-1" checked={submitOnApproval}
+                onChange={event => setSubmitOnApproval(event.target.checked)} disabled={state.loading} />
+              <span><strong>Send this application after I approve the resume.</strong> Use my saved profile and answers, and generate a cover letter if the form requires one.</span>
+            </label>
+          )}
 
           {/* Summary Stats */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -697,7 +731,7 @@ export function ResumeTailorPage() {
                   {/* Stage Details (if available) */}
                   {state.stages && (
                     <div className="mb-6">
-                      <StageDetails stages={state.stages} />
+                      <StageDetails stages={state.stages} reviewedResume={reviewedResume} />
                     </div>
                   )}
 
@@ -761,6 +795,10 @@ export function ResumeTailorPage() {
                 <p className="text-green-700 dark:text-green-300 mt-1">
                   Your tailored resume has been approved and saved. You can now export it as PDF, DOCX, or HTML.
                 </p>
+                <Link to={`/applications/${jobId}?resume=${state.generatedDocId}`}
+                  className="mt-3 inline-flex rounded-xl bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800">
+                  Continue to application
+                </Link>
               </div>
             </div>
           </div>

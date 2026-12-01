@@ -1,29 +1,16 @@
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-
 import mongoose from 'mongoose';
-import { renderDocumentTemplate } from '@jobnavigator/shared';
-import { GridFSBucket, type Db } from 'mongodb';
+import { renderDocumentTemplate, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
-import { OriginalDocument, type OriginalDocumentDoc } from '../documents/document.model';
-import { Job, type JobDoc } from '../jobs/job.model';
-import { MatchReport, type MatchReportDoc } from '../ai/ai.model';
+import { OriginalDocument } from '../documents/document.model';
+import { Job } from '../jobs/job.model';
+import { MatchReport } from '../ai/ai.model';
 import { getEnv } from '../../config/env';
 import { createProvider, type AIProvider, buildScoringMessages, sanitizeJDText, type MatchReportOutput } from '../ai/ai.provider';
-import { getDb, getBucket } from '../documents/document.service';
+import { getBucket } from '../documents/document.service';
 import { getSetting, getAccountIdFromOwner } from '../settings/settings.service';
 import { SETTING_KEYS } from '../settings/settings.model';
 import { exportHtmlToPdf } from './pdfExport';
 import { addTracerLinksToDocument } from './tracerLinks';
-
-const pdfParseModule = require('pdf-parse');
-const pdfParse: (buffer: Buffer | Uint8Array) => Promise<{ text: string }> =
-  typeof pdfParseModule === 'function'
-    ? pdfParseModule
-    : (pdfParseModule as { default?: unknown }).default ?? ((() => { throw new Error('pdf-parse did not export a function'); })());
-
-const mammothModule = require('mammoth');
-const mammoth = mammothModule as { extractRawText: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
 
 /** View types for API responses */
 export interface ResumeTemplateView {
@@ -85,10 +72,12 @@ export interface TailoredResumeResponse {
   autoScore?: MatchReportOutput;
   tracerLinks?: Record<string, string>;
   stages?: {
+    keywordCoverage?: JobKeywordCoverage;
     analyze?: {
       fitScore: number;
       missingKeywords: Array<{ keyword: string; reason: string }>;
       analysis: string;
+      jobKeywords?: string[];
     };
     rewrite?: {
       summary?: string | null;
@@ -148,15 +137,15 @@ export function ensureDefaultTemplates(ownerId: string): Promise<void> {
   if (existing) return existing;
 
   const update = (async () => {
-    const [resumeTemplates, coverTemplate] = await Promise.all([
+    const [resumeTemplates, coverTemplates] = await Promise.all([
       ResumeTemplate.find({ ownerId, isSystem: true }),
-      CoverLetterTemplate.findOne({ ownerId, isSystem: true }),
+      CoverLetterTemplate.find({ ownerId, isSystem: true, name: DEFAULT_COVER_LETTER_TEMPLATE.name }),
     ]);
 
     for (const builtIn of [DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE]) {
       const { name, description, htmlTemplate, cssTemplate } = builtIn;
       const savedTemplates = resumeTemplates.filter(template => template.name === name);
-      if (!savedTemplates.length) await ResumeTemplate.create({ ownerId, ...builtIn });
+      if (!savedTemplates.length && builtIn.isDefault) await ResumeTemplate.create({ ownerId, ...builtIn });
       for (const saved of savedTemplates) {
         if (saved.description !== description || saved.htmlTemplate !== htmlTemplate || saved.cssTemplate !== cssTemplate) {
           await ResumeTemplate.updateOne({ _id: saved._id }, { $set: { description, htmlTemplate, cssTemplate } });
@@ -164,7 +153,13 @@ export function ensureDefaultTemplates(ownerId: string): Promise<void> {
       }
     }
 
-    if (!coverTemplate) await CoverLetterTemplate.create({ ownerId, ...DEFAULT_COVER_LETTER_TEMPLATE });
+    const { description, htmlTemplate, cssTemplate } = DEFAULT_COVER_LETTER_TEMPLATE;
+    if (!coverTemplates.length) await CoverLetterTemplate.create({ ownerId, ...DEFAULT_COVER_LETTER_TEMPLATE });
+    for (const saved of coverTemplates) {
+      if (saved.description !== description || saved.htmlTemplate !== htmlTemplate || saved.cssTemplate !== cssTemplate) {
+        await CoverLetterTemplate.updateOne({ _id: saved._id }, { $set: { description, htmlTemplate, cssTemplate } });
+      }
+    }
   })().finally(() => templateUpdates.delete(ownerId));
 
   templateUpdates.set(ownerId, update);
@@ -174,8 +169,12 @@ export function ensureDefaultTemplates(ownerId: string): Promise<void> {
 /** Get user's resume templates */
 export async function listResumeTemplates(ownerId: string): Promise<ResumeTemplateView[]> {
   await ensureDefaultTemplates(ownerId);
-  const templates = await ResumeTemplate.find({ ownerId }).sort({ isSystem: -1, isDefault: -1, createdAt: 1 });
-  return templates.map(t => ({
+  const templates = await ResumeTemplate.find({
+    ownerId,
+    $or: [{ isSystem: { $ne: true } }, { isSystem: true, name: DEFAULT_RESUME_TEMPLATE.name }],
+  }).sort({ isDefault: -1, createdAt: 1 });
+  const system = templates.find(template => template.isSystem);
+  return templates.filter(template => !template.isSystem || template === system).map(t => ({
     id: t._id.toString(),
     ownerId: t.ownerId.toString(),
     name: t.name,
@@ -190,8 +189,12 @@ export async function listResumeTemplates(ownerId: string): Promise<ResumeTempla
 /** Get user's cover letter templates */
 export async function listCoverLetterTemplates(ownerId: string): Promise<CoverLetterTemplateView[]> {
   await ensureDefaultTemplates(ownerId);
-  const templates = await CoverLetterTemplate.find({ ownerId }).sort({ isSystem: -1, isDefault: -1, createdAt: 1 });
-  return templates.map(t => ({
+  const templates = await CoverLetterTemplate.find({
+    ownerId,
+    $or: [{ isSystem: false }, { isSystem: true, name: DEFAULT_COVER_LETTER_TEMPLATE.name }],
+  }).sort({ isDefault: -1, createdAt: 1 });
+  const firstSystem = templates.find(template => template.isSystem);
+  return templates.filter(template => !template.isSystem || template === firstSystem).map(t => ({
     id: t._id.toString(),
     ownerId: t.ownerId.toString(),
     name: t.name,
@@ -350,6 +353,7 @@ export async function getResumeTemplate(ownerId: string, templateId: string): Pr
 }
 
 export async function getCoverLetterTemplate(ownerId: string, templateId: string): Promise<CoverLetterTemplateDoc | null> {
+  await ensureDefaultTemplates(ownerId);
   return CoverLetterTemplate.findOne({ _id: templateId, ownerId });
 }
 
@@ -366,10 +370,10 @@ export async function getDefaultResumeTemplate(ownerId: string): Promise<ResumeT
 
 export async function getDefaultCoverLetterTemplate(ownerId: string): Promise<CoverLetterTemplateDoc> {
   await ensureDefaultTemplates(ownerId);
-  let template = await CoverLetterTemplate.findOne({ ownerId, isDefault: true });
-  if (!template) {
-    template = await CoverLetterTemplate.findOne({ ownerId, isSystem: true });
-  }
+  const custom = await CoverLetterTemplate.findOne({ ownerId, isSystem: false, isDefault: true }).sort({ createdAt: 1 });
+  const template = custom ?? await CoverLetterTemplate.findOne({
+    ownerId, isSystem: true, name: DEFAULT_COVER_LETTER_TEMPLATE.name,
+  }).sort({ createdAt: 1 });
   if (!template) throw new Error('No cover letter template found');
   return template;
 }
@@ -442,40 +446,6 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
       language: l.language,
       proficiency: nullableToUndefined(l.proficiency) as any,
     })),
-  };
-}
-
-/** Raw AI response type for cover letter (all fields optional) */
-interface RawCanonicalCoverLetter {
-  header?: { senderName?: string | null; senderEmail?: string | null; senderPhone?: string | null; senderLocation?: string | null; recipientName?: string | null; recipientTitle?: string | null; companyName?: string | null; companyAddress?: string | null; date?: string | null };
-  salutation?: string | null;
-  body?: string[] | null;
-  closing?: string | null;
-  signature?: string | null;
-  tone?: string | null;
-  length?: string | null;
-}
-
-/** Deep-apply defaults to canonical cover letter from AI response */
-function applyCanonicalCoverLetterDefaults(letter: RawCanonicalCoverLetter): CanonicalCoverLetter {
-  return {
-    header: {
-      senderName: letter.header?.senderName ?? '',
-      senderEmail: letter.header?.senderEmail ?? '',
-      senderPhone: nullableToUndefined(letter.header?.senderPhone),
-      senderLocation: nullableToUndefined(letter.header?.senderLocation),
-      recipientName: nullableToUndefined(letter.header?.recipientName),
-      recipientTitle: nullableToUndefined(letter.header?.recipientTitle),
-      companyName: letter.header?.companyName ?? '',
-      companyAddress: nullableToUndefined(letter.header?.companyAddress),
-      date: nullableToUndefined(letter.header?.date) ?? '',
-    },
-    salutation: nullableToUndefined(letter.salutation) ?? '',
-    body: letter.body ?? [],
-    closing: nullableToUndefined(letter.closing) ?? '',
-    signature: nullableToUndefined(letter.signature) ?? '',
-    tone: (nullableToUndefined(letter.tone) as any) ?? 'professional',
-    length: (nullableToUndefined(letter.length) as any) ?? 'medium',
   };
 }
 
@@ -590,77 +560,6 @@ Propose a tailored resume. For each change, include: section, field, original (i
   // Validate final result against strict schema
   const validated = TailoredResumeResponseSchema.parse({ canonicalResume: canonicalResumeResult, changes, warnings });
   return validated;
-}
-
-/** Generate cover letter from canonical resume and job description */
-async function generateCoverLetter(
-  provider: AIProvider,
-  canonicalResume: CanonicalResume,
-  jobDescription: string,
-  matchReport: MatchReportOutput,
-  options: { tone: string; length: string; recipientName?: string; recipientTitle?: string; companyAddress?: string; instructions?: string }
-): Promise<{ canonicalCoverLetter: CanonicalCoverLetter; warnings: string[] }> {
-  const systemPrompt = `You are a career coach writing a tailored cover letter.
-Use the canonical resume (factual) and match report to write a letter for the specific job.
-Reference the actual role, company, and supported accomplishments from the resume.
-Do NOT invent a hiring manager name, fake achievements, or unsupported claims.
-Return JSON with canonicalCoverLetter and warnings.`;
-
-  const userPrompt = `CANONICAL RESUME:
----
-${JSON.stringify(canonicalResume, null, 2)}
----
-
-JOB DESCRIPTION:
----
-${sanitizeJDText(jobDescription)}
----
-
-MATCH REPORT:
----
-Fit: ${matchReport.fitSummary}
-Required skills: ${JSON.stringify(matchReport.requiredSkills, null, 2)}
-Relevant keywords: ${matchReport.relevantKeywords.join(', ')}
----
-OPTIONS:
-- Tone: ${options.tone}
-- Length: ${options.length}
-- Recipient name: ${options.recipientName || 'Hiring Manager'}
-- Recipient title: ${options.recipientTitle || ''}
-- Company address: ${options.companyAddress || ''}
-${options.instructions ? `- Instructions: ${options.instructions}` : ''}
-
-Write the cover letter.`;
-
-  const { RawGeneratedCoverLetterResponseSchema } = await import('@jobnavigator/shared');
-  const result = await provider.structuredChat(
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    RawGeneratedCoverLetterResponseSchema,
-    { temperature: 0.3, maxTokens: 3000 }
-  );
-
-  // Handle case where AI returns stringified JSON for canonicalCoverLetter
-  let coverLetter: RawCanonicalCoverLetter;
-  if (typeof result.canonicalCoverLetter === 'string') {
-    try {
-      coverLetter = JSON.parse(result.canonicalCoverLetter);
-    } catch {
-      coverLetter = {};
-    }
-  } else {
-    coverLetter = result.canonicalCoverLetter ?? {};
-  }
-
-  // Apply defaults to nested fields
-  return {
-    canonicalCoverLetter: applyCanonicalCoverLetterDefaults(coverLetter),
-    warnings: Array.isArray(result.warnings)
-      ? result.warnings.map(w => typeof w === 'string' ? w : JSON.stringify(w))
-      : [],
-  };
 }
 
 /** Build HTML from template and canonical data. */
@@ -927,13 +826,10 @@ async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter, op
 
   const children: import('docx').Paragraph[] = [];
 
-  type Alignment = 'start' | 'center' | 'end' | 'left' | 'right' | 'both' | 'distribute' | 'mediumKashida' | 'highKashida' | 'lowKashida' | 'thaiDistribute' | 'numTab';
-
-  const addParagraph = (text: string, options?: { bold?: boolean; italics?: boolean; size?: number; spacingBefore?: number; spacingAfter?: number; alignment?: Alignment }) => {
+  const addParagraph = (text: string, options?: { bold?: boolean; size?: number; spacingAfter?: number }) => {
     children.push(new Paragraph({
-      children: [new TextRun({ text, bold: options?.bold, italics: options?.italics, size: options?.size ?? 24 })],
-      alignment: options?.alignment,
-      spacing: { before: options?.spacingBefore ?? 0, after: options?.spacingAfter ?? 240 },
+      children: [new TextRun({ text, bold: options?.bold, size: options?.size ?? 24 })],
+      spacing: { after: options?.spacingAfter ?? 240 },
     }));
   };
 
@@ -953,7 +849,7 @@ async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter, op
   // Recipient info
   if (letter.header.recipientName) addParagraph(letter.header.recipientName, { size: 22, spacingAfter: 40 });
   if (letter.header.recipientTitle) addParagraph(letter.header.recipientTitle, { size: 22, spacingAfter: 40 });
-  addParagraph(letter.header.companyName, { size: 22, spacingAfter: 40 });
+  if (letter.header.companyName) addParagraph(letter.header.companyName, { size: 22, spacingAfter: 40 });
   if (letter.header.companyAddress) addParagraph(letter.header.companyAddress, { size: 22, spacingAfter: 240 });
 
   // Salutation
@@ -964,13 +860,13 @@ async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter, op
   // Body
   if (letter.body && letter.body.length > 0) {
     for (const para of letter.body) {
-      addParagraph(para, { size: 24, spacingAfter: 240, alignment: 'both' });
+      addParagraph(para, { size: 24, spacingAfter: 240 });
     }
   }
 
   // Closing
   if (letter.closing) {
-    addParagraph(letter.closing, { size: 24, spacingAfter: 480 });
+    addParagraph(letter.closing, { size: 24, spacingAfter: 100 });
   }
 
   // Signature
@@ -1130,109 +1026,6 @@ export async function tailorResume(
     autoScore,
     tracerLinks,
   };
-}
-
-/** Main function: Generate cover letter */
-export async function generateCoverLetterService(
-  ownerId: string,
-  input: { originalResumeId: string; jobId: string; matchReportId?: string; templateId?: string; tone: string; length: string; recipientName?: string; recipientTitle?: string; companyAddress?: string; instructions?: string }
-): Promise<GeneratedCoverLetterResponse> {
-  const env = getEnv();
-  const provider = createProvider(env.AI_PROVIDER as 'ollama' | 'fcc-proxy');
-
-  // Fetch original resume
-  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, deletedAt: { $exists: false } });
-  if (!originalDoc) throw new Error('Original resume not found');
-  if (originalDoc.textExtractionStatus !== 'complete' || !originalDoc.extractedText) {
-    throw new Error('Resume text not extracted or incomplete');
-  }
-
-  // Fetch job
-  const job = await Job.findOne({ _id: input.jobId, ownerId }).populate('companyId', 'name');
-  if (!job) throw new Error('Job not found');
-  if (!job.description || job.descriptionStatus === 'missing') {
-    throw new Error('Job description is missing');
-  }
-
-  // Get company name
-  const companyName = (job.companyId as { name?: string } | null)?.name || 'the company';
-
-  // Fetch match report if provided
-  let matchReport: MatchReportOutput | undefined;
-  if (input.matchReportId) {
-    const report = await MatchReport.findOne({ _id: input.matchReportId, ownerId });
-    if (report) matchReport = report.matchReport as MatchReportOutput;
-  }
-
-  // If no match report, create a basic one
-  if (!matchReport) {
-    const scored = await provider.structuredChat(
-      buildScoringMessages(originalDoc.extractedText, job.description),
-      (await import('../ai/ai.provider')).MatchReportSchema,
-      { temperature: 0.1 }
-    );
-    matchReport = scored;
-  }
-
-  // Extract canonical resume
-  const canonicalResume = await extractCanonicalResume(provider, originalDoc.extractedText, job.description, matchReport);
-
-  // Generate cover letter
-  const { canonicalCoverLetter, warnings } = await generateCoverLetter(provider, canonicalResume, job.description, matchReport, {
-    tone: input.tone as any,
-    length: input.length as any,
-    recipientName: input.recipientName,
-    recipientTitle: input.recipientTitle,
-    companyAddress: input.companyAddress,
-    instructions: input.instructions,
-  });
-
-  // Set header fields from canonical resume
-  canonicalCoverLetter.header.senderName = canonicalResume.basics.name;
-  canonicalCoverLetter.header.senderEmail = canonicalResume.basics.email || '';
-  canonicalCoverLetter.header.senderPhone = canonicalResume.basics.phone;
-  canonicalCoverLetter.header.senderLocation = canonicalResume.basics.location;
-  canonicalCoverLetter.header.companyName = companyName;
-  canonicalCoverLetter.header.date = new Date().toISOString().split('T')[0];
-
-  // Get template
-  let template: CoverLetterTemplateDoc;
-  if (input.templateId) {
-    const t = await CoverLetterTemplate.findOne({ _id: input.templateId, ownerId });
-    if (!t) throw new Error('Template not found');
-    template = t;
-  } else {
-    template = await getDefaultCoverLetterTemplate(ownerId);
-  }
-
-  // Build HTML preview
-  const htmlPreview = buildHtml(template, canonicalCoverLetter);
-
-  // Store as draft
-  const generated = await GeneratedDocument.create({
-    ownerId: new mongoose.Types.ObjectId(ownerId),
-    jobId: new mongoose.Types.ObjectId(input.jobId),
-    originalResumeId: new mongoose.Types.ObjectId(input.originalResumeId),
-    matchReportId: input.matchReportId ? new mongoose.Types.ObjectId(input.matchReportId) : undefined,
-    type: 'cover-letter',
-    status: 'draft',
-    canonicalContent: canonicalCoverLetter,
-    templateId: template._id,
-    templateName: template.name,
-  });
-
-  // Add tracer links
-  let tracerLinks: Record<string, string> = {};
-  try {
-    tracerLinks = await addTracerLinksToDocument(ownerId, {
-      jobId: input.jobId,
-      documentId: generated._id.toString(),
-    });
-  } catch (tracerErr) {
-    console.warn('[API] Tracer link generation failed:', tracerErr);
-  }
-
-  return { canonicalCoverLetter, htmlPreview, warnings, generatedDocumentId: generated._id.toString(), tracerLinks };
 }
 
 /** Approve a draft and optionally save the resume content selected during review. */

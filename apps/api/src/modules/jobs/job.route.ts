@@ -4,6 +4,7 @@ import { requireAuth } from '../auth/auth.middleware';
 import {
   listJobs,
   getJob,
+  updateJobDescription,
   addJob,
   importJobs,
   setUserJob,
@@ -31,8 +32,17 @@ function validateBody(schema: z.ZodSchema): RequestHandler {
   };
 }
 
+const postingUrl = z.string().url().refine(value => {
+  try {
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}, 'Enter a public HTTP or HTTPS posting URL');
+
 const newJobSchema = z.object({
-  title: z.string().min(1, 'Title is required'),
+  title: z.string().trim().min(1, 'Title is required'),
   company: z.string().optional(),
   description: z.string().optional(),
   descriptionStatus: z
@@ -85,8 +95,8 @@ const newJobSchema = z.object({
     ])
     .optional(),
   sourceJobId: z.string().optional(),
-  canonicalUrl: z.string().url().optional().nullable(),
-  originalUrl: z.string().url().optional().nullable(),
+  canonicalUrl: postingUrl.optional().nullable(),
+  originalUrl: postingUrl.optional().nullable(),
 });
 
 const importSchema = z.object({
@@ -176,6 +186,25 @@ jobsRouter.post(
       next(err);
     }
   }
+);
+
+jobsRouter.patch(
+  '/:id/description',
+  requireAuth,
+  validateBody(z.object({ description: z.string().trim().min(1).max(50_000) })),
+  async (req, res, next) => {
+    try {
+      const ownerId = (req as { user?: { id: string } }).user!.id;
+      const job = await updateJobDescription(ownerId, req.params.id, req.body.description);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found' });
+        return;
+      }
+      res.json(job);
+    } catch (error) {
+      next(error);
+    }
+  },
 );
 
 // PATCH /api/jobs/:id/save-state — save / ignore / viewed

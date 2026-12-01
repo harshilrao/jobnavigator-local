@@ -3,7 +3,7 @@ import type { ZodType, ZodTypeDef } from 'zod';
 import mongoose from 'mongoose';
 
 /** LLM Provider types */
-export type LLMProvider = 'ollama' | 'claude_api' | 'openai' | 'openrouter' | 'lmstudio';
+export type LLMProvider = 'ollama' | 'claude_api' | 'openai' | 'openrouter' | 'lmstudio' | 'nvidia';
 
 /** Feature-specific LLM config keys */
 export const LLM_FEATURES = [
@@ -72,8 +72,12 @@ export async function getLLMConfig(
 ): Promise<LLMConfig> {
   const aid = accountId instanceof mongoose.Types.ObjectId ? accountId : new mongoose.Types.ObjectId(accountId ?? '');
 
-  const primaryProvider = await getSetting(aid, `${feature}_llm_provider` as any) || 'ollama';
-  const primaryModel = await getSetting(aid, `${feature}_llm_model` as any) || (primaryProvider === 'ollama' ? process.env.OLLAMA_MODEL : undefined) || 'qwen2.5:3b';
+  const primaryProvider = await getSetting(aid, `${feature}_llm_provider` as any)
+    || (process.env.DOCUMENT_LLM_PROVIDER === 'nvidia' ? 'nvidia' : 'ollama');
+  const defaultModel = primaryProvider === 'nvidia'
+    ? process.env.NVIDIA_MODEL || 'meta/llama-3.3-70b-instruct'
+    : process.env.OLLAMA_MODEL || 'qwen2.5:3b';
+  const primaryModel = await getSetting(aid, `${feature}_llm_model` as any) || defaultModel;
   const primaryEffort = await getSetting(aid, `${feature}_llm_effort` as any) || '';
   const primaryApiKey = await getSetting(aid, `${feature}_llm_api_key` as any) || '';
   const primaryBaseUrl = await getSetting(aid, `${feature}_llm_base_url` as any) || '';
@@ -150,6 +154,8 @@ async function callProvider(
       return callClaudeAPI(providerConfig, messages, options);
     case 'openai':
       return callOpenAI(providerConfig, messages, options);
+    case 'nvidia':
+      return callOpenAI(providerConfig, messages, options, 'nvidia');
     case 'openrouter':
       return callOpenRouter(providerConfig, messages, options);
     case 'lmstudio':
@@ -289,39 +295,45 @@ async function callClaudeAPI(
   };
 }
 
-/** Call OpenAI API */
+/** Call OpenAI-compatible chat APIs. */
 async function callOpenAI(
   config: LLMFeatureConfig,
   messages: LLMMessage[],
-  options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean }
+  options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean },
+  provider: 'openai' | 'nvidia' = 'openai',
 ): Promise<LLMResponse> {
-  const apiKey = config.apiKey || process.env.OPENAI_API_KEY;
+  const apiKey = provider === 'nvidia' ? process.env.NVIDIA_API_KEY : config.apiKey || process.env.OPENAI_API_KEY;
   if (!apiKey) {
-    throw new LLMError('OpenAI API key not configured', 'openai', config.model, false);
+    throw new LLMError(`${provider === 'nvidia' ? 'NVIDIA' : 'OpenAI'} API key not configured`, provider, config.model);
   }
 
-  const baseUrl = config.baseUrl || 'https://api.openai.com/v1';
+  const baseUrl = provider === 'nvidia' ? 'https://integrate.api.nvidia.com/v1' : config.baseUrl || 'https://api.openai.com/v1';
   const url = `${baseUrl}/chat/completions`;
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages: messages.map(m => ({ role: m.role, content: m.content })),
-      temperature: options?.temperature ?? 0.1,
-      max_tokens: options?.maxTokens ?? 4000,
-      response_format: options?.jsonMode ? { type: 'json_object' } : undefined,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages: messages.map(m => ({ role: m.role, content: m.content })),
+        temperature: options?.temperature ?? 0.1,
+        max_tokens: options?.maxTokens ?? 4000,
+        response_format: options?.jsonMode ? { type: 'json_object' } : undefined,
+      }),
+      signal: AbortSignal.timeout(120_000),
+    });
+  } catch {
+    throw new LLMError(`${provider} did not respond.`, provider, config.model, true);
+  }
 
   if (!response.ok) {
-    const error = await response.text();
     const retryable = response.status >= 500 || response.status === 429;
-    throw new LLMError(`OpenAI error: ${error}`, 'openai', config.model, retryable);
+    throw new LLMError(`${provider} returned HTTP ${response.status}.`, provider, config.model, retryable);
   }
 
   const data = await response.json();
@@ -331,7 +343,7 @@ async function callOpenAI(
       inputTokens: data.usage?.prompt_tokens || 0,
       outputTokens: data.usage?.completion_tokens || 0,
     },
-    provider: 'openai',
+    provider,
     model: config.model,
   };
 }

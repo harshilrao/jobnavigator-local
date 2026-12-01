@@ -1,0 +1,176 @@
+import type { CanonicalResume } from './resumes';
+
+type ResumeEvidenceFields = Pick<CanonicalResume, 'skills' | 'education' | 'languages'> & {
+  basics: Pick<CanonicalResume['basics'], 'summary'>;
+  experience: Array<Pick<CanonicalResume['experience'][number], 'title' | 'highlights' | 'technologies'> & {
+    description?: string | null;
+  }>;
+  projects: Array<Pick<CanonicalResume['projects'][number], 'name' | 'highlights' | 'technologies'> & {
+    description?: string | null;
+  }>;
+  certifications: Array<Pick<CanonicalResume['certifications'][number], 'name' | 'issuer'>>;
+};
+
+export interface KeywordEvidence {
+  section: string;
+  excerpt: string;
+}
+
+export interface JobKeywordCoverage {
+  keywords: Array<{
+    keyword: string;
+    source: KeywordEvidence | null;
+    draft: KeywordEvidence | null;
+  }>;
+}
+
+const skillNames = [
+  'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
+  'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
+  'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
+  'Data engineering', 'Data modeling', 'Data science', 'Django', 'Docker', 'Elasticsearch', 'ETL', 'Excel',
+  'Financial analysis', 'Financial reporting', 'Flask', 'Forecasting', 'GAAP', 'Git', 'GitHub', 'GitLab',
+  'GraphQL', 'HIPAA', 'HubSpot', 'IFRS', 'Inventory management', 'Java', 'JavaScript', 'Jenkins', 'Jest', 'Jira',
+  'Kafka', 'Kanban', 'Kotlin', 'Linux', 'Machine learning', 'MongoDB', 'MySQL',
+  'Natural language processing', 'Next.js', 'Node.js', 'NoSQL', 'NumPy', 'Patient care', 'Payroll', 'PHP',
+  'Playwright', 'Procurement', 'Product management', 'Project management', 'Python', 'PyTorch', 'QuickBooks',
+  'React', 'Reconciliation', 'Redis', 'Regression testing', 'Risk management', 'Ruby', 'Rust', 'Salesforce',
+  'SAP', 'Scrum', 'Selenium', 'Spark', 'SQL', 'Stakeholder management', 'Supply chain', 'Swift', 'Tableau',
+  'TensorFlow', 'Terraform', 'TypeScript', 'Unit testing', 'User research', 'Visual design', 'Vue', 'WCAG',
+];
+
+const equivalents = [
+  ['AWS', 'Amazon Web Services'],
+  ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
+  ['CRM', 'customer relationship management'],
+  ['Customer service', 'customer support'],
+  ['Electronic health records', 'EHR'],
+  ['Google Cloud', 'GCP', 'Google Cloud Platform'],
+  ['Go', 'Golang', 'Go programming', 'Go language'],
+  ['Kubernetes', 'K8s'],
+  ['Microservices', 'Microservice'],
+  ['Microsoft Power BI', 'Power BI'],
+  ['.NET', 'dotnet'],
+  ['PostgreSQL', 'Postgres'],
+  ['Quality assurance', 'QA'],
+  ['REST API', 'REST APIs', 'RESTful API', 'RESTful APIs'],
+  ['Security clearance', 'security-cleared'],
+  ['UX design', 'user experience design'],
+];
+
+function key(text: string): string {
+  return (
+    text.normalize('NFKC').toLowerCase()
+      .match(/\.net(?![\p{L}\p{N}])|[a-z]\+\+|[a-z]#|[\p{L}\p{N}]+(?:\.[\p{L}\p{N}]+)*/gu) ?? []
+  ).join(' ');
+}
+
+const keywords = [...skillNames.map(name => [name]), ...equivalents].map(aliases => ({
+  label: aliases[0],
+  aliases: aliases.map(key),
+}));
+const knownKeywords = new Map(keywords.flatMap(keyword => keyword.aliases.map(alias => [alias, keyword] as const)));
+const ambiguousHints = new Set(['c', 'r', 'ai', 'go', 'rest', 'skills', 'experience', 'work', 'role', 'team']);
+
+function matchKey(textKey: string, keywordKey: string): boolean {
+  return Boolean(keywordKey) && (textKey === keywordKey || (' ' + textKey + ' ').includes(' ' + keywordKey + ' '));
+}
+
+const noPriorExperience = /\b(?:no(?: (?:prior |professional |hands on )?(?:experience|knowledge|familiarity)(?: with| in| of)?)?|never (?:used|worked with)|unfamiliar with|not familiar with|without(?: experience (?:with|in))?) $/;
+const noExperienceStated = /^ (?:no experience|not used|never used)(?: |$)/;
+
+function hasKeyword(textKey: string, keyword: string, requireEvidence = false): boolean {
+  const keywordKey = key(keyword);
+  const aliases = knownKeywords.get(keywordKey)?.aliases ?? [keywordKey];
+  return aliases.some(alias => {
+    if (alias === 'go') return textKey === 'go';
+    if (!requireEvidence) return matchKey(textKey, alias);
+
+    const wrappedText = ' ' + textKey + ' ';
+    const term = ' ' + alias + ' ';
+    let position = wrappedText.indexOf(term);
+    while (position !== -1) {
+      const before = wrappedText.slice(Math.max(0, position - 60), position + 1);
+      const after = wrappedText.slice(position + term.length - 1);
+      if (!noPriorExperience.test(before) && !noExperienceStated.test(after)) return true;
+      position = wrappedText.indexOf(term, position + term.length - 1);
+    }
+    return false;
+  });
+}
+
+export function containsJobKeyword(text: string, keyword: string, requireEvidence = false): boolean {
+  return hasKeyword(key(text), keyword, requireEvidence);
+}
+
+export function findJobKeywords(description: string, hints: string[] = []): string[] {
+  const descriptionKey = key(description);
+  const detected = keywords.filter(keyword => hasKeyword(descriptionKey, keyword.label)).map(keyword => keyword.label);
+  for (const hint of hints) {
+    const trimmed = hint.trim();
+    const hintKey = key(trimmed);
+    if (!trimmed || trimmed.length > 80 || ambiguousHints.has(hintKey)) continue;
+    const label = knownKeywords.get(hintKey)?.label ?? trimmed;
+    if (hasKeyword(descriptionKey, label)) detected.push(label);
+  }
+  return [...new Map(detected.map(label => [key(label), label])).values()]
+    .sort((left, right) => left.localeCompare(right));
+}
+
+function evidenceFields(resume: ResumeEvidenceFields): Array<{ section: string; value: string }> {
+  const fields: Array<{ section: string; value: string }> = [];
+  const add = (section: string, ...values: Array<string | null | undefined>) => {
+    for (const value of values) {
+      if (value?.trim()) fields.push({ section, value });
+    }
+  };
+  add('Skills', ...resume.skills.map(skill => skill.name));
+  for (const job of resume.experience) {
+    add('Work Experience', job.title, job.description, ...job.highlights, ...job.technologies);
+  }
+  for (const project of resume.projects) {
+    add('Projects', project.name, project.description, ...project.highlights, ...project.technologies);
+  }
+  for (const education of resume.education) {
+    add('Education', education.degree, education.fieldOfStudy, ...education.highlights);
+  }
+  for (const certification of resume.certifications) add('Certifications', certification.name, certification.issuer);
+  add('Languages', ...resume.languages.map(language => language.language));
+  add('Professional Summary', resume.basics.summary);
+  return fields;
+}
+
+export function resumeKeywordEvidence(resume: ResumeEvidenceFields, terms: string[]): Map<string, KeywordEvidence> {
+  const fields = evidenceFields(resume).map(field => ({ ...field, normalized: key(field.value) }));
+  const evidence = new Map<string, KeywordEvidence>();
+  for (const term of terms) {
+    const field = fields.find(field => hasKeyword(field.normalized, term, true));
+    if (field) evidence.set(term, { section: field.section, excerpt: field.value.trim().slice(0, 200) });
+  }
+  return evidence;
+}
+
+/** Compare literal job terms against the original and the visible resume, excluding proposed alternatives. */
+export function auditJobKeywordCoverage(
+  terms: string[],
+  original: ResumeEvidenceFields,
+  draft: ResumeEvidenceFields,
+  originalText?: string,
+): JobKeywordCoverage {
+  const sourceEvidence = resumeKeywordEvidence(original, terms);
+  const draftEvidence = resumeKeywordEvidence(draft, terms);
+  const uploadLines = originalText?.split(/\r?\n/).filter(Boolean).map(line => ({ line, normalized: key(line) })) ?? [];
+  const uploadKey = originalText ? key(originalText) : null;
+  return {
+    keywords: terms.map(keyword => {
+      let source = sourceEvidence.get(keyword) ?? null;
+      if (uploadKey) {
+        // The parser can omit a line of text or introduce a term absent from the upload.
+        const line = uploadLines.find(line => hasKeyword(line.normalized, keyword, true));
+        if (!line && !hasKeyword(uploadKey, keyword, true)) source = null;
+        else if (!source) source = { section: 'Original document', excerpt: line?.line.trim().slice(0, 200) ?? keyword };
+      }
+      return { keyword, source, draft: draftEvidence.get(keyword) ?? null };
+    }),
+  };
+}

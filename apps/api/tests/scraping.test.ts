@@ -3,6 +3,7 @@ import { connectDB, closeDB } from '../src/config/mongodb';
 import {
   startFixtureServers,
   stopFixtureServers,
+  type AtsFixture,
 } from '../src/modules/scraping/fixtures/ats-server';
 import {
   createAdapter,
@@ -22,7 +23,11 @@ import { ScrapeSession } from '../src/modules/scraping/scrape.model';
 const MONGODB_URI = process.env.MONGODB_URI;
 const dbDescribe = MONGODB_URI ? describe : describe.skip;
 
-let fixtureServers: { port: number; server: import('http').Server }[] = [];
+let fixtureServers: AtsFixture[] = [];
+
+function fixtureUrl(source: AtsFixture['source']): string {
+  return fixtureServers.find((fixture) => fixture.source === source)!.baseUrl;
+}
 let accessToken = '';
 let ownerId = '';
 
@@ -62,15 +67,13 @@ async function request(
   return { status: res.status, body: parsed };
 }
 
-dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
+describe('Scraping adapters (fixture servers)', () => {
   beforeAll(async () => {
-    fixtureServers = startFixtureServers();
-    await connectDB();
+    fixtureServers = await startFixtureServers();
   });
 
   afterAll(async () => {
-    stopFixtureServers(fixtureServers);
-    await closeDB();
+    await stopFixtureServers(fixtureServers);
   });
 
   it('lists available adapters', () => {
@@ -99,13 +102,14 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     expect(isSourceSupported('indeed')).toBe(true);
     expect(isSourceSupported('glassdoor')).toBe(true);
     expect(isSourceSupported('zip_recruiter')).toBe(true);
+    expect(isSourceSupported('google')).toBe(true);
   });
 
   it('creates a Greenhouse adapter pointing at fixture server', () => {
     const adapter = createAdapter(
       'greenhouse',
       'acme',
-      'http://127.0.0.1:9001',
+      fixtureUrl('greenhouse'),
     ) as ScrapeSourceAdapter;
     expect(adapter.sourceId).toBe('greenhouse');
     expect(adapter.supportsQuery).toBe(true);
@@ -117,7 +121,7 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     const adapter = createAdapter(
       'greenhouse',
       'acme',
-      'http://127.0.0.1:9001',
+      fixtureUrl('greenhouse'),
     ) as ScrapeSourceAdapter;
     const result = await adapter.fetchJobs({
       signal: new AbortController().signal,
@@ -139,7 +143,7 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     const adapter = createAdapter(
       'lever',
       'acme',
-      'http://127.0.0.1:9002',
+      fixtureUrl('lever'),
     ) as ScrapeSourceAdapter;
     const result = await adapter.fetchJobs({
       signal: new AbortController().signal,
@@ -149,13 +153,14 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     const first = result.jobs[0];
     expect(first.sourceJobId).toBe('lever-001');
     expect(first.descriptionStatus).toBe('complete');
+    expect(first.directJobUrl).toBe('https://jobs.lever.co/acme/lever-001/apply');
   });
 
   it('fetches Ashby jobs from fixture', async () => {
     const adapter = createAdapter(
       'ashby',
       'acme',
-      'http://127.0.0.1:9003',
+      fixtureUrl('ashby'),
     ) as ScrapeSourceAdapter;
     const result = await adapter.fetchJobs({
       signal: new AbortController().signal,
@@ -164,13 +169,14 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     expect(result.jobs.length).toBeGreaterThan(0);
     const first = result.jobs.find((j) => j.sourceJobId === 'ashby-001');
     expect(first?.descriptionStatus).toBe('complete');
+    expect(first?.directJobUrl).toBe('https://jobs.ashbyhq.com/acme/ashby-001/application');
   });
 
   it('fetches SmartRecruiters jobs from fixture', async () => {
     const adapter = createAdapter(
       'smartrecruiters',
       'acme',
-      'http://127.0.0.1:9004',
+      fixtureUrl('smartrecruiters'),
     ) as ScrapeSourceAdapter;
     const result = await adapter.fetchJobs({
       signal: new AbortController().signal,
@@ -187,7 +193,7 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     const adapter = createAdapter(
       'smartrecruiters',
       'acme',
-      'http://127.0.0.1:9004',
+      fixtureUrl('smartrecruiters'),
     ) as ScrapeSourceAdapter;
     const detail = await adapter.fetchDetail('sr-001');
     expect(detail).not.toBeNull();
@@ -199,7 +205,7 @@ dbDescribe('Phase 4: Scraping adapters (fixture servers)', () => {
     const adapter = createAdapter(
       'smartrecruiters',
       'acme',
-      'http://127.0.0.1:9004',
+      fixtureUrl('smartrecruiters'),
     ) as ScrapeSourceAdapter;
     const detail = await adapter.fetchDetail('nonexistent');
     expect(detail).toBeNull();
@@ -211,15 +217,8 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
   let baseURL: string;
 
   beforeAll(async () => {
-    fixtureServers = startFixtureServers();
+    fixtureServers = await startFixtureServers();
     await connectDB();
-    // Drop the old dedup index (without ownerId) so the new per-owner index
-    // defined in job.model.ts can be created by Mongoose autoIndex.
-    try {
-      await Job.collection.dropIndex('provenance.source_1_provenance.sourceJobId_1');
-    } catch {
-      // Index may not exist yet — that's fine.
-    }
     const { createApp } = await import('../src/app');
     const app = createApp();
     server = await new Promise<import('http').Server>((resolve) => {
@@ -234,7 +233,7 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
   });
 
   afterAll(async () => {
-    stopFixtureServers(fixtureServers);
+    await stopFixtureServers(fixtureServers);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await closeDB();
   });
@@ -302,13 +301,12 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
     );
     const sessionId = (createBody as { id?: string }).id as string;
 
-    // Run against fixture servers (greenhouse on port 9001)
     await runScrapeSession(sessionId, ownerId, {
-      greenhouse: { identifier: 'acme', baseUrl: 'http://127.0.0.1:9001' },
-    } as never);
+      greenhouse: { identifier: 'acme', baseUrl: fixtureUrl('greenhouse') },
+    });
 
     // Verify jobs were saved
-    const jobs = await Job.find({}).exec();
+    const jobs = await Job.find({ ownerId }).exec();
     expect(jobs.length).toBeGreaterThan(0);
 
     // Verify session status
@@ -323,6 +321,24 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
     expect(types).toContain('started');
     expect(types).toContain('source_started');
     expect(types).toContain('job_saved');
+  });
+
+  it('keeps listing and direct application URLs from an employer feed', async () => {
+    const { body } = await request(baseURL, 'POST', '/api/scrape/sessions', {
+      filter: { limit: 1 }, sources: ['lever'],
+    }, accessToken);
+    const { id } = body as { id: string };
+    const config = { lever: { identifier: 'acme', baseUrl: fixtureUrl('lever') } };
+    await runScrapeSession(id, ownerId, config);
+
+    const job = await Job.findOne({ ownerId });
+    expect(job?.provenance.originalUrl).toBe('https://jobs.lever.co/acme/lever-001');
+    expect(job?.provenance.canonicalUrl).toBe('https://jobs.lever.co/acme/lever-001/apply');
+    expect((await getScrapeSession(ownerId, id))?.status).toBe('paused');
+
+    await runScrapeSession(id, ownerId, config);
+    expect(await Job.countDocuments({ ownerId })).toBe(2);
+    expect((await getScrapeSession(ownerId, id))?.status).toBe('completed');
   });
 
   it('handles cancellation mid-run', async () => {
@@ -340,8 +356,8 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
 
     // Start run, wait until it's actually running, then cancel.
     const runPromise = runScrapeSession(sessionId, ownerId, {
-      greenhouse: { identifier: 'acme', baseUrl: 'http://127.0.0.1:9001' },
-    } as never);
+      greenhouse: { identifier: 'acme', baseUrl: fixtureUrl('greenhouse') },
+    });
 
     // Poll until the session has started running.
     for (let i = 0; i < 50; i++) {
@@ -375,10 +391,10 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
     const sessionId = (createBody as { id?: string }).id as string;
 
     await runScrapeSession(sessionId, ownerId, {
-      greenhouse: { identifier: 'acme', baseUrl: 'http://127.0.0.1:9001' },
-    } as never);
+      greenhouse: { identifier: 'acme', baseUrl: fixtureUrl('greenhouse') },
+    });
 
-    const firstRunJobs = await Job.countDocuments({}).exec();
+    const firstRunJobs = await Job.countDocuments({ ownerId }).exec();
     expect(firstRunJobs).toBeGreaterThan(0);
 
     // Create a new session and run again — same source+sourceJobId should dedup
@@ -395,10 +411,10 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
     const sessionId2 = (createBody2 as { id?: string }).id as string;
 
     await runScrapeSession(sessionId2, ownerId, {
-      greenhouse: { identifier: 'acme', baseUrl: 'http://127.0.0.1:9001' },
-    } as never);
+      greenhouse: { identifier: 'acme', baseUrl: fixtureUrl('greenhouse') },
+    });
 
-    const secondRunJobs = await Job.countDocuments({}).exec();
+    const secondRunJobs = await Job.countDocuments({ ownerId }).exec();
     expect(secondRunJobs).toBe(firstRunJobs); // No new jobs added
   });
 
@@ -443,8 +459,8 @@ dbDescribe('Phase 4: Scrape sessions (requires MONGODB_URI)', () => {
     const sessionId = (createBody as { id?: string }).id as string;
 
     await runScrapeSession(sessionId, ownerId, {
-      greenhouse: { identifier: 'acme', baseUrl: 'http://127.0.0.1:9001' },
-    } as never);
+      greenhouse: { identifier: 'acme', baseUrl: fixtureUrl('greenhouse') },
+    });
 
     // Fetch persisted events directly from the service (SSE reconnect path).
     const events = await getScrapeEvents(sessionId, ownerId);

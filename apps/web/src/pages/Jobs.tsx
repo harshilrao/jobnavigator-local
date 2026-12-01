@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   getJobs,
+  addJob,
   getJob,
+  saveJobDescription,
   deleteJob,
   deleteAllJobs,
   updateUserJob,
@@ -53,7 +55,10 @@ const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
 
 export function Jobs() {
   const user = getCurrentUser();
-  const navigate = useNavigate();
+  const [addError, setAddError] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [descriptionError, setDescriptionError] = useState('');
+  const [savingDescription, setSavingDescription] = useState(false);
   const [jobs, setJobs] = useState<JobView[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<JobFilter>({ page: 1, limit: DEFAULT_LIMIT, sort: 'createdAt', order: 'desc' });
@@ -326,6 +331,7 @@ export function Jobs() {
 
   const openJobDetail = (job: JobView) => {
     setSelectedJob(job);
+    setDescriptionError('');
     setMatches([]);
     setScoreError(null);
   };
@@ -389,12 +395,10 @@ export function Jobs() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Jobs</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {total} job(s) — scraped jobs appear here live while a session runs.
-          </p>
+          <h1 className="text-3xl font-semibold tracking-tight text-slate-950 dark:text-white">Jobs</h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{total} saved postings</p>
         </div>
         <div className="flex items-center gap-2">
           {newJobsCount > 0 && filter.page !== 1 && (
@@ -439,6 +443,48 @@ export function Jobs() {
           )}
         </div>
       </div>
+
+      <details className="rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-900 dark:text-white">Add a posting from a link</summary>
+        <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const data = new FormData(form);
+          const read = (name: string) => String(data.get(name) ?? '').trim();
+          const description = read('description');
+          setAdding(true);
+          setAddError('');
+          try {
+            const { job } = await addJob({
+              title: read('title'), company: read('company') || undefined, canonicalUrl: read('url'),
+              description: description || undefined, descriptionStatus: description ? 'complete' : 'missing',
+            });
+            form.reset();
+            form.closest('details')?.removeAttribute('open');
+            const saved = await getJob(job.id);
+            openJobDetail(saved);
+            handleRefresh();
+          } catch {
+            setAddError('Could not add this posting. Check the title and URL.');
+          } finally {
+            setAdding(false);
+          }
+        }}>
+          {([['title', 'Job title', 'text'], ['company', 'Company', 'text'], ['url', 'Posting URL', 'url']] as const).map(([name, label, type]) => (
+            <label className={`text-sm ${name === 'url' ? 'sm:col-span-2' : ''}`} key={name}>{label}
+              <input name={name} type={type} required={name !== 'company'} maxLength={name === 'url' ? 2000 : 200}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-transparent p-2 dark:border-slate-700" />
+            </label>
+          ))}
+          <label className="text-sm sm:col-span-2">Description
+            <textarea name="description" maxLength={50_000} className="mt-1 block min-h-24 w-full rounded-lg border border-slate-300 bg-transparent p-2 dark:border-slate-700" />
+          </label>
+          {addError && <p role="alert" className="text-sm text-red-700 dark:text-red-300 sm:col-span-2">{addError}</p>}
+          <button type="submit" disabled={adding} className="w-fit rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            {adding ? 'Saving…' : 'Save posting'}
+          </button>
+        </form>
+      </details>
 
       {error && (
         <div className="p-3 rounded text-sm text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30">
@@ -657,6 +703,18 @@ export function Jobs() {
               </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/30">
+                {selectedJob.description?.trim() && !selectedJob.isClosed && (
+                  <Link to={`/jobs/${selectedJob.id}/tailor${selectedResumeId ? `?resume=${selectedResumeId}` : ''}`}
+                    className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+                    Tailor resume
+                  </Link>
+                )}
+                <Link to={`/applications/${selectedJob.id}`}
+                  className="rounded-lg px-3 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 dark:text-indigo-200 dark:hover:bg-indigo-950">
+                  Application workspace
+                </Link>
+              </div>
               <div className="grid grid-cols-2 gap-4 text-xs">
                 <div>
                   <div className="text-slate-500 dark:text-slate-400">Company</div>
@@ -715,6 +773,36 @@ export function Jobs() {
                     {selectedJob.description}
                   </div>
                 </div>
+              )}
+              {selectedJob.descriptionStatus !== 'complete' && (
+                <details className="rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+                  <summary className="cursor-pointer text-sm font-semibold">Add the job description</summary>
+                  <form className="mt-3 grid gap-3" onSubmit={async event => {
+                    event.preventDefault();
+                    const data = new FormData(event.currentTarget);
+                    const description = String(data.get('description') ?? '').trim();
+                    setDescriptionError('');
+                    setSavingDescription(true);
+                    try {
+                      const updated = await saveJobDescription(selectedJob.id, description);
+                      setSelectedJob(current => current?.id === updated.id ? updated : current);
+                      setJobs(items => items.map(item => item.id === updated.id ? updated : item));
+                    } catch {
+                      setDescriptionError('Could not save the job description.');
+                    } finally {
+                      setSavingDescription(false);
+                    }
+                  }}>
+                    <label className="text-sm">Paste the description from the posting
+                      <textarea name="description" defaultValue={selectedJob.description ?? ''} required maxLength={50_000}
+                        className="mt-1 block min-h-32 w-full rounded-lg border border-slate-300 bg-transparent p-2 dark:border-slate-700" />
+                    </label>
+                    {descriptionError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{descriptionError}</p>}
+                    <button type="submit" disabled={savingDescription} className="w-fit rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                      {savingDescription ? 'Saving…' : 'Save description'}
+                    </button>
+                  </form>
+                </details>
               )}
 
               {/* Phase 6A: Additional JobSpy fields and derived data */}
@@ -813,54 +901,6 @@ export function Jobs() {
                   </div>
                 </div>
               ) : null}
-
-              {/* Data quality indicator */}
-              <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
-                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-2">Data quality</div>
-                <div className="grid grid-cols-2 gap-4 text-xs">
-                  <div>
-                    <div className="text-slate-500 dark:text-slate-400">Quality status</div>
-                    <div className="text-slate-700 dark:text-slate-200 capitalize">{selectedJob.qualityStatus}</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500 dark:text-slate-400">Source</div>
-                    <div className="text-slate-700 dark:text-slate-200 font-mono">{selectedJob.provenance?.source ?? '—'}</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500 dark:text-slate-400">Retrieved</div>
-                    <div className="text-slate-700 dark:text-slate-200">
-                      {selectedJob.provenance?.retrievedAt ? new Date(selectedJob.provenance.retrievedAt).toLocaleString() : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-slate-500 dark:text-slate-400">Description status</div>
-                    <div className="text-slate-700 dark:text-slate-200 capitalize">{selectedJob.descriptionStatus}</div>
-                  </div>
-                  <div className="col-span-2">
-                    <div className="text-slate-500 dark:text-slate-400 mb-1">Missing fields (not provided by source)</div>
-                    <div className="flex flex-wrap gap-1.5 text-[10px]">
-                      {(!selectedJob.description || selectedJob.descriptionStatus === 'missing') && (
-                        <span className="px-1.5 py-0.5 bg-red-100 dark:bg-red-900/20 text-red-700 dark:text-red-400 rounded border border-red-200 dark:border-red-900/40">Full description</span>
-                      )}
-                      {!selectedJob.salary && (
-                        <span className="px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 rounded border border-amber-200 dark:border-amber-900/40">Salary</span>
-                      )}
-                      {!selectedJob.jobType && (
-                        <span className="px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 rounded border border-amber-200 dark:border-amber-900/40">Job type</span>
-                      )}
-                      {!selectedJob.workArrangement && (
-                        <span className="px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 rounded border border-amber-200 dark:border-amber-900/40">Work arrangement</span>
-                      )}
-                      {!selectedJob.postedAt && (
-                        <span className="px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 rounded border border-amber-200 dark:border-amber-900/40">Post date</span>
-                      )}
-                      {(selectedJob.emails === undefined || selectedJob.emails?.length === 0) && (
-                        <span className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded border border-slate-200 dark:border-slate-700">Contact emails</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
 
               {/* Scoring section */}
               <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
@@ -1042,29 +1082,7 @@ export function Jobs() {
                           Generated {new Date(matches[0].generatedAt).toLocaleString()} · status: {matches[0].status}
                         </div>
 
-                        {/* Phase 6: Tailor Resume & Cover Letter buttons */}
-                        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              onClick={() => navigate(`/jobs/${selectedJob.id}/tailor?resume=${selectedResumeId}&match=${matches[0].id}`)}
-                              className="px-3 py-1.5 rounded text-xs font-semibold bg-purple-600 text-white hover:bg-purple-700 transition"
-                            >
-                              Tailor Resume
-                            </button>
-                            <button
-                              onClick={() => navigate(`/jobs/${selectedJob.id}/cover-letter?resume=${selectedResumeId}&match=${matches[0].id}`)}
-                              className="px-3 py-1.5 rounded text-xs font-semibold bg-pink-600 text-white hover:bg-pink-700 transition"
-                            >
-                              Generate Cover Letter
-                            </button>
-                            <button
-                              onClick={() => navigate(`/jobs/${selectedJob.id}/generated-documents`)}
-                              className="px-3 py-1.5 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition"
-                            >
-                              View Generated Docs
-                            </button>
-                          </div>
-                        </div>
+
                       </div>
                     )}
                   </div>

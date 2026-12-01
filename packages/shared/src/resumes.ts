@@ -111,21 +111,21 @@ export type CanonicalResume = z.infer<typeof CanonicalResumeSchema>;
 export const CanonicalCoverLetterSchema = z.object({
   header: z.object({
     senderName: z.string(),
-    senderEmail: z.string().email(),
+    senderEmail: z.union([z.string().email(), z.literal('')]),
     senderPhone: z.string().nullable().optional(),
     senderLocation: z.string().nullable().optional(),
     recipientName: z.string().nullable().optional(),
     recipientTitle: z.string().nullable().optional(),
     companyName: z.string(),
     companyAddress: z.string().nullable().optional(),
-    date: z.string(), // ISO date string
+    date: z.string(),
   }),
   salutation: z.string().nullable().optional(),
   body: z.array(z.string()).default([]),
   closing: z.string().nullable().optional(),
   signature: z.string().nullable().optional(),
   tone: z.enum(['professional', 'enthusiastic', 'confident', 'conversational']).nullable().optional().default('professional'),
-  length: z.enum(['short', 'medium', 'long']).nullable().optional().default('medium'),
+  length: z.enum(['concise', 'standard', 'detailed', 'short', 'medium', 'long']).nullable().optional().default('standard'),
 });
 export type CanonicalCoverLetter = z.infer<typeof CanonicalCoverLetterSchema>;
 

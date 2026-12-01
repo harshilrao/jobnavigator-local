@@ -7,11 +7,14 @@ import { Job } from '../../jobs/job.model';
 import { OriginalDocument } from '../../documents/document.model';
 import { MatchReport } from '../../ai/ai.model';
 import { getSetting } from '../../settings/settings.service';
-import { SETTING_KEYS } from '../../settings/settings.model';
+import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMConfig } from '../../ai/llm/llmClient';
-import { CanonicalResumeSchema } from '@jobnavigator/shared';
+import {
+  auditJobKeywordCoverage, CanonicalResumeSchema, findJobKeywords, resumeKeywordEvidence,
+} from '@jobnavigator/shared';
 import { fence } from './promptUtils';
+import { isGroundedRewrite } from './resumeRewritePolicy';
 import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
 
 const texts = z.array(z.string().trim().min(1));
@@ -38,6 +41,7 @@ const analyzeSchema = z.object({
   fitScore: z.coerce.number().min(0).max(10),
   missingKeywords: z.array(z.object({ keyword: z.string(), reason: z.string() })).default([]),
   analysis: z.string().default(''),
+  jobKeywords: z.array(z.string()).nullish().transform(value => value?.slice(0, 40) ?? []),
 });
 
 const atsScore = z.preprocess(
@@ -72,7 +76,6 @@ const correctionSchema = z.object({
       description: z.string().nullish().transform(value => value ?? ''),
     })).default([]),
   }),
-  changesMade: texts.default([]),
 });
 
 interface TailorResumeInput {
@@ -114,12 +117,17 @@ async function getJobDescription(
   ownerId: string,
   jobId?: string,
   jdText?: string
-): Promise<{ jdText: string; jobTitle: string; jobId?: string }> {
+): Promise<{ jdText: string; jobTitle: string; jobId?: string; derivedSkills: string[] }> {
   const job = jobId && await Job.findOne({ _id: jobId, ownerId }).lean();
   if (jobId && !job) throw new Error('Job not found');
   const description = jdText?.trim() || (job && job.description?.trim());
   if (!description) throw new Error('Job description is missing. Add it to the job before tailoring.');
-  return { jdText: description, jobTitle: job ? job.title : 'Custom Job', jobId };
+  return {
+    jdText: description,
+    jobTitle: job ? job.title : 'Custom Job',
+    jobId,
+    derivedSkills: job ? job.derivedSkills ?? [] : [],
+  };
 }
 
 /**
@@ -132,75 +140,8 @@ async function getStagePrompt(ownerId: string, stage: 'analyze' | 'rewrite' | 'a
     ats: SETTING_KEYS.CV_TAILOR_ATS_PROMPT,
     ats_correction: SETTING_KEYS.CV_TAILOR_ATS_CORRECTION_PROMPT,
   };
-  const customPrompt = await getSetting(ownerId, settingKeyMap[stage]);
-  if (customPrompt) return customPrompt;
-
-  // Fallback defaults (should not be reached since defaults are in SETTING_DEFAULTS)
-  const defaults: Record<string, string> = {
-    analyze: `Rate my fit for this role out of 10 and identify the top 5 critical keywords from the job description that are missing from my resume. For each missing keyword, explain why it matters for this specific role.
-
-Return ONLY valid JSON with this schema:
-{
-  "fitScore": number,
-  "missingKeywords": [
-    { "keyword": "string", "reason": "string" }
-  ],
-  "analysis": "string"
-}`,
-    rewrite: `Rewrite my experience section using relevant keywords that are supported by the base resume. Structure every bullet point using Google's XYZ formula: Accomplished [X], as measured by [Y], by doing [Z]. Maintain my authentic experience — do not fabricate achievements. If a bullet point doesn't have a clear metric, use scope, frequency, or qualitative improvement instead.
-
-Return ONLY valid JSON with this schema:
-{
-  "summary": "string",
-  "experience": [
-    {
-      "bullets": ["string"],
-      "suggested_bullets": ["string"],
-      "description": "string"
-    }
-  ],
-  "skills": { "category": ["skill1", "skill2"] }
-}`,
-    ats: `Act as a strict Applicant Tracking System bot. Aggressively scan my updated resume against the original job description. Flag anything that would get me rejected: missing keywords, formatting issues, inconsistent date formats, vague bullet points, or anything that doesn't align with the job requirements. Be harsh — I want to fix everything before I submit.
-
-CRITICAL: Return ONLY valid JSON. No prose, no markdown, no code fences, no explanations.
-
-Return ONLY valid JSON with this exact schema:
-{
-  "formatScore": 0,
-  "keywordScore": 0,
-  "semanticScore": 0,
-  "overallScore": 0,
-  "flags": [
-    { "type": "missing_keyword", "severity": "critical", "message": "string", "location": "string" }
-  ],
-  "recommendations": ["string"]
-}
-
-Allowed values:
-- formatScore, keywordScore, semanticScore, overallScore: integers 0-100
-- type: "missing_keyword" | "formatting" | "date_format" | "vague_bullet" | "alignment"
-- severity: "critical" | "warning" | "info"`,
-    ats_correction: `You are an expert resume editor. Fix the following ATS issues in the resume while maintaining authenticity. Do NOT invent experience, skills, or facts not present in the original resume.
-
-ISSUES TO FIX:
-{{issues}}
-
-Return ONLY valid JSON with this schema:
-{
-  "resume": {
-    "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
-    "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
-    "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
-    "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
-    "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
-    "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
-    "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
-  },
-  "changesMade": ["string"]
-}`,
-  };
-  return defaults[stage];
+  const key = settingKeyMap[stage];
+  return (await getSetting(ownerId, key)) || SETTING_DEFAULTS[key];
 }
 
 /**
@@ -226,17 +167,31 @@ function buildStageMessages(
   ];
 }
 
-/** A rewrite changes wording only, keeping source details and unmatched roles. */
-function applyTailoredOutput(baseResume: CanonicalResume, output: TailoredResumeOutput): CanonicalResume {
+/** Keep source facts and only apply edits that pass the same checks as ATS corrections. */
+function applyTailoredOutput(
+  baseResume: CanonicalResume,
+  output: TailoredResumeOutput,
+  jobKeywords: string[],
+  originalText?: string,
+) {
+  let blockedEdits = 0;
+  const keepGrounded = (source: string | null | undefined, proposed: string | null | undefined, evidence: string[]) => {
+    if (!proposed || source === proposed) return source;
+    if (isGroundedRewrite(source ?? '', proposed, jobKeywords, evidence, originalText)) return proposed;
+    blockedEdits += 1;
+    return source;
+  };
+
   const experience = baseResume.experience.map((role, index) => {
     const edit = output.experience[index];
     if (!edit || (edit.company && edit.company !== role.company) || (edit.title && edit.title !== role.title)) {
       return role;
     }
+    const roleEvidence = [role.title, ...role.technologies];
     return {
       ...role,
-      description: edit.description || role.description,
-      highlights: edit.bullets.length >= role.highlights.length ? edit.bullets.slice(0, role.highlights.length) : role.highlights,
+      description: keepGrounded(role.description, edit.description, roleEvidence),
+      highlights: role.highlights.map((bullet, bulletIndex) => keepGrounded(bullet, edit.bullets[bulletIndex], roleEvidence) ?? bullet),
       suggested_bullets: [...new Set([...(role.suggested_bullets ?? []), ...edit.suggested_bullets, ...edit.bullets.slice(role.highlights.length)])],
     };
   });
@@ -245,12 +200,18 @@ function applyTailoredOutput(baseResume: CanonicalResume, output: TailoredResume
   const skills = [...baseResume.skills].sort((left, right) =>
     Number(requestedSkills.has(right.name.toLowerCase())) - Number(requestedSkills.has(left.name.toLowerCase())),
   );
-  return {
+  const summaryEvidence = [
+    ...baseResume.skills.map(skill => skill.name),
+    ...baseResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
+    ...baseResume.projects.flatMap(project => [project.description ?? '', ...project.highlights, ...project.technologies]),
+  ];
+  const resume: CanonicalResume = {
     ...baseResume,
-    basics: { ...baseResume.basics, summary: output.summary?.trim() || baseResume.basics.summary },
+    basics: { ...baseResume.basics, summary: keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence) },
     experience,
     skills,
   };
+  return { resume, blockedEdits };
 }
 
 async function stage3ATSScan(
@@ -276,6 +237,7 @@ const actionable = (scan: ResumeScan) =>
 
 async function correctResume(
   ownerId: string, current: CanonicalResume, jdText: string, scan: ResumeScan, config: LLMConfig,
+  jobKeywords: string[], originalText?: string,
 ) {
   const issues = actionable(scan).map(flag => `- ${flag.type}: ${flag.message} (${flag.location})`).join('\n');
   const prompt = await getStagePrompt(ownerId, 'ats_correction');
@@ -284,29 +246,28 @@ async function correctResume(
     config,
     { temperature: 0.1, maxTokens: 4000, schema: correctionSchema },
   );
-  const resume = applyTailoredOutput(current, {
+  const { resume, blockedEdits } = applyTailoredOutput(current, {
     summary: response.resume.basics?.summary,
     skills: {},
     experience: response.resume.experience.map(role => ({
       ...role, bullets: role.highlights, suggested_bullets: [],
     })),
-  });
+  }, jobKeywords, originalText);
   // Keep comparisons and corrections tied to the actual text candidates.
   const rescanned = await stage3ATSScan(ownerId, resume, jdText, config);
-  return rescanned && { resume, scan: rescanned, changesMade: response.changesMade };
+  return rescanned && { resume, blockedEdits, scan: rescanned };
 }
 
 /**
- * Extract canonical resume from original resume text using AI
- * (Replicated from resume.service.ts for async pipeline)
+ * Extract canonical facts from the source resume for tailoring and cover letters.
  */
-async function extractCanonicalResume(
+export async function extractCanonicalResume(
   config: LLMConfig,
   resumeText: string
 ): Promise<CanonicalResume> {
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
-If information is not present in the resume text, omit the field or use empty arrays.
+Transcribe the contact details, employers, skills, and metrics from the source. If information is absent, omit it or use empty arrays.
 Return ONLY valid JSON matching the CanonicalResume schema.
 
 Schema:
@@ -367,6 +328,7 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
   if (!template) throw new Error('Resume template not found');
 
   let matchContext = '';
+  let reportedKeywords: string[] = [];
   if (input.matchReportId) {
     if (!job.jobId || !source.originalDocumentId) throw new Error('A match report requires an uploaded resume and a saved job');
     const report = await MatchReport.findOne({
@@ -378,6 +340,14 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     }).lean();
     if (!report) throw new Error('Match report not found for this resume and job');
     matchContext = fence(JSON.stringify(report.matchReport).slice(0, 4000), 'MATCH REPORT');
+    const match = z.object({
+      relevantKeywords: z.array(z.string()).optional(),
+      requiredSkills: z.array(z.object({ skill: z.string() })).optional(),
+    }).safeParse(report.matchReport);
+    if (match.success) reportedKeywords = [
+      ...(match.data.relevantKeywords ?? []),
+      ...(match.data.requiredSkills?.map(requirement => requirement.skill) ?? []),
+    ];
   }
 
   const workingResume = source.originalText
@@ -397,7 +367,11 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     try {
       const prompt = await getStagePrompt(ownerId, 'analyze');
       stages.analyze = await callLLMWithJson(
-        buildStageMessages(workingResume, job.jdText, prompt, matchContext),
+        buildStageMessages(
+          workingResume, job.jdText,
+          prompt + '\nAlso include jobKeywords, an array of short, verbatim job terms worth checking against the resume.',
+          matchContext,
+        ),
         config,
         { schema: analyzeSchema, temperature: 0.2, maxTokens: 2000 },
       );
@@ -406,16 +380,26 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     }
   }
 
+  const jobKeywords = findJobKeywords(job.jdText, [
+    ...job.derivedSkills,
+    ...reportedKeywords,
+    ...(stages.analyze?.jobKeywords ?? []),
+    ...(stages.analyze?.missingKeywords.map(item => item.keyword) ?? []),
+    ...workingResume.skills.map(skill => skill.name),
+  ]);
+  const supportedKeywords = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText)
+    .keywords.filter(item => item.source && item.draft).map(item => item.keyword);
+
   const customRewrite = useMultiStage
     ? await getStagePrompt(ownerId, 'rewrite')
     : await getSetting(ownerId, baseResumeId === 'persona' ? SETTING_KEYS.PERSONA_TAILOR_PROMPT : SETTING_KEYS.CV_TAILOR_PROMPT);
   const guidance = [
     matchContext,
     input.instructions && fence(input.instructions, 'TAILORING INSTRUCTIONS'),
-    stages.analyze?.missingKeywords.length && fence(JSON.stringify(stages.analyze.missingKeywords), 'KEYWORDS TO CONSIDER'),
+    supportedKeywords.length > 0 && fence(supportedKeywords.join(', '), 'JOB TERMS SUPPORTED BY THE ORIGINAL RESUME'),
   ].filter(Boolean).join('\n\n');
 
-  stages.rewrite = await callLLMWithJson(
+  const rewrite = await callLLMWithJson(
     buildStageMessages(
       workingResume, job.jdText,
       `${customRewrite}
@@ -427,22 +411,38 @@ Return JSON with summary, experience [{ company, title, description, bullets, su
     config,
     { schema: rewriteSchema, temperature: 0.2, maxTokens: 6000 },
   );
-  let finalResume = applyTailoredOutput(workingResume, stages.rewrite);
+  const initial = applyTailoredOutput(workingResume, rewrite, jobKeywords, source.originalText);
+  let finalResume = initial.resume;
+  let blockedEdits = initial.blockedEdits;
 
   if (useMultiStage) {
     stages.ats = await stage3ATSScan(ownerId, finalResume, job.jdText, config);
     if (!stages.ats) warnings.push('ATS scoring was unavailable for this draft.');
     if (stages.ats && atsCorrection === 'true' && actionable(stages.ats).length) {
       try {
-        const corrected = await correctResume(ownerId, finalResume, job.jdText, stages.ats, config);
+        const corrected = await correctResume(ownerId, finalResume, job.jdText, stages.ats, config, jobKeywords, source.originalText);
         if (corrected) {
           const fewerFlags = actionable(corrected.scan).length < actionable(stages.ats).length;
           const betterScore = corrected.scan.overallScore > stages.ats.overallScore;
-          if ((fewerFlags && corrected.scan.overallScore >= stages.ats.overallScore)
-            || (betterScore && actionable(corrected.scan).length <= actionable(stages.ats).length)) {
+          const previousEvidence = resumeKeywordEvidence(finalResume, supportedKeywords);
+          const correctedEvidence = resumeKeywordEvidence(corrected.resume, supportedKeywords);
+          const retainsTerms = [...previousEvidence.keys()].every(term => correctedEvidence.has(term));
+          const improvesReview = (fewerFlags && corrected.scan.overallScore >= stages.ats.overallScore)
+            || (betterScore && actionable(corrected.scan).length <= actionable(stages.ats).length);
+          blockedEdits += corrected.blockedEdits;
+          const changesMade = corrected.resume.experience.flatMap((role, index) => {
+            const previous = finalResume.experience[index];
+            const changedRole = previous.description !== role.description
+              || role.highlights.some((bullet, bulletIndex) => bullet !== previous.highlights[bulletIndex]);
+            return changedRole ? ['Refined the wording for ' + role.title + '.'] : [];
+          });
+          if (corrected.resume.basics.summary !== finalResume.basics.summary) {
+            changesMade.unshift('Updated the professional summary.');
+          }
+          if (changesMade.length && retainsTerms && improvesReview) {
             finalResume = corrected.resume;
             stages.ats = corrected.scan;
-            stages.corrections = [{ pass: 2, atsResult: corrected.scan, changesMade: corrected.changesMade }];
+            stages.corrections = [{ pass: 2, atsResult: corrected.scan, changesMade }];
           }
         } else {
           warnings.push('The ATS correction could not be scored. The initial draft was kept.');
@@ -451,6 +451,20 @@ Return JSON with summary, experience [{ company, title, description, bullets, su
         warnings.push('The ATS correction could not be completed. The initial draft was kept.');
       }
     }
+  }
+
+  stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, finalResume, source.originalText);
+  stages.rewrite = {
+    summary: finalResume.basics.summary,
+    experience: finalResume.experience.map(role => ({
+      description: role.description ?? '',
+      bullets: role.highlights,
+      suggested_bullets: role.suggested_bullets ?? [],
+    })),
+    skills: { Skills: finalResume.skills.map(skill => skill.name) },
+  };
+  if (blockedEdits > 0) {
+    warnings.push('Some proposed edits were left out to preserve job terms and claims supported by your resume.');
   }
 
   // Compute changes/diff between workingResume and finalResume
