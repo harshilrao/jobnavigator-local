@@ -1,4 +1,4 @@
-import type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
+import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
 
@@ -70,49 +70,17 @@ async function fetchJson<T>(
   if (effectiveToken) {
     headers.Authorization = `Bearer ${effectiveToken}`;
   }
-  console.log('[API] fetchJson', { path, method: init?.method || 'GET', hasToken: !!effectiveToken });
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    console.error('[API] fetchJson error', { path, status: res.status, statusText: res.statusText, response: text });
     throw new Error(
       `API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`,
     );
   }
-  const data = (await res.json()) as T;
-  console.log('[API] fetchJson success', { path, data });
-  return data;
-}
-
-export interface HealthResponse {
-  status: string;
-  version: string;
-  uptime: number;
-  database: { connected: boolean; status: string; name?: string };
-  ollama: { reachable: boolean; url: string; model?: string };
-  timestamp: string;
-}
-
-export async function getHealth(): Promise<HealthResponse> {
-  return fetchJson<HealthResponse>('/api/health');
-}
-
-export interface DemoResponse {
-  message: string;
-  env?: string;
-  version?: string;
-  fixtures: {
-    stats: { savedJobs: number; searches: number; applications: number };
-    sources: string[];
-  };
-  timestamp: string;
-}
-
-export async function getDemo(): Promise<DemoResponse> {
-  return fetchJson<DemoResponse>('/api/demo');
+  return res.json() as Promise<T>;
 }
 
 // ----- Jobs -----
@@ -303,6 +271,13 @@ export interface UserJobUpdate {
     | 'offer'
     | 'rejected'
     | 'withdrawn';
+}
+
+export function saveJobDescription(jobId: string, description: string): Promise<JobView> {
+  return fetchJson(`/api/jobs/${encodeURIComponent(jobId)}/description`, {
+    method: 'PATCH',
+    body: JSON.stringify({ description }),
+  }, getAuthToken());
 }
 
 export async function updateUserJob(
@@ -879,7 +854,7 @@ export interface CanonicalCoverLetter {
   closing: string;
   signature: string;
   tone: 'professional' | 'enthusiastic' | 'confident' | 'conversational';
-  length: 'short' | 'medium' | 'long';
+  length: 'concise' | 'standard' | 'detailed' | 'short' | 'medium' | 'long';
 }
 
 export interface TailoredResumeResponse {
@@ -900,6 +875,7 @@ export interface TailoredResumeResponse {
   autoScore?: MatchReportOutput;
   tracerLinks?: Record<string, string>;
   stages?: {
+    keywordCoverage?: JobKeywordCoverage;
     analyze?: {
       fitScore: number;
       missingKeywords: Array<{ keyword: string; reason: string }>;
@@ -1100,7 +1076,6 @@ export async function tailorResume(input: TailorResumeInput): Promise<TailoredRe
 }
 
 export async function generateCoverLetter(input: GenerateCoverLetterInput): Promise<GeneratedCoverLetterResponse> {
-  console.log('[API] generateCoverLetter called', { input, token: getAuthToken() ? 'present' : 'MISSING' });
   return fetchJson<GeneratedCoverLetterResponse>('/api/resumes/cover-letter', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -1129,7 +1104,7 @@ export interface CoverLetterAsyncInput {
   jdText?: string;
   voiceId?: string;
   length?: 'concise' | 'standard' | 'detailed';
-  // Additional UI fields
+  templateId?: string;
   recipientName?: string;
   recipientTitle?: string;
   companyAddress?: string;
@@ -1271,4 +1246,47 @@ export { API_BASE };
 
 export async function getGeneratedDocumentPreview(id: string): Promise<{ html: string }> {
   return fetchJson<{ html: string }>(`/api/resumes/generated/${encodeURIComponent(id)}/preview`, undefined, getAuthToken());
+}
+
+export type { ApplicationView, ApplicationWorkspace, ApplicationStatus } from '@jobnavigator/shared';
+
+export function listApplications(): Promise<import('@jobnavigator/shared').ApplicationView[]> {
+  return fetchJson('/api/applications', undefined, getAuthToken());
+}
+
+export function getApplicationWorkspace(jobId: string): Promise<import('@jobnavigator/shared').ApplicationWorkspace> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}`, undefined, getAuthToken());
+}
+
+export function queueApplication(
+  jobId: string, input: import('@jobnavigator/shared').QueueApplication,
+): Promise<import('@jobnavigator/shared').ApplicationView> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/submit`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }, getAuthToken());
+}
+
+export function recordApplicationStatus(
+  jobId: string, status: import('@jobnavigator/shared').RecordedApplicationStatus,
+): Promise<import('@jobnavigator/shared').ApplicationView> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  }, getAuthToken());
+}
+
+export interface ApplicantProfile {
+  fullName?: string;
+  email?: string;
+  phone?: string;
+  qaBank?: Array<{ question: string; answer: string }>;
+}
+
+export function getApplicantProfile(): Promise<ApplicantProfile | null> {
+  return fetchJson('/api/persona', undefined, getAuthToken());
+}
+
+export function saveApplicantProfile(profile: ApplicantProfile): Promise<ApplicantProfile> {
+  return fetchJson('/api/persona', { method: 'PUT', body: JSON.stringify(profile) }, getAuthToken());
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   getAdapters,
@@ -7,7 +7,6 @@ import {
   listScrapeSessions,
   getScrapeSession,
   runScrapeSession,
-  getAuthToken,
   scrapeEventStream,
   getJob,
   type AdapterDescriptor,
@@ -15,7 +14,6 @@ import {
   type ScrapeSessionStatus,
   type ScrapeEvent,
   type StreamController,
-  type SourceCapabilityStatus,
   type JobView,
 } from '@/lib/api';
 
@@ -27,12 +25,12 @@ const SOURCE_LABELS: Record<string, string> = {
   lever: 'Lever',
   ashby: 'Ashby',
   smartrecruiters: 'SmartRecruiters',
-  other: 'Other (URL)',
   // Phase 6A JobSpy aggregator sources
   linkedin: 'LinkedIn',
   indeed: 'Indeed',
   glassdoor: 'Glassdoor',
   zip_recruiter: 'ZipRecruiter',
+  google: 'Google Jobs',
 };
 
 const TYPE_ICONS: Record<string, string> = {
@@ -59,179 +57,14 @@ function formatElapsed(ms: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
-/** Check if a source is a JobSpy aggregator source (Phase 6A) */
-function isJobSpySource(sourceId: string): boolean {
-  return ['linkedin', 'indeed', 'glassdoor', 'zip_recruiter'].includes(sourceId);
-}
-
-/** Capability badge color */
-function capabilityColor(status: SourceCapabilityStatus | undefined): string {
-  switch (status) {
-    case 'supported': return 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400';
-    case 'limited': return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400';
-    case 'unavailable': return 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400';
-    case 'manual': return 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400';
-    default: return 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400';
-  }
-}
-
-/** Get US states */
-const US_STATES = [
-  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA',
-  'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD',
-  'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ',
-  'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC',
-  'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
-];
-
-/** Get Canadian provinces */
-const CA_PROVINCES = [
-  'AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT',
-];
-
-/** Get Indian states/UTs */
-const IN_STATES = [
-  'AN', 'AP', 'AR', 'AS', 'BR', 'CH', 'CG', 'DD', 'DL', 'DN', 'GA', 'GJ', 'HP',
-  'HR', 'JH', 'JK', 'KA', 'KL', 'LA', 'LD', 'MH', 'ML', 'MN', 'MP', 'MZ', 'NL',
-  'OR', 'PB', 'PY', 'RJ', 'SK', 'TN', 'TR', 'TS', 'UK', 'UP', 'WB',
-];
-
-/** Major US cities by state (top metros) */
-const US_CITIES: Record<string, string[]> = {
-  AL: ['Birmingham', 'Huntsville', 'Mobile', 'Montgomery'],
-  AK: ['Anchorage', 'Fairbanks', 'Juneau'],
-  AZ: ['Phoenix', 'Tucson', 'Mesa', 'Chandler', 'Scottsdale'],
-  AR: ['Little Rock', 'Fayetteville', 'Fort Smith'],
-  CA: ['Los Angeles', 'San Francisco', 'San Diego', 'San Jose', 'Sacramento', 'Oakland', 'Fresno', 'Long Beach'],
-  CO: ['Denver', 'Colorado Springs', 'Aurora', 'Fort Collins'],
-  CT: ['Bridgeport', 'New Haven', 'Stamford', 'Hartford'],
-  DE: ['Wilmington', 'Dover'],
-  FL: ['Miami', 'Tampa', 'Orlando', 'Jacksonville', 'Fort Lauderdale', 'St. Petersburg'],
-  GA: ['Atlanta', 'Augusta', 'Columbus', 'Savannah', 'Athens'],
-  HI: ['Honolulu', 'Hilo', 'Kailua'],
-  ID: ['Boise', 'Meridian', 'Nampa'],
-  IL: ['Chicago', 'Aurora', 'Naperville', 'Springfield', 'Peoria'],
-  IN: ['Indianapolis', 'Fort Wayne', 'Evansville', 'South Bend'],
-  IA: ['Des Moines', 'Cedar Rapids', 'Davenport', 'Sioux City'],
-  KS: ['Wichita', 'Overland Park', 'Kansas City', 'Topeka'],
-  KY: ['Louisville', 'Lexington', 'Bowling Green'],
-  LA: ['New Orleans', 'Baton Rouge', 'Shreveport', 'Lafayette'],
-  ME: ['Portland', 'Lewiston', 'Bangor'],
-  MD: ['Baltimore', 'Frederick', 'Rockville', 'Annapolis'],
-  MA: ['Boston', 'Worcester', 'Springfield', 'Cambridge', 'Lowell'],
-  MI: ['Detroit', 'Grand Rapids', 'Ann Arbor', 'Lansing', 'Flint'],
-  MN: ['Minneapolis', 'St. Paul', 'Rochester', 'Duluth'],
-  MS: ['Jackson', 'Gulfport', 'Hattiesburg'],
-  MO: ['Kansas City', 'St. Louis', 'Springfield', 'Columbia'],
-  MT: ['Billings', 'Missoula', 'Bozeman', 'Great Falls'],
-  NE: ['Omaha', 'Lincoln', 'Bellevue'],
-  NV: ['Las Vegas', 'Reno', 'Henderson', 'North Las Vegas'],
-  NH: ['Manchester', 'Nashua', 'Concord'],
-  NJ: ['Newark', 'Jersey City', 'Paterson', 'Elizabeth', 'Trenton'],
-  NM: ['Albuquerque', 'Las Cruces', 'Rio Rancho', 'Santa Fe'],
-  NY: ['New York City', 'Buffalo', 'Rochester', 'Yonkers', 'Syracuse', 'Albany'],
-  NC: ['Charlotte', 'Raleigh', 'Greensboro', 'Durham', 'Winston-Salem'],
-  ND: ['Fargo', 'Bismarck', 'Grand Forks'],
-  OH: ['Columbus', 'Cleveland', 'Cincinnati', 'Toledo', 'Akron'],
-  OK: ['Oklahoma City', 'Tulsa', 'Norman', 'Broken Arrow'],
-  OR: ['Portland', 'Eugene', 'Salem', 'Gresham', 'Hillsboro'],
-  PA: ['Philadelphia', 'Pittsburgh', 'Allentown', 'Erie', 'Reading'],
-  RI: ['Providence', 'Warwick', 'Cranston'],
-  SC: ['Charleston', 'Columbia', 'North Charleston', 'Mount Pleasant'],
-  SD: ['Sioux Falls', 'Rapid City', 'Aberdeen'],
-  TN: ['Nashville', 'Memphis', 'Knoxville', 'Chattanooga', 'Clarksville'],
-  TX: ['Houston', 'San Antonio', 'Dallas', 'Austin', 'Fort Worth', 'El Paso', 'Arlington'],
-  UT: ['Salt Lake City', 'West Valley City', 'Provo', 'West Jordan'],
-  VT: ['Burlington', 'South Burlington', 'Rutland'],
-  VA: ['Virginia Beach', 'Norfolk', 'Chesapeake', 'Richmond', 'Newport News', 'Alexandria', 'Arlington'],
-  WA: ['Seattle', 'Spokane', 'Tacoma', 'Vancouver', 'Bellevue'],
-  WV: ['Charleston', 'Huntington', 'Morgantown'],
-  WI: ['Milwaukee', 'Madison', 'Green Bay', 'Kenosha'],
-  WY: ['Cheyenne', 'Casper', 'Laramie'],
-};
-
-/** Major Canadian cities by province */
-const CA_CITIES: Record<string, string[]> = {
-  AB: ['Calgary', 'Edmonton', 'Red Deer', 'Lethbridge'],
-  BC: ['Vancouver', 'Surrey', 'Burnaby', 'Richmond', 'Abbotsford', 'Victoria'],
-  MB: ['Winnipeg', 'Brandon', 'Steinbach'],
-  NB: ['Moncton', 'Saint John', 'Fredericton'],
-  NL: ['St. John\'s', 'Mount Pearl', 'Corner Brook'],
-  NS: ['Halifax', 'Sydney', 'Truro'],
-  NT: ['Yellowknife'],
-  NU: ['Iqaluit'],
-  ON: ['Toronto', 'Ottawa', 'Mississauga', 'Brampton', 'Hamilton', 'London', 'Kitchener', 'Windsor'],
-  PE: ['Charlottetown', 'Summerside'],
-  QC: ['Montreal', 'Quebec City', 'Laval', 'Gatineau', 'Longueuil'],
-  SK: ['Saskatoon', 'Regina', 'Prince Albert'],
-  YT: ['Whitehorse'],
-};
-
-/** Major Indian cities by state/UT */
-const IN_CITIES: Record<string, string[]> = {
-  AN: ['Port Blair'],
-  AP: ['Visakhapatnam', 'Vijayawada', 'Guntur', 'Tirupati'],
-  AR: ['Itanagar'],
-  AS: ['Guwahati', 'Silchar', 'Dibrugarh'],
-  BR: ['Patna', 'Gaya', 'Bhagalpur'],
-  CH: ['Chandigarh'],
-  CG: ['Raipur', 'Bhilai', 'Bilaspur'],
-  DD: ['Daman'],
-  DL: ['New Delhi', 'Delhi', 'Dwarka', 'Rohini'],
-  DN: ['Silvassa'],
-  GA: ['Panaji', 'Margao'],
-  GJ: ['Ahmedabad', 'Surat', 'Vadodara', 'Rajkot', 'Gandhinagar'],
-  HP: ['Shimla', 'Dharamshala', 'Manali'],
-  HR: ['Gurugram', 'Faridabad', 'Panipat', 'Ambala'],
-  JH: ['Ranchi', 'Jamshedpur', 'Dhanbad'],
-  JK: ['Srinagar', 'Jammu'],
-  KA: ['Bengaluru', 'Mysuru', 'Hubballi', 'Mangaluru'],
-  KL: ['Thiruvananthapuram', 'Kochi', 'Kozhikode', 'Thrissur'],
-  LA: ['Leh'],
-  LD: ['Kavaratti'],
-  MH: ['Mumbai', 'Pune', 'Nagpur', 'Nashik', 'Aurangabad'],
-  ML: ['Shillong'],
-  MN: ['Imphal'],
-  MP: ['Bhopal', 'Indore', 'Jabalpur', 'Gwalior'],
-  MZ: ['Aizawl'],
-  NL: ['Kohima', 'Dimapur'],
-  OR: ['Bhubaneswar', 'Cuttack', 'Rourkela'],
-  PB: ['Ludhiana', 'Amritsar', 'Jalandhar', 'Patiala'],
-  PY: ['Puducherry'],
-  RJ: ['Jaipur', 'Jodhpur', 'Udaipur', 'Kota'],
-  SK: ['Gangtok'],
-  TN: ['Chennai', 'Coimbatore', 'Madurai', 'Salem', 'Tiruchirappalli'],
-  TR: ['Agartala'],
-  TS: ['Hyderabad', 'Warangal', 'Nizamabad'],
-  UK: ['Dehradun', 'Haridwar', 'Roorkee'],
-  UP: ['Lucknow', 'Kanpur', 'Varanasi', 'Agra', 'Prayagraj', 'Noida', 'Ghaziabad'],
-  WB: ['Kolkata', 'Howrah', 'Durgapur', 'Asansol', 'Siliguri'],
-};
-
-/** Allowed countries (only USA, Canada, India) */
-const ALLOWED_COUNTRIES = [
+const JOB_BOARD_SOURCES = new Set(['linkedin', 'indeed', 'glassdoor', 'zip_recruiter', 'google']);
+const COUNTRIES = [
   { code: 'USA', label: 'United States' },
   { code: 'CAN', label: 'Canada' },
   { code: 'IND', label: 'India' },
 ] as const;
 
-type AllowedCountryCode = typeof ALLOWED_COUNTRIES[number]['code'];
-
-/** Determine if province selector should show based on selected country */
-function getProvinceOptions(country: string): string[] {
-  if (country === 'USA') return US_STATES;
-  if (country === 'CAN') return CA_PROVINCES;
-  if (country === 'IND') return IN_STATES;
-  return [];
-}
-
-/** Get cities for a country + province/state */
-function getCityOptions(country: string, provinceState: string): string[] {
-  if (country === 'USA') return US_CITIES[provinceState] || [];
-  if (country === 'CAN') return CA_CITIES[provinceState] || [];
-  if (country === 'IND') return IN_CITIES[provinceState] || [];
-  return [];
-}
+const fieldClass = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100';
 
 const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
 
@@ -259,18 +92,19 @@ export function Scrape() {
   const [query, setQuery] = useState('');
   const [selectedSources, setSelectedSources] = useState<string[]>([]);
   
-  // Phase 6A: Advanced JobSpy filters
-  const [experienceLevel, setExperienceLevel] = useState<'0-1' | '1-2' | '2-3' | '3-5' | '5+' | ''>('');
-  const [workArrangement, setWorkArrangement] = useState<'remote' | 'hybrid' | 'onsite' | ''>('');
-  const [country, setCountry] = useState<AllowedCountryCode | ''>('');
-  const [provinceState, setProvinceState] = useState('');
-  const [city, setCity] = useState('');
-  const [jobType, setJobType] = useState<'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary' | ''>('');
+  const [location, setLocation] = useState('');
+  const [country, setCountry] = useState<typeof COUNTRIES[number]['code'] | ''>('');
+  const [boardIds, setBoardIds] = useState<Record<string, string>>(() => {
+    if (typeof localStorage === 'undefined') return {};
+    return Object.fromEntries(['greenhouse', 'lever', 'ashby', 'smartrecruiters'].map((source) => [
+      source, localStorage.getItem(`jn_scrape_${source}`) ?? '',
+    ]));
+  });
+  const [remote, setRemote] = useState(false);
+  const [jobType, setJobType] = useState<'' | 'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary'>('');
   const [easyApply, setEasyApply] = useState(false);
   const [postedWithinHours, setPostedWithinHours] = useState<number | ''>('');
   const [radiusKm, setRadiusKm] = useState<number | ''>('');
-  const [seniority, setSeniority] = useState<'intern' | 'entry' | 'mid' | 'senior' | 'lead' | 'unspecified' | ''>('');
-  const [employmentType, setEmploymentType] = useState<'full-time' | 'part-time' | 'contract' | 'temporary' | 'freelance' | 'unspecified' | ''>('');
   const [fetchDescription, setFetchDescription] = useState(true);
   const [excludeKeywords, setExcludeKeywords] = useState('');
   const [excludeCompanies, setExcludeCompanies] = useState('');
@@ -362,7 +196,7 @@ export function Scrape() {
       // Fetch the session to restore UI state
       getScrapeSession(activeSessionId)
         .then((session) => {
-          if (session && (session.status === 'queued' || session.status === 'running')) {
+          if (session) {
             setActiveSession(session);
             openStream(activeSessionId);
           }
@@ -386,33 +220,43 @@ export function Scrape() {
         return;
       }
 
+      const searchLocation = [location.trim(), COUNTRIES.find((option) => option.code === country)?.label]
+        .filter(Boolean).join(', ');
+      if (sources.some((source) => JOB_BOARD_SOURCES.has(source)) && !query.trim() && !searchLocation) {
+        setStreamError('Enter a job title, keyword, or location.');
+        return;
+      }
+      const configuredSources: Record<string, { identifier: string }> = {};
+      for (const source of sources.filter((source) => !JOB_BOARD_SOURCES.has(source))) {
+        const identifier = boardIds[source]?.trim();
+        if (!identifier) {
+          setStreamError(`Enter an employer board ID for ${SOURCE_LABELS[source]}.`);
+          return;
+        }
+        configuredSources[source] = { identifier };
+        localStorage.setItem(`jn_scrape_${source}`, identifier);
+      }
+
       const created = await createScrapeSession({
         filter: {
-          q: query || undefined,
+          q: query.trim() || undefined,
           page: 1,
           limit: 20,
           sort: 'createdAt',
           order: 'desc',
-          // Build locations from dropdown values
-          locations: [city, provinceState, country].filter(Boolean),
-          // Phase 6A: JobSpy advanced filters
-          experienceLevel: experienceLevel || undefined,
-          workArrangement: workArrangement || undefined,
-          postedWithinHours: typeof postedWithinHours === 'number' ? postedWithinHours : undefined,
+          locations: searchLocation ? [searchLocation] : [],
+          workArrangement: remote ? 'remote' : undefined,
+          postedWithinHours: postedWithinHours || undefined,
           jobType: jobType || undefined,
           easyApply: easyApply || undefined,
           country: country || undefined,
-          provinceState: provinceState || undefined,
-          city: city || undefined,
-          radiusKm: typeof radiusKm === 'number' ? radiusKm : undefined,
-          seniority: seniority || undefined,
-          employmentType: employmentType || undefined,
+          radiusKm: radiusKm || undefined,
           excludeKeywords: excludeKeywords || undefined,
           excludeCompanies: excludeCompanies || undefined,
-          fetchDescription: fetchDescription || undefined,
+          fetchDescription,
         },
         sources,
-        locations: [city, provinceState, country].filter(Boolean),
+        locations: searchLocation ? [searchLocation] : [],
       });
 
       setActiveSessionId(created.id);
@@ -431,30 +275,8 @@ export function Scrape() {
         updatedAt: created.createdAt,
       } as unknown as ScrapeSession);
 
-      // Build configured sources from adapter settings so adapters use real IDs.
-      const userConfiguredSources: Record<string, { identifier: string; baseUrl?: string }> = {};
-      for (const src of sources) {
-        const adapter = adapters.find((a) => a.sourceId === src);
-        if (adapter && adapter.configured) {
-          const identifier = localStorage.getItem(`jn_scrape_${src}`);
-          if (identifier) {
-            userConfiguredSources[src] = { identifier };
-          }
-        }
-      }
-
-      // Start the session running (backend runs the loop in the background).
-      const token = getAuthToken();
-      await fetch(`/api/scrape/sessions/${encodeURIComponent(created.id)}/run`, {
-        method: 'POST',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ sources: userConfiguredSources }),
-      });
-      // A 400/409 here just means the session is already running — that's fine.
-
+      const started = await runScrapeSession(created.id, configuredSources);
+      setActiveSession((session) => session ? { ...session, status: started.status } : session);
       openStream(created.id);
       loadSessions();
     } catch (err) {
@@ -524,12 +346,8 @@ export function Scrape() {
           console.log('[Scrape] Dispatching jn:scrape-completed:', { sessionId, totalSaved: s.totalSaved, status: s.status });
           // Trigger a custom event so Jobs page can refetch
           window.dispatchEvent(new CustomEvent('jn:scrape-completed', { detail: { sessionId, totalSaved: s.totalSaved, status: s.status } }));
-          if (s.status === 'completed' || s.status === 'cancelled' || s.status === 'failed') {
-            clearStream();
-            // Clear active session ID when session is terminal
-            setActiveSessionId(null);
-          }
-          // If paused, keep the stream alive - session can be resumed for next batch
+          clearStream();
+          void loadSessions();
         }
       } catch {
         /* ignore poll errors */
@@ -546,7 +364,6 @@ export function Scrape() {
       setStreamError(null);
       clearStream();
       loadSessions();
-      setActiveSessionId(null);
     } catch (err) {
       setStreamError(err instanceof Error ? err.message : 'Failed to cancel session.');
     }
@@ -578,313 +395,143 @@ export function Scrape() {
 
   const paused = activeSession?.status === 'paused';
 
-  // Province options based on selected country
-  const provinceOptions = useMemo(() => getProvinceOptions(country), [country]);
-  const showProvince = provinceOptions.length > 0;
-
-  // City options based on country + province
-  const cityOptions = useMemo(() => getCityOptions(country, provinceState), [country, provinceState]);
-  const showCity = cityOptions.length > 0;
+  const selectedBoards = selectedSources.filter((source) => !JOB_BOARD_SOURCES.has(source));
+  const workerMissing = adapters.some((adapter) => JOB_BOARD_SOURCES.has(adapter.sourceId) && !adapter.configured);
+  const googleSearch = new URLSearchParams({
+    q: [query.trim(), 'jobs', location.trim(), COUNTRIES.find((option) => option.code === country)?.label]
+      .filter(Boolean).join(' '),
+  });
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">Scrape sessions</h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Start a scraping session against ATS boards. Saved jobs appear in the Jobs table as they are
-          discovered, without reloading the page.
-        </p>
-      </div>
+      <section className="layer-panel space-y-6 p-5 sm:p-6">
+        <header>
+          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Find jobs</h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Search selected sources. Open a saved job to tailor your resume and prepare the application.
+          </p>
+        </header>
 
-      {/* Available sources with capability badges */}
-      <div className="layer-panel p-4">
-        <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-3">Available sources</h3>
-        {adaptersError ? (
-          <div className="text-sm text-red-600 dark:text-red-400">{adaptersError}</div>
-        ) : adapters.length === 0 ? (
-          <div className="text-sm text-slate-500">Loading sources…</div>
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {adapters.map((a) => {
-              const caps = a.capabilities as Record<string, SourceCapabilityStatus> | undefined;
-              return (
-                <div
-                  key={a.sourceId}
-                  className="rounded border p-2 text-xs bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700"
-                >
-                  <div className="flex justify-between mb-1">
-                    <span className="font-medium text-slate-700 dark:text-slate-200">
-                      {SOURCE_LABELS[a.sourceId] ?? a.sourceId}
-                    </span>
-                    <span className={`text-[10px] rounded px-1.5 py-0.5 border ${
-                      a.configured
-                        ? 'bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 border-green-200 dark:border-green-900/40'
-                        : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-                    }`}>
-                      {a.configured ? 'configured' : 'not configured'}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 space-y-0.5">
-                    {a.supportsQuery && <div>• query search</div>}
-                    {a.supportsCompany && <div>• company filter</div>}
-                    {a.supportsLocation && <div>• location filter</div>}
-                    <div>cap {a.sourcePolicies.concurrency} / {a.sourcePolicies.rateLimitMs}ms</div>
-                  </div>
-                  {caps && (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {Object.entries(caps).map(([key, status]) => (
-                        <span
-                          key={key}
-                          className={`text-[9px] px-1.5 py-0.5 rounded ${capabilityColor(status)}`}
-                          title={`${key}: ${status}`}
-                        >
-                          {key.replace(/([A-Z])/g, ' $1').trim()}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+        <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); void startScrape(); }}>
+          <div className="grid gap-3 md:grid-cols-[1.4fr_1fr_1fr]">
+            <label className="grid gap-1 text-sm font-medium">
+              Job title or keywords
+              <input value={query} onChange={(event) => setQuery(event.target.value)} className={fieldClass} placeholder="Software engineer" />
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              City or region
+              <input value={location} onChange={(event) => setLocation(event.target.value)} className={fieldClass} placeholder="Toronto, ON" />
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              Country
+              <select value={country} onChange={(event) => setCountry(event.target.value as typeof country)} className={fieldClass}>
+                <option value="">Use board default</option>
+                {COUNTRIES.map((option) => <option key={option.code} value={option.code}>{option.label}</option>)}
+              </select>
+            </label>
           </div>
-        )}
-      </div>
 
-      {/* Start a new scrape */}
-      <div className="layer-panel p-4">
-        <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-3">Start a new scrape</h3>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Search query</label>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="e.g. software engineer"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Country</label>
-            <select
-              value={country}
-              onChange={(e) => {
-                setCountry(e.target.value as typeof country);
-                setProvinceState(''); // Reset province when country changes
-                setCity(''); // Reset city when country changes
-              }}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">Any</option>
-              {ALLOWED_COUNTRIES.map((c) => (
-                <option key={c.code} value={c.code}>{c.label}</option>
-              ))}
-            </select>
-          </div>
-          {showProvince && (
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Province / State</label>
-              <select
-                value={provinceState}
-                onChange={(e) => {
-                  setProvinceState(e.target.value);
-                  setCity(''); // Reset city when province changes
-                }}
-                className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="">Any</option>
-                {provinceOptions.map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          {showCity && (
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">City</label>
-              <select
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="">Any</option>
-                {cityOptions.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div className="col-span-full sm:col-span-auto lg:col-span-auto">
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Sources</label>
+          <fieldset>
+            <legend className="mb-2 text-sm font-semibold">Sources</legend>
+            {adaptersError && <p className="text-sm text-red-600 dark:text-red-400">{adaptersError}</p>}
             <div className="flex flex-wrap gap-2">
-              {adapters.map((a) => (
-                <label key={a.sourceId} className="flex items-center gap-2 cursor-pointer select-none text-xs">
+              {adapters.map((adapter) => {
+                const boardSearch = JOB_BOARD_SOURCES.has(adapter.sourceId);
+                return (
+                  <label key={adapter.sourceId} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm has-[:checked]:border-indigo-500 has-[:disabled]:opacity-50 dark:border-slate-700">
+                    <input type="checkbox" checked={selectedSources.includes(adapter.sourceId)}
+                      disabled={boardSearch && !adapter.configured}
+                      onChange={() => toggleSource(adapter.sourceId)} className="accent-indigo-600" />
+                    {SOURCE_LABELS[adapter.sourceId] ?? adapter.sourceId}
+                  </label>
+                );
+              })}
+            </div>
+            {workerMissing && (
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+                Set up the local worker with <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">.\workers\jobspy\setup.ps1</code> and reload to enable job board search.
+              </p>
+            )}
+          </fieldset>
+
+          {selectedBoards.length > 0 && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {selectedBoards.map((source) => (
+                <label key={source} className="grid gap-1 text-sm font-medium">
+                  {SOURCE_LABELS[source]} board ID
                   <input
-                    type="checkbox"
-                    checked={selectedSources.includes(a.sourceId)}
-                    onChange={() => toggleSource(a.sourceId)}
-                    className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
+                    required value={boardIds[source] ?? ''} placeholder="Employer slug or board ID"
+                    onChange={(event) => setBoardIds({ ...boardIds, [source]: event.target.value })}
+                    className={fieldClass}
                   />
-                  {SOURCE_LABELS[a.sourceId] ?? a.sourceId}
-                  {isJobSpySource(a.sourceId) && (
-                    <span className="text-[9px] px-1.5 py-0.5 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 rounded">JobSpy</span>
-                  )}
                 </label>
               ))}
             </div>
-          </div>
+          )}
 
-          {/* Phase 6A: Advanced JobSpy filters */}
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Experience Level</label>
-            <select
-              value={experienceLevel}
-              onChange={(e) => setExperienceLevel(e.target.value as typeof experienceLevel)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">Any</option>
-              <option value="0-1">0-1 years</option>
-              <option value="1-2">1-2 years</option>
-              <option value="2-3">2-3 years</option>
-              <option value="3-5">3-5 years</option>
-              <option value="5+">5+ years</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Work Arrangement</label>
-            <select
-              value={workArrangement}
-              onChange={(e) => setWorkArrangement(e.target.value as 'remote' | 'hybrid' | 'onsite' | '')}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">Any</option>
-              <option value="remote">Remote</option>
-              <option value="hybrid">Hybrid</option>
-              <option value="onsite">On-site</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Seniority</label>
-            <select
-              value={seniority}
-              onChange={(e) => setSeniority(e.target.value as typeof seniority)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">Any</option>
-              <option value="intern">Intern</option>
-              <option value="entry">Entry</option>
-              <option value="mid">Mid</option>
-              <option value="senior">Senior</option>
-              <option value="lead">Lead</option>
-              <option value="unspecified">Unspecified</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Employment Type</label>
-            <select
-              value={employmentType}
-              onChange={(e) => setEmploymentType(e.target.value as typeof employmentType)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">Any</option>
-              <option value="full-time">Full-time</option>
-              <option value="part-time">Part-time</option>
-              <option value="contract">Contract</option>
-              <option value="temporary">Temporary</option>
-              <option value="freelance">Freelance</option>
-              <option value="unspecified">Unspecified</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Job Type (JobSpy)</label>
-            <select
-              value={jobType}
-              onChange={(e) => setJobType(e.target.value as typeof jobType)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="">Any</option>
-              <option value="fulltime">Full-time</option>
-              <option value="parttime">Part-time</option>
-              <option value="contract">Contract</option>
-              <option value="internship">Internship</option>
-              <option value="temporary">Temporary</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Posted Within (hours)</label>
-            <input
-              type="number"
-              min="1"
-              max="8760"
-              value={postedWithinHours === '' ? '' : postedWithinHours}
-              onChange={(e) => setPostedWithinHours(e.target.value ? parseInt(e.target.value, 10) : '')}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="e.g. 168 (1 week)"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Radius (km)</label>
-            <input
-              type="number"
-              min="1"
-              max="500"
-              value={radiusKm === '' ? '' : radiusKm}
-              onChange={(e) => setRadiusKm(e.target.value ? parseInt(e.target.value, 10) : '')}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="e.g. 50"
-            />
-          </div>
-          <div className="flex items-end">
-            <label className="flex items-center gap-2 cursor-pointer select-none text-xs">
-              <input
-                type="checkbox"
-                checked={easyApply}
-                onChange={(e) => setEasyApply(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-              />
-              Easy Apply only
-            </label>
-          </div>
-          <div className="flex items-end">
-            <label className="flex items-center gap-2 cursor-pointer select-none text-xs" title="When enabled, JobSpy will fetch the full job description for each listing. This adds ~10-30 seconds per job on LinkedIn and may hit rate limits (429), but provides complete job details for matching and review.">
-              <input
-                type="checkbox"
-                checked={fetchDescription}
-                onChange={(e) => setFetchDescription(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 text-indigo-600 focus:ring-indigo-500"
-              />
-              Fetch full job descriptions (slower)
-            </label>
-          </div>
+          <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <summary className="cursor-pointer text-sm font-semibold">Search filters</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="grid gap-1 text-sm">
+                Job type
+                <select value={jobType} onChange={(event) => setJobType(event.target.value as typeof jobType)} className={fieldClass}>
+                  <option value="">Any</option>
+                  <option value="fulltime">Full time</option><option value="parttime">Part time</option>
+                  <option value="contract">Contract</option><option value="internship">Internship</option>
+                  <option value="temporary">Temporary</option>
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm">
+                Posted within
+                <select value={postedWithinHours} onChange={(event) => setPostedWithinHours(Number(event.target.value) || '')} className={fieldClass}>
+                  <option value="">Any time</option>
+                  <option value="24">24 hours</option><option value="72">3 days</option><option value="168">1 week</option>
+                  <option value="720">30 days</option>
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm">
+                Radius (km)
+                <input type="number" min="1" max="500" value={radiusKm}
+                  onChange={(event) => setRadiusKm(Number(event.target.value) || '')} className={fieldClass} placeholder="50" />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Exclude keywords
+                <input value={excludeKeywords} onChange={(event) => setExcludeKeywords(event.target.value)} className={fieldClass} placeholder="senior, manager" />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Exclude companies
+                <input value={excludeCompanies} onChange={(event) => setExcludeCompanies(event.target.value)} className={fieldClass} placeholder="Company names, separated by commas" />
+              </label>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-4 text-sm">
+              {[
+                { label: 'Remote only', checked: remote, change: setRemote },
+                { label: 'Easy Apply only', checked: easyApply, change: setEasyApply },
+                { label: 'Fetch full descriptions', checked: fetchDescription, change: setFetchDescription },
+              ].map(({ label, checked, change }) => (
+                <label key={label} className="flex items-center gap-2">
+                  <input type="checkbox" checked={checked} onChange={(event) => change(event.target.checked)} className="accent-indigo-600" />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="mt-3 text-xs text-slate-600 dark:text-slate-400">
+              Available filters vary by job board.
+            </p>
+          </details>
 
-          {/* Exclusion filters (local post-filters) */}
-          <div className="col-span-2 lg:col-span-2">
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Exclude Keywords (local filter)</label>
-            <input
-              value={excludeKeywords}
-              onChange={(e) => setExcludeKeywords(e.target.value)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="e.g. remote, senior, manager (comma-separated, applied after fetch)"
-            />
+          <div className="flex flex-wrap items-center gap-4">
+            <button type="submit" disabled={creating || selectedSources.length === 0 || activeSession?.status === 'running'}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+              {creating ? 'Starting…' : 'Search and save'}
+            </button>
+            <a href={`https://www.google.com/search?${googleSearch}`} target="_blank" rel="noopener noreferrer"
+              className="text-sm font-medium text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300">
+              Open Google Search ↗
+            </a>
           </div>
-          <div className="col-span-2 lg:col-span-2">
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Exclude Companies (local filter)</label>
-            <input
-              value={excludeCompanies}
-              onChange={(e) => setExcludeCompanies(e.target.value)}
-              className="w-full rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="e.g. Google, Microsoft, Amazon (comma-separated, applied after fetch)"
-            />
-          </div>
-
-          <button
-            onClick={startScrape}
-            disabled={creating || adapters.length === 0}
-            className="w-full py-2 rounded-lg bg-indigo-600 disabled:bg-indigo-300 text-white text-sm font-semibold hover:bg-indigo-700 disabled:cursor-not-allowed transition"
-          >
-            {creating ? 'Starting…' : 'Start scrape'}
-          </button>
-        </div>
-      </div>
+        </form>
+      </section>
 
       {/* Stream error */}
       {streamError && (
@@ -1013,17 +660,12 @@ export function Scrape() {
             {paused && (
               <button
                 onClick={async () => {
-                  await runScrapeSession(activeSessionId);
-                  // Poll for completion
-                  let attempts = 0;
-                  while (attempts < 60) {
-                    await new Promise(r => setTimeout(r, 2000));
-                    const s = await getScrapeSession(activeSessionId);
-                    if (s && (s.status === 'paused' || s.status === 'completed')) {
-                      setActiveSession(s);
-                      break;
-                    }
-                    attempts++;
+                  try {
+                    const started = await runScrapeSession(activeSessionId);
+                    setActiveSession({ ...activeSession, status: started.status });
+                    openStream(activeSessionId);
+                  } catch (error) {
+                    setStreamError(error instanceof Error ? error.message : 'Could not load the next batch.');
                   }
                 }}
                 className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition"

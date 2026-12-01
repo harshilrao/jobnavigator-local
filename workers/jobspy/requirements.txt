@@ -1,5 +1,2 @@
-# JobSpy worker dependencies
-# Pin to tested versions
-python-jobspy==1.4.1
-pydantic==2.8.2
-pydantic-settings==2.16.3
+# The worker uses the provider errors and normalized rows from JobSpy 1.5.
+python-jobspy==1.5.0

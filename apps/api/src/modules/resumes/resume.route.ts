@@ -13,7 +13,6 @@ import {
   getResumeTemplate,
   getCoverLetterTemplate,
   tailorResume,
-  generateCoverLetterService,
   approveGeneratedDocument,
   exportGeneratedDocument,
   listGeneratedDocuments,
@@ -25,17 +24,16 @@ import {
   type CoverLetterTemplateView,
   type GeneratedDocumentView,
   type TailoredResumeResponse,
-  type GeneratedCoverLetterResponse,
   type ResumeRevisionView,
 } from './resume.service';
 import {
   launchTailorResume,
   isTailoringInFlight,
+  generateCoverLetterDraft,
   launchGenerateCoverLetter,
   isGeneratingInFlight,
-  type VoicePreset,
 } from './tailor';
-import { cleanupOldJobs, getJobByRunId, consumeJobResult } from '../jobs/monitor';
+import { cleanupOldJobs, getJobByRunId } from '../jobs/monitor';
 import { CanonicalResumeSchema } from '@jobnavigator/shared';
 import { getVoicePresets } from '../settings/settings.service';
 import { z } from 'zod';
@@ -277,17 +275,20 @@ router.post('/tailor', (async (_req, res) => {
  * POST /api/resumes/cover-letter
  * Generate a cover letter for a specific job
  */
-const generateCoverLetterSchema = z.object({
-  originalResumeId: z.string().min(1),
-  jobId: z.string().min(1),
-  matchReportId: z.string().optional(),
-  templateId: z.string().optional(),
+const coverLetterOptions = z.object({
+  matchReportId: objectId.optional(),
+  templateId: objectId.optional(),
+  recipientName: z.string().trim().max(150).optional(),
+  recipientTitle: z.string().trim().max(150).optional(),
+  companyAddress: z.string().trim().max(300).optional(),
+  instructions: z.string().trim().max(4000).optional(),
+});
+
+const generateCoverLetterSchema = coverLetterOptions.extend({
+  originalResumeId: objectId,
+  jobId: objectId,
   tone: z.enum(['professional', 'enthusiastic', 'confident', 'conversational']).default('professional'),
   length: z.enum(['short', 'medium', 'long']).default('medium'),
-  recipientName: z.string().optional(),
-  recipientTitle: z.string().optional(),
-  companyAddress: z.string().optional(),
-  instructions: z.string().optional(),
 });
 
 router.post('/cover-letter', (async (_req, res) => {
@@ -298,7 +299,15 @@ router.post('/cover-letter', (async (_req, res) => {
     return;
   }
   try {
-    const result = await generateCoverLetterService(req.user!.id, parsed.data);
+    const { originalResumeId, tone, length, ...options } = parsed.data;
+    const lengths = { short: 'concise', medium: 'standard', long: 'detailed' } as const;
+    const result = await generateCoverLetterDraft({
+      ...options,
+      ownerId: req.user!.id,
+      resumeId: originalResumeId,
+      voiceId: tone,
+      length: lengths[length],
+    });
     res.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate cover letter';
@@ -482,40 +491,22 @@ router.get('/tailor/status', (async (_req, res) => {
  * POST /api/resumes/cover-letter/async
  * Launch background cover letter generation (returns runId immediately, 202)
  */
-const coverLetterAsyncSchema = z.object({
-  resumeId: z.string().min(1), // Resume ID or "persona"
-  jobId: z.string().optional(),
-  jdText: z.string().optional(),
-  voiceId: z.string().optional(),
+const coverLetterAsyncSchema = coverLetterOptions.extend({
+  resumeId: z.union([objectId, z.literal('persona')]),
+  jobId: objectId.optional(),
+  jdText: z.string().trim().min(1).max(30000).optional(),
+  voiceId: z.string().trim().min(1).max(100).optional(),
   length: z.enum(['concise', 'standard', 'detailed']).default('standard'),
-  // Additional UI fields
-  recipientName: z.string().optional(),
-  recipientTitle: z.string().optional(),
-  companyAddress: z.string().optional(),
-  instructions: z.string().optional(),
-  matchReportId: z.string().optional(),
-});
+}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' });
 
 router.post('/cover-letter/async', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
   const parsed = coverLetterAsyncSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ errors: parsed.error.flatten().fieldErrors });
+    res.status(400).json({ error: parsed.error.issues[0].message });
     return;
   }
-  const { runId, deduplicated } = await launchGenerateCoverLetter({
-    resumeId: parsed.data.resumeId,
-    jobId: parsed.data.jobId,
-    jdText: parsed.data.jdText,
-    voiceId: parsed.data.voiceId,
-    length: parsed.data.length,
-    ownerId: req.user!.id,
-    recipientName: parsed.data.recipientName,
-    recipientTitle: parsed.data.recipientTitle,
-    companyAddress: parsed.data.companyAddress,
-    instructions: parsed.data.instructions,
-    matchReportId: parsed.data.matchReportId,
-  });
+  const { runId, deduplicated } = await launchGenerateCoverLetter({ ...parsed.data, ownerId: req.user!.id });
   res.status(deduplicated ? 200 : 202).json({ runId, deduplicated });
 }) as RequestHandler);
 
@@ -564,6 +555,7 @@ router.get('/tailor/result/:runId', (async (_req, res) => {
 router.get('/cover-letter/result/:runId', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
   const { runId } = req.params;
+  cleanupOldJobs();
   const job = getJobByRunId(runId);
 
   if (!job || job.jobType !== 'generate_cover_letter') {
@@ -576,19 +568,8 @@ router.get('/cover-letter/result/:runId', (async (_req, res) => {
     return;
   }
 
-  if (job.status === 'pending' || job.status === 'running') {
-    res.json({ status: job.status, runId });
-    return;
-  }
-
-  // Job completed or failed - consume and return result
-  const consumedJob = consumeJobResult(runId);
-  if (job.status === 'failed') {
-    res.status(500).json({ status: 'failed', runId, error: job.error });
-    return;
-  }
-
-  res.json({ status: 'completed', runId, result: consumedJob?.result });
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: job.status, runId, result: job.result, error: job.error });
 }) as RequestHandler);
 
 /**

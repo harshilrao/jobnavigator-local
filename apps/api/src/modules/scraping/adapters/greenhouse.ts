@@ -7,16 +7,16 @@ import {
   type ScrapeSourceAdapter,
   type SourcePolicies,
 } from '@jobnavigator/shared';
-import { RateLimiter } from '../adapter';
+import { pageBoardJobs, RateLimiter } from '../adapter';
 
 const GREENHOUSE_SOURCE: ScrapeSource = 'greenhouse';
 
 /**
  * Greenhouse adapter.
  *
- * Greenhouse exposes a public, unauthenticated Harvest API:
- *   GET https://harvest.greenhouse.io/v1/boards/{board_id}/jobs?content=true
- *   GET https://harvest.greenhouse.io/v1/boards/{board_id}/jobs/{job_id}
+ * Greenhouse exposes a public, unauthenticated Job Board API:
+ *   GET https://boards-api.greenhouse.io/v1/boards/{board_id}/jobs?content=true
+ *   GET https://boards-api.greenhouse.io/v1/boards/{board_id}/jobs/{job_id}
  *
  * This adapter is configured with a boardId and an optional baseUrl (for
  * fixture/test servers). It does not bypass CAPTCHA, login, or anti-bot
@@ -42,7 +42,7 @@ export class GreenhouseAdapter implements ScrapeSourceAdapter {
 
   constructor(boardId: string, baseUrl?: string) {
     this.boardId = boardId;
-    this.baseUrl = baseUrl ?? 'https://harvest.greenhouse.io/v1';
+    this.baseUrl = baseUrl ?? 'https://boards-api.greenhouse.io/v1';
     this.limiter = new RateLimiter(this.sourcePolicies.rateLimitMs);
   }
 
@@ -55,7 +55,7 @@ export class GreenhouseAdapter implements ScrapeSourceAdapter {
   }
 
   async fetchJobs(params: FetchJobsParams): Promise<FetchJobsResult> {
-    await this.limiter.wait();
+    await this.limiter.wait(params.signal);
 
     // Always create our own AbortController so we can enforce timeouts.
     // Also listen to the caller's signal for cooperative cancellation.
@@ -69,9 +69,7 @@ export class GreenhouseAdapter implements ScrapeSourceAdapter {
 
     try {
       const url = new URL(this.boardUrl());
-      if (params.query) url.searchParams.set('search', params.query);
-      if (params.limit) url.searchParams.set('per_page', String(params.limit));
-      if (params.offset) url.searchParams.set('page', String(Math.floor(params.offset / (params.limit ?? 50)) + 1));
+      url.searchParams.set('content', 'true');
 
       const response = await fetch(url.toString(), {
         signal,
@@ -107,7 +105,7 @@ export class GreenhouseAdapter implements ScrapeSourceAdapter {
         };
       });
 
-      return { jobs, hasMore: false };
+      return pageBoardJobs(jobs, params);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw err;

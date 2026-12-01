@@ -3,7 +3,7 @@
     Sets up the JobSpy Python worker virtual environment and installs dependencies.
 .DESCRIPTION
     Creates a Python 3.10+ virtual environment in workers/jobspy/.venv and installs
-    the pinned dependencies from requirements.txt (python-jobspy, pydantic).
+    the pinned dependencies from requirements.txt.
 .NOTES
     Run from the repository root: .\workers\jobspy\setup.ps1
 #>
@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $workerDir = $scriptDir
 $venvDir = Join-Path $workerDir '.venv'
-$isWindows = $PSVersionTable.Platform -like '*Win*'
+$isWindows = $env:OS -eq 'Windows_NT'
 $pythonExe = if ($isWindows) { Join-Path $venvDir 'Scripts\python.exe' } else { Join-Path $venvDir 'bin/python' }
 $pipExe = if ($isWindows) { Join-Path $venvDir 'Scripts\pip.exe' } else { Join-Path $venvDir 'bin/pip' }
 $requirements = Join-Path $workerDir 'requirements.txt'
@@ -67,7 +67,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # Verify jobspy is importable
 Write-Host "Verifying JobSpy installation..." -ForegroundColor Yellow
-& $pythonExe -c "from jobspy import scrape_jobs; print('JobSpy OK')"
+& $pythonExe -c "from importlib.metadata import version; from jobspy import scrape_jobs; print('JobSpy ' + version('python-jobspy'))"
 if ($LASTEXITCODE -ne 0) {
     Write-Error "JobSpy import test failed"
     exit 1
@@ -85,5 +85,4 @@ Write-Host "`n=== Setup Complete ===" -ForegroundColor Green
 Write-Host "Worker ready at: $workerDir\worker.py"
 Write-Host "Python executable: $pythonExe"
 Write-Host ""
-Write-Host "To test manually:"
-Write-Host "  $pythonExe $workerDir\worker.py <<< '{\"version\":1,\"requestId\":\"test\",\"params\":{\"sources\":[\"linkedin\"],\"query\":\"software engineer\",\"location\":\"New York\",\"resultsWanted\":5}}'"
+Write-Host "See workers/jobspy/README.md for a diagnostic request."

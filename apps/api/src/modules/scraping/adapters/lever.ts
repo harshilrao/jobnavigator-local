@@ -7,7 +7,7 @@ import {
   type ScrapeSourceAdapter,
   type SourcePolicies,
 } from '@jobnavigator/shared';
-import { RateLimiter } from '../adapter';
+import { pageBoardJobs, RateLimiter } from '../adapter';
 
 const LEVER_SOURCE: ScrapeSource = 'lever';
 
@@ -47,13 +47,9 @@ export class LeverAdapter implements ScrapeSourceAdapter {
   }
 
   async fetchJobs(params: FetchJobsParams): Promise<FetchJobsResult> {
-    await this.limiter.wait();
+    await this.limiter.wait(params.signal);
 
-    const controller = new AbortController();
-    const signal = params.signal ?? controller.signal;
-    const timeout = setTimeout(() => {
-      if (!signal.aborted) controller.abort();
-    }, this.sourcePolicies.timeoutMs);
+    const signal = AbortSignal.any([params.signal, AbortSignal.timeout(this.sourcePolicies.timeoutMs)]);
 
     try {
       const url = new URL(`${this.baseUrl}/postings/${encodeURIComponent(this.company)}`);
@@ -74,7 +70,10 @@ export class LeverAdapter implements ScrapeSourceAdapter {
         const job = j as {
           id: string;
           text: string;
-          hostUrl: string;
+          hostedUrl?: string;
+          hostUrl?: string;
+          applyUrl?: string;
+          descriptionPlain?: string;
           createdAt: number;
           categories?: {
             location?: string;
@@ -89,30 +88,20 @@ export class LeverAdapter implements ScrapeSourceAdapter {
           title: job.text ?? '',
           company: this.company,
           location: job.categories?.location ?? undefined,
-          url: job.hostUrl,
-          description: job.plainTextContent ?? undefined,
-          descriptionStatus: job.plainTextContent ? 'complete' : 'missing',
+          url: job.hostedUrl ?? job.hostUrl ?? job.applyUrl ?? '',
+          directJobUrl: job.applyUrl,
+          description: job.descriptionPlain ?? job.plainTextContent,
+          descriptionStatus: job.descriptionPlain || job.plainTextContent ? 'complete' : 'missing',
           postedAt: job.createdAt ? new Date(job.createdAt) : undefined,
         };
       });
 
-      // Client-side query filter (Lever doesn't support query in listing API).
-      const filtered = params.query
-        ? jobs.filter(
-            (j) =>
-              j.title.toLowerCase().includes(params.query!.toLowerCase()) ||
-              (j.company ?? '').toLowerCase().includes(params.query!.toLowerCase()),
-          )
-        : jobs;
-
-      return { jobs: filtered, hasMore: false };
+      return pageBoardJobs(jobs, params);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw err;
       }
       throw new Error(`Lever fetchJobs failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -137,7 +126,10 @@ export class LeverAdapter implements ScrapeSourceAdapter {
       const job = data as {
         id: string;
         text: string;
-        hostUrl: string;
+        hostedUrl?: string;
+        hostUrl?: string;
+        applyUrl?: string;
+        descriptionPlain?: string;
         plainTextContent?: string;
         categories?: { location?: string };
       };
@@ -146,10 +138,10 @@ export class LeverAdapter implements ScrapeSourceAdapter {
         sourceJobId: job.id,
         title: job.text ?? '',
         company: this.company,
-        description: job.plainTextContent ?? '',
-        descriptionStatus: job.plainTextContent ? 'complete' : 'missing',
+        description: job.descriptionPlain ?? job.plainTextContent ?? '',
+        descriptionStatus: job.descriptionPlain || job.plainTextContent ? 'complete' : 'missing',
         location: job.categories?.location ?? undefined,
-        applyUrl: job.hostUrl,
+        applyUrl: job.applyUrl ?? job.hostedUrl ?? job.hostUrl,
       };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {

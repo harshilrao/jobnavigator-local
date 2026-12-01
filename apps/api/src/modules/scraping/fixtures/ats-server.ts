@@ -1,4 +1,5 @@
 import express from 'express';
+import { once } from 'node:events';
 import type { Server } from 'http';
 
 /**
@@ -8,11 +9,11 @@ import type { Server } from 'http';
  * SmartRecruiters so the scraping adapters can be tested without hitting
  * live external sites. Fixtures are NOT evidence of live provider support.
  *
- * Each fixture server listens on a dedicated port:
- *   Greenhouse: 9001  (GET /boards/:boardId/jobs)
- *   Lever:      9002  (GET /postings/:company?mode=json)
- *   Ashby:      9003  (POST /postings/job-board)
- *   SmartRecruiters: 9004 (GET /companies/:companyId/jobs, GET /jobs/:id)
+ * Each fixture server listens on an ephemeral port:
+ *   Greenhouse:  (GET /boards/:boardId/jobs)
+ *   Lever:  (GET /postings/:company?mode=json)
+ *   Ashby:  (GET /posting-api/job-board/:boardId)
+ *   SmartRecruiters: (GET /companies/:companyId/jobs, GET /jobs/:id)
  */
 
 const GREENHOUSE_JOBS = {
@@ -50,46 +51,48 @@ const LEVER_POSTINGS = [
   {
     id: 'lever-001',
     text: 'Full Stack Developer',
-    hostUrl: 'https://jobs.lever.co/acme/lever-001',
+    hostedUrl: 'https://jobs.lever.co/acme/lever-001',
+    applyUrl: 'https://jobs.lever.co/acme/lever-001/apply',
     createdAt: 1768435200000,
     categories: { location: 'Ottawa, ON, Canada', department: 'Engineering' },
-    plainTextContent:
+    descriptionPlain:
       'Full Stack Developer role. Build features with React and Node.js. Requirements: TypeScript, React, Node.js, 3+ years.',
   },
   {
     id: 'lever-002',
     text: 'Engineering Manager',
-    hostUrl: 'https://jobs.lever.co/acme/lever-002',
+    hostedUrl: 'https://jobs.lever.co/acme/lever-002',
     createdAt: 1768348800000,
     categories: { location: 'Toronto, ON, Canada' },
-    plainTextContent: null,
+    descriptionPlain: null,
   },
 ];
 
 const ASHBY_POSTINGS = {
-  jobPostings: [
+  jobs: [
     {
       id: 'ashby-001',
       title: 'DevOps Engineer',
-      applicationUrl: 'https://jobs.ashbyhq.com/acme/ashby-001',
-      jobLocation: 'Montreal, QC, Canada',
+      jobUrl: 'https://jobs.ashbyhq.com/acme/ashby-001',
+      applyUrl: 'https://jobs.ashbyhq.com/acme/ashby-001/application',
+      location: 'Montreal, QC, Canada',
       jobAddressCity: 'Montreal',
       jobAddressRegion: 'QC',
       jobAddressCountry: 'Canada',
-      content:
+      descriptionPlain:
         'DevOps Engineer. Manage CI/CD pipelines and infrastructure. Requirements: AWS, Docker, Kubernetes, Terraform.',
-      updatedAt: '2026-01-12T10:00:00Z',
+      publishedAt: '2026-01-12T10:00:00Z',
     },
     {
       id: 'ashby-002',
       title: 'Security Engineer',
-      applicationUrl: 'https://jobs.ashbyhq.com/acme/ashby-002',
-      jobLocation: null,
+      jobUrl: 'https://jobs.ashbyhq.com/acme/ashby-002',
+      location: null,
       jobAddressCity: null,
       jobAddressRegion: null,
       jobAddressCountry: null,
-      content: null,
-      updatedAt: '2026-01-11T10:00:00Z',
+      descriptionPlain: null,
+      publishedAt: '2026-01-11T10:00:00Z',
     },
   ],
 };
@@ -128,33 +131,32 @@ const SMARTRECRUITERS_JOBS = {
   ],
 };
 
-function startGreenhouse(port: number): Server {
+function startGreenhouse(): Server {
   const app = express();
   app.get('/boards/:boardId/jobs', (_req, res) => {
     res.json(GREENHOUSE_JOBS);
   });
-  return app.listen(port, '127.0.0.1');
+  return app.listen(0, '127.0.0.1');
 }
 
-function startLever(port: number): Server {
+function startLever(): Server {
   const app = express();
   app.get('/postings/:company', (_req, res) => {
     res.set('Content-Type', 'application/json');
     res.send(LEVER_POSTINGS);
   });
-  return app.listen(port, '127.0.0.1');
+  return app.listen(0, '127.0.0.1');
 }
 
-function startAshby(port: number): Server {
+function startAshby(): Server {
   const app = express();
-  app.use(express.json());
-  app.post('/postings/job-board', (_req, res) => {
+  app.get('/posting-api/job-board/:boardId', (_req, res) => {
     res.json(ASHBY_POSTINGS);
   });
-  return app.listen(port, '127.0.0.1');
+  return app.listen(0, '127.0.0.1');
 }
 
-function startSmartRecruiters(port: number): Server {
+function startSmartRecruiters(): Server {
   const app = express();
   app.get('/companies/:companyId/jobs', (_req, res) => {
     res.json(SMARTRECRUITERS_JOBS);
@@ -167,23 +169,27 @@ function startSmartRecruiters(port: number): Server {
     }
     res.json(job);
   });
-  return app.listen(port, '127.0.0.1');
+  return app.listen(0, '127.0.0.1');
 }
 
-export function startFixtureServers(): { port: number; server: Server }[] {
-  const servers: { port: number; server: Server }[] = [
-    { port: 9001, server: startGreenhouse(9001) },
-    { port: 9002, server: startLever(9002) },
-    { port: 9003, server: startAshby(9003) },
-    { port: 9004, server: startSmartRecruiters(9004) },
-  ];
-  return servers;
+type FixtureSource = 'greenhouse' | 'lever' | 'ashby' | 'smartrecruiters';
+export type AtsFixture = { source: FixtureSource; baseUrl: string; server: Server };
+
+export async function startFixtureServers(): Promise<AtsFixture[]> {
+  const sources = {
+    greenhouse: startGreenhouse, lever: startLever, ashby: startAshby, smartrecruiters: startSmartRecruiters,
+  } as const;
+  return Promise.all((Object.entries(sources) as [FixtureSource, () => Server][]).map(async ([source, start]) => {
+    const server = start();
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture port');
+    return { source, baseUrl: `http://127.0.0.1:${address.port}`, server };
+  }));
 }
 
-export function stopFixtureServers(
-  servers: { port: number; server: Server }[],
-): void {
-  for (const { server } of servers) {
-    server.close();
-  }
+export async function stopFixtureServers(servers: AtsFixture[]): Promise<void> {
+  await Promise.all(servers.map(({ server }) => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  })));
 }

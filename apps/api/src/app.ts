@@ -12,6 +12,7 @@ import scrapeRouter from './modules/scraping/scrape.route';
 import aiRouter from './modules/ai/ai.route';
 import { resumeRouter } from './modules/resumes/resume.route';
 import settingsRouter from './modules/settings/settings.route';
+import { applicationRouter } from './modules/applications/application.route';
 import { monitorRouter } from './modules/jobs/monitor';
 import { getEnv } from './config/env';
 
@@ -49,6 +50,7 @@ export function createApp(): Application {
   app.use('/api/persona', personaRouter);
   app.use('/api/documents', documentsRouter);
   app.use('/api/jobs', jobsRouter);
+  app.use('/api/applications', applicationRouter);
 
 // Protected scraping routes (require valid access token).
 app.use('/api/scrape', scrapeRouter);

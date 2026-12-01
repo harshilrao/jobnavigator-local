@@ -26,14 +26,16 @@ dotenvConfig({ path: findEnvFile(), override: true });
 console.log('[api] dotenv MONGODB_URI present:', !!process.env.MONGODB_URI);
 
 import { createApp } from './app';
-import { connectDB, closeDB } from './config/mongodb';
+import { connectDB, closeDB, isDBConnected } from './config/mongodb';
 import { getEnv } from './config/env';
+import { startApplicationWorker } from './modules/applications/application.service';
 
 const env = getEnv();
 
 async function start(): Promise<void> {
   await connectDB();
   const app = createApp();
+  const stopApplications = isDBConnected() ? startApplicationWorker() : () => {};
 
   const server = app.listen(env.PORT, '127.0.0.1', () => {
     // eslint-disable-next-line no-console
@@ -47,6 +49,7 @@ async function start(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     // eslint-disable-next-line no-console
     console.log(`[api] ${signal} received, shutting down...`);
+    stopApplications();
     return new Promise<void>((resolve) => {
       server.close(() => {
         // eslint-disable-next-line no-console

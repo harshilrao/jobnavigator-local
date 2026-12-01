@@ -7,7 +7,7 @@ import {
   type ScrapeSourceAdapter,
   type SourcePolicies,
 } from '@jobnavigator/shared';
-import { RateLimiter } from '../adapter';
+import { pageBoardJobs, RateLimiter } from '../adapter';
 
 const ASHBY_SOURCE: ScrapeSource = 'ashby';
 
@@ -15,7 +15,7 @@ const ASHBY_SOURCE: ScrapeSource = 'ashby';
  * Ashby adapter.
  *
  * Ashby exposes a public job board API:
- *   POST https://api.ashbyhq.com/postings/job-board
+ *   GET https://api.ashbyhq.com/posting-api/job-board/{boardName}
  *   Body: { jobBoardId: string, includeJobs: boolean, includeContent: boolean }
  *
  * Requires a jobBoardId (the employer's Ashby job board identifier).
@@ -47,83 +47,36 @@ export class AshbyAdapter implements ScrapeSourceAdapter {
   }
 
   async fetchJobs(params: FetchJobsParams): Promise<FetchJobsResult> {
-    await this.limiter.wait();
+    await this.limiter.wait(params.signal);
+    const signal = AbortSignal.any([params.signal, AbortSignal.timeout(this.sourcePolicies.timeoutMs)]);
+    const response = await fetch(`${this.baseUrl}/posting-api/job-board/${encodeURIComponent(this.jobBoardId)}`, {
+      signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`Ashby API returned ${response.status}`);
 
-    const controller = new AbortController();
-    const signal = params.signal ?? controller.signal;
-    const timeout = setTimeout(() => {
-      if (!signal.aborted) controller.abort();
-    }, this.sourcePolicies.timeoutMs);
-
-    try {
-      const response = await fetch(`${this.baseUrl}/postings/job-board`, {
-        method: 'POST',
-        signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          jobBoardId: this.jobBoardId,
-          includeJobs: true,
-          includeContent: true,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Ashby API returned ${response.status}`);
-      }
-
-      const data = await response.json();
-      const postings = data.jobPostings ?? [];
-
-      const jobs: RawJob[] = postings.map((j: unknown) => {
-        const job = j as {
-          id: string;
-          title: string;
-          applicationUrl: string;
-          jobLocation?: string | null;
-          jobAddressCity?: string | null;
-          jobAddressRegion?: string | null;
-          jobAddressCountry?: string | null;
-          content?: string | null;
-          updatedAt?: string;
-          [key: string]: unknown;
-        };
-        return {
-          sourceJobId: job.id,
-          title: job.title ?? '',
-          company: undefined, // known from board config
-          location:
-            job.jobLocation ??
-            [job.jobAddressCity, job.jobAddressRegion, job.jobAddressCountry]
-              .filter(Boolean)
-              .join(', ') ??
-            undefined,
-          url: job.applicationUrl,
-          description: job.content ?? undefined,
-          descriptionStatus: job.content ? 'complete' : 'missing',
-          postedAt: job.updatedAt ? new Date(job.updatedAt) : undefined,
-        };
-      });
-
-      const filtered = params.query
-        ? jobs.filter(
-            (j) =>
-              j.title.toLowerCase().includes(params.query!.toLowerCase()) ||
-              (j.location ?? '').toLowerCase().includes(params.query!.toLowerCase()),
-          )
-        : jobs;
-
-      return { jobs: filtered, hasMore: false };
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw err;
-      }
-      throw new Error(`Ashby fetchJobs failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      clearTimeout(timeout);
-    }
+    const data = await response.json() as { jobs?: {
+      id?: string;
+      title: string;
+      jobUrl: string;
+      applyUrl?: string;
+      location?: string;
+      descriptionPlain?: string;
+      publishedAt?: string;
+      isListed?: boolean;
+    }[] };
+    const jobs: RawJob[] = (data.jobs ?? []).filter((job) => job.isListed !== false).map((job) => ({
+      sourceJobId: job.id ?? job.jobUrl.split('/').filter(Boolean).at(-1) ?? job.jobUrl,
+      title: job.title,
+      company: this.jobBoardId,
+      location: job.location,
+      url: job.jobUrl,
+      directJobUrl: job.applyUrl,
+      description: job.descriptionPlain,
+      descriptionStatus: job.descriptionPlain ? 'complete' : 'missing',
+      postedAt: job.publishedAt ? new Date(job.publishedAt) : undefined,
+    }));
+    return pageBoardJobs(jobs, params);
   }
 
   async fetchDetail(sourceJobId: string): Promise<JobDetail | null> {
@@ -144,7 +97,7 @@ export class AshbyAdapter implements ScrapeSourceAdapter {
         description: job.description ?? '',
         descriptionStatus: job.descriptionStatus ?? 'missing',
         location: job.location,
-        applyUrl: job.url,
+        applyUrl: job.directJobUrl ?? job.url,
       };
     } catch {
       return null;

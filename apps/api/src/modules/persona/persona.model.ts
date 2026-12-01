@@ -121,7 +121,6 @@ const personaSchema = new Schema<PersonaDoc>(
   { timestamps: true }
 );
 
-personaSchema.index({ ownerId: 1 }, { unique: true });
 
 export const Persona: Model<PersonaDoc> =
   mongoose.models.Persona ?? mongoose.model<PersonaDoc>('Persona', personaSchema);

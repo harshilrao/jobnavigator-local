@@ -7,7 +7,7 @@ const personaRouter = Router();
 
 const personaSchema = z.object({
   fullName: z.string().trim().optional(),
-  email: z.string().email().optional(),
+  email: z.union([z.string().email(), z.literal('')]).optional(),
   phone: z.string().trim().optional(),
   locations: z.array(z.any()).optional(),
   skills: z.array(z.string()).optional(),

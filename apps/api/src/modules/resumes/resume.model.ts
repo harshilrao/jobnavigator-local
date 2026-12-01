@@ -620,63 +620,57 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Robo
 /** Default system cover letter template */
 export const DEFAULT_COVER_LETTER_TEMPLATE = {
   name: 'Professional Standard',
-  description: 'Classic business letter format',
+  description: 'Single-column business letter with a compact contact header',
   htmlTemplate: `<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Cover Letter - {{header.senderName}}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cover Letter · {{header.senderName}}</title>
   <style>{{{css}}}</style>
 </head>
 <body>
-  <div class="letter">
-    <header class="letter-header">
-      <div class="sender">
-        <p class="sender-name">{{header.senderName}}</p>
-        {{#if header.senderEmail}}<p>{{header.senderEmail}}</p>{{/if}}
-        {{#if header.senderPhone}}<p>{{header.senderPhone}}</p>{{/if}}
-        {{#if header.senderLocation}}<p>{{header.senderLocation}}</p>{{/if}}
-      </div>
-      <div class="date">{{header.date}}</div>
-      <div class="recipient">
-        {{#if header.recipientName}}<p>{{header.recipientName}}</p>{{/if}}
-        {{#if header.recipientTitle}}<p>{{header.recipientTitle}}</p>{{/if}}
-        <p>{{header.companyName}}</p>
-        {{#if header.companyAddress}}<p>{{header.companyAddress}}</p>{{/if}}
-      </div>
+  <main class="letter">
+    <header class="sender">
+      <h1>{{header.senderName}}</h1>
+      <ul class="contact">
+        {{#if header.senderEmail}}<li>{{header.senderEmail}}</li>{{/if}}
+        {{#if header.senderPhone}}<li>{{header.senderPhone}}</li>{{/if}}
+        {{#if header.senderLocation}}<li>{{header.senderLocation}}</li>{{/if}}
+      </ul>
     </header>
-
-    <div class="salutation">{{salutation}}</div>
-
-    <div class="body">
-      {{#each body}}
-      <p>{{this}}</p>
-      {{/each}}
+    {{#if header.date}}<p class="date">{{header.date}}</p>{{/if}}
+    <div class="recipient">
+      {{#if header.recipientName}}<p>{{header.recipientName}}</p>{{/if}}
+      {{#if header.recipientTitle}}<p>{{header.recipientTitle}}</p>{{/if}}
+      {{#if header.companyName}}<p>{{header.companyName}}</p>{{/if}}
+      {{#if header.companyAddress}}<p class="address">{{header.companyAddress}}</p>{{/if}}
     </div>
-
-    <div class="closing">
-      <p>{{closing}}</p>
-      <p class="signature">{{signature}}</p>
-    </div>
-  </div>
+    {{#if salutation}}<p class="salutation">{{salutation}}</p>{{/if}}
+    {{#each body}}<p class="paragraph">{{this}}</p>{{/each}}
+    <footer class="signature">
+      {{#if closing}}<p>{{closing}}</p>{{/if}}
+      {{#if signature}}<p><strong>{{signature}}</strong></p>{{/if}}
+    </footer>
+  </main>
 </body>
 </html>`,
-  cssTemplate: `@page { size: A4; margin: 25mm; }
-* { box-sizing: border-box; }
-body { font-family: Georgia, 'Times New Roman', Times, serif; font-size: 12pt; line-height: 1.6; color: #1a1a1a; }
-.letter { max-width: 700px; margin: 0 auto; }
-.letter-header { display: flex; justify-content: space-between; margin-bottom: 32px; }
-.sender { text-align: left; }
-.sender-name { font-weight: 600; font-size: 13pt; margin: 0 0 4px; }
-.sender p { margin: 2px 0; color: #444; font-size: 11pt; }
-.date { text-align: right; margin-bottom: 24px; color: #444; }
-.recipient { text-align: right; margin-bottom: 24px; }
-.recipient p { margin: 2px 0; }
-.salutation { margin-bottom: 16px; font-weight: 500; }
-.body { margin-bottom: 24px; }
-.body p { margin: 0 0 12px; text-align: justify; }
-.closing { margin-top: 24px; }
-.signature { margin-top: 48px; font-weight: 500; }`,
+  cssTemplate: `* { box-sizing: border-box; }
+body { margin: 0; background: white; color: #172437; font: 11pt/1.55 Arial, Helvetica, sans-serif; }
+.letter { max-width: 760px; margin: 0 auto; }
+.letter p { margin: 0; }
+.sender { break-inside: avoid; border-bottom: 2px solid #344961; padding-bottom: 12pt; margin-bottom: 14pt; }
+.sender h1 { margin: 0; font-size: 23pt; line-height: 1.15; }
+.contact { list-style: none; display: flex; flex-wrap: wrap; gap: 2pt 12pt; color: #44566b; font-size: 9.5pt; padding: 0; margin: 4pt 0 0; overflow-wrap: anywhere; }
+.contact:empty, .recipient:not(:has(p)), .signature:not(:has(p)) { display: none; }
+.letter .date { margin-bottom: 10pt; }
+.recipient { break-inside: avoid; margin-bottom: 12pt; }
+.address { white-space: pre-line; }
+.letter .salutation, .letter .paragraph { margin-bottom: 10pt; }
+.paragraph { orphans: 2; widows: 2; }
+.signature { break-inside: avoid; margin-top: 12pt; }
+.signature p + p { margin-top: 3pt; }
+@media screen { .letter { padding: clamp(18px, 5vw, 48px); } }`,
   isDefault: true,
   isSystem: true,
 };

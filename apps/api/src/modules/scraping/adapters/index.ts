@@ -9,7 +9,7 @@ import { createGreenhouseAdapter } from './greenhouse';
 import { createLeverAdapter } from './lever';
 import { createAshbyAdapter } from './ashby';
 import { createSmartRecruitersAdapter } from './smartrecruiters';
-import { createJobSpyAdapter, getJobSpyDescriptor, isJobSpySource, getJobSpySources, type JobSpySource } from './jobspy';
+import { createJobSpyAdapter, getJobSpyDescriptor, isJobSpySource } from './jobspy';
 
 /**
  * Lightweight adapter descriptors for the UI (supportsQuery, etc.).
@@ -48,7 +48,7 @@ const desc = (
   ...overrides,
 });
 
-const DESCRIPTORS: Record<ScrapeSource, ScrapeSourceDescriptor> = {
+const DESCRIPTORS: Record<Exclude<ScrapeSource, 'other'>, ScrapeSourceDescriptor> = {
   greenhouse: desc('greenhouse', {
     supportsQuery: true,
     capabilities: {
@@ -88,27 +88,12 @@ const DESCRIPTORS: Record<ScrapeSource, ScrapeSourceDescriptor> = {
       employmentType: S, excludeKeywords: M, excludeCompanies: M,
     },
   }),
-  other: desc('other', {
-    sourcePolicies: {
-      rateLimitMs: 5000,
-      concurrency: 1,
-      timeoutMs: 30000,
-      respectsRobots: true,
-      requiresAuth: false,
-    },
-    capabilities: {
-      query: U, company: U, location: U,
-      experienceLevel: U, workArrangement: U, postedWithinHours: U,
-      country: U, provinceState: U, jobType: U,
-      easyApply: U, radiusKm: U, seniority: U,
-      employmentType: U, excludeKeywords: M, excludeCompanies: M,
-    },
-  }),
-  // Phase 6A: JobSpy aggregator sources
-  linkedin: getJobSpyDescriptor('linkedin')!,
-  indeed: getJobSpyDescriptor('indeed')!,
-  glassdoor: getJobSpyDescriptor('glassdoor')!,
-  zip_recruiter: getJobSpyDescriptor('zip_recruiter')!,
+
+  linkedin: getJobSpyDescriptor('linkedin'),
+  indeed: getJobSpyDescriptor('indeed'),
+  glassdoor: getJobSpyDescriptor('glassdoor'),
+  zip_recruiter: getJobSpyDescriptor('zip_recruiter'),
+  google: getJobSpyDescriptor('google'),
 };
 
 /**
@@ -134,15 +119,18 @@ export function createSmartRecruiters(companyId: string, baseUrl?: string): Scra
 }
 
 export function listAdapters(): ScrapeSourceDescriptor[] {
-  return Object.values(DESCRIPTORS);
+  return Object.values(DESCRIPTORS).map((descriptor) => isJobSpySource(descriptor.sourceId)
+    ? getJobSpyDescriptor(descriptor.sourceId)
+    : descriptor);
 }
 
 export function getAdapterDescriptor(sourceId: ScrapeSource): ScrapeSourceDescriptor | undefined {
-  return DESCRIPTORS[sourceId];
+  if (sourceId === 'other') return undefined;
+  return isJobSpySource(sourceId) ? getJobSpyDescriptor(sourceId) : DESCRIPTORS[sourceId];
 }
 
 export function isSourceSupported(sourceId: string): sourceId is ScrapeSource {
-  return sourceId in DESCRIPTORS;
+  return Object.hasOwn(DESCRIPTORS, sourceId) && sourceId !== 'other';
 }
 
 export function createAdapter(
@@ -152,7 +140,7 @@ export function createAdapter(
 ): ScrapeSourceAdapter | undefined {
   // JobSpy sources don't need identifier/baseUrl
   if (isJobSpySource(sourceId)) {
-    return createJobSpyAdapter([sourceId as JobSpySource]);
+    return createJobSpyAdapter(sourceId);
   }
   switch (sourceId) {
     case 'greenhouse':
@@ -170,4 +158,4 @@ export function createAdapter(
 }
 
 export type { ScrapeSourceAdapter, ScrapeSource, ScrapeSourceDescriptor };
-export { createJobSpyAdapter, isJobSpySource, getJobSpySources, getJobSpyDescriptor } from './jobspy';
+export { isJobSpySource } from './jobspy';

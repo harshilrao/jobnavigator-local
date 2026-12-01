@@ -145,7 +145,11 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
 
   it('honors tailoring options, keeps the source snapshot and exports the reviewed content', async () => {
     const original = await Packer.toBuffer(new Document({
-      sections: [{ children: [new Paragraph('Morgan Chen'), new Paragraph('Built dashboards for the support team.')] }],
+      sections: [{ children: [
+        new Paragraph('Morgan Chen'),
+        new Paragraph('Built dashboards for the support team.'),
+        new Paragraph('Skills: TypeScript, PostgreSQL'),
+      ] }],
     }));
     const upload = new FormData();
     upload.set('file', new Blob([new Uint8Array(original)], {
@@ -155,7 +159,10 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(uploaded.status).toBe(201);
     const { id: baseResumeId } = await uploaded.json();
 
-    const createdJob = await request('/api/jobs', { title: 'Software Engineer', description: 'Build accessible dashboards.' });
+    const createdJob = await request('/api/jobs', {
+      title: 'Software Engineer',
+      description: 'Build accessible dashboards with TypeScript and Kubernetes.',
+    });
     expect(createdJob.status).toBe(201);
     const { job: { id: jobId } } = await createdJob.json();
     const match = await MatchReport.create({
@@ -164,16 +171,21 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       status: 'complete', generatedAt: new Date(),
     });
     const templates = await request('/api/resumes/templates/resume');
-    const { id: templateId } = (await templates.json()).find((template: { name: string }) =>
-      template.name === PROFESSIONAL_RESUME_TEMPLATE.name,
-    );
+    expect((await templates.json()).map((template: { name: string }) => template.name)).toEqual([DEFAULT_RESUME_TEMPLATE.name]);
+    const { htmlTemplate, cssTemplate } = PROFESSIONAL_RESUME_TEMPLATE;
+    const custom = await request('/api/resumes/templates/resume', {
+      name: 'Saved custom resume', htmlTemplate, cssTemplate,
+    });
+    expect(custom.status).toBe(201);
+    const { id: templateId } = await custom.json();
 
     const rewritten = 'Developed dashboards for the support team.';
     const corrected = 'Developed support team dashboards.';
     replies.push(
       sampleResume,
       { fitScore: 8, missingKeywords: [], analysis: 'Relevant experience' },
-      { summary: 'Developer with dashboard experience.', experience: [{ bullets: [rewritten] }], skills: ['TypeScript', 'Unsupported Skill'] },
+      { summary: 'Developer with dashboard experience.', experience: [{ bullets: [rewritten], description: 'Migrated to Kubernetes and reduced costs by 30%.' }],
+        skills: ['TypeScript', 'Unsupported Skill'] },
       { overallScore: 60 }, // Valid JSON with missing scores must be retried.
       {
         formatScore: 75, keywordScore: 80, semanticScore: 90,
@@ -197,6 +209,12 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(result.canonicalResume.skills.map(skill => skill.name)).toEqual(['TypeScript', 'PostgreSQL']);
     expect(result.changes).toContainEqual(expect.objectContaining({ original: sampleResume.experience[0].highlights[0], proposed: corrected }));
     expect(result.stages?.ats?.overallScore).toBe(83);
+    expect(result.stages?.keywordCoverage?.keywords).toEqual([
+      { keyword: 'Kubernetes', source: null, draft: null },
+      { keyword: 'TypeScript', source: { section: 'Skills', excerpt: 'TypeScript' }, draft: { section: 'Skills', excerpt: 'TypeScript' } },
+    ]);
+    expect(result.canonicalResume.experience[0].description).toBe('');
+    expect(result.warnings).toContain('Some proposed edits were left out to preserve job terms and claims supported by your resume.');
     expect(result.stages?.corrections).toHaveLength(1);
     expect(result.htmlPreview).toContain('class="resume-grid"');
 

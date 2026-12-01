@@ -1,12 +1,3 @@
-export {
-  launchTailorResume,
-  isTailoringInFlight,
-} from './resumeTailor.service';
-export {
-  launchGenerateCoverLetter,
-  isGeneratingInFlight,
-  type CoverLetterOutput,
-  type VoicePreset,
-  type GenerateCoverLetterJobInput,
-} from './coverLetterGenerate.service';
+export { launchTailorResume, isTailoringInFlight } from './resumeTailor.service';
+export { generateCoverLetterDraft, launchGenerateCoverLetter, isGeneratingInFlight } from './coverLetterGenerate.service';
 export { fence } from './promptUtils';

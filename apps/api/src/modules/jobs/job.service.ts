@@ -265,6 +265,19 @@ export async function getJob(
   return jobToView(doc);
 }
 
+export async function updateJobDescription(ownerId: string, jobId: string, description: string): Promise<JobView | null> {
+  if (!Types.ObjectId.isValid(jobId)) return null;
+  const job = await Job.findOneAndUpdate(
+    { _id: jobId, ownerId },
+    {
+      $set: { description, descriptionStatus: 'complete' },
+      $unset: { aiScore: '', aiScoreProvider: '', aiScoredAt: '' },
+    },
+    { new: true },
+  ).populate('companyId', 'name normalizedName');
+  return job ? jobToView(job) : null;
+}
+
 export interface NewJobInput {
   title: string;
   company?: string;
