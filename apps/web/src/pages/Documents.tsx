@@ -4,8 +4,7 @@ import {
   getDocuments,
   uploadDocument,
   deleteDocument,
-  getDocumentPreviewUrl,
-  getDocumentDownloadUrl,
+  getOriginalDocumentFile,
   type DocumentView,
 } from '@/lib/api';
 
@@ -145,26 +144,39 @@ export function Documents() {
     }
   };
 
-  const handlePreview = (id: string) => {
-    if (!getAuthToken()) {
-      setError('Not authenticated. Please sign in.');
+  const handlePreview = async (id: string) => {
+    const preview = window.open('about:blank', '_blank');
+    if (!preview) {
+      setError('Allow pop-ups to preview the document.');
       return;
     }
-    window.open(getDocumentPreviewUrl(id), '_blank');
+    preview.opener = null;
+    setError(null);
+    try {
+      const blob = await getOriginalDocumentFile(id, 'preview');
+      if (preview.closed) return;
+      const url = URL.createObjectURL(blob);
+      preview.location.replace(url);
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      preview.close();
+      setError(error instanceof Error ? error.message : 'Preview failed');
+    }
   };
 
-  const handleDownload = (id: string) => {
-    if (!getAuthToken()) {
-      setError('Not authenticated. Please sign in.');
-      return;
+  const handleDownload = async (id: string, fileName: string) => {
+    setError(null);
+    try {
+      const blob = await getOriginalDocumentFile(id, 'download');
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Download failed');
     }
-    const a = document.createElement('a');
-    a.href = getDocumentDownloadUrl(id);
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
   };
 
   return (
@@ -283,7 +295,7 @@ export function Documents() {
                         Preview
                       </button>
                       <button
-                        onClick={() => handleDownload(doc.id)}
+                        onClick={() => handleDownload(doc.id, doc.originalFilename)}
                         className="px-2.5 py-1.5 rounded text-xs font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400 hover:bg-indigo-200 dark:hover:bg-indigo-900/50 transition"
                       >
                         Download

@@ -9,8 +9,7 @@ import {
   signRefreshToken,
   verifyAccessToken,
   verifyRefreshToken,
-  ACCESS_TTL,
-  REFRESH_TTL,
+  REFRESH_TTL_SECONDS,
 } from '../../config/auth';
 
 const SALT_ROUNDS = 10;
@@ -83,7 +82,7 @@ async function issueTokens(user: UserDoc): Promise<AuthResult> {
   const accessToken = signAccessToken(payload);
   const refreshToken = signRefreshToken(payload);
   const tokenHash = hashToken(refreshToken);
-  const expiresAt = new Date(Date.now() + parseMs(REFRESH_TTL));
+  const expiresAt = new Date(Date.now() + REFRESH_TTL_SECONDS * 1_000);
 
   await RefreshToken.create({
     userId: user._id,
@@ -110,7 +109,10 @@ export async function refresh(refreshToken: string): Promise<AuthResult> {
   }
 
   const tokenHash = hashToken(refreshToken);
-  const record = await RefreshToken.findOne({ userId: payload.sub, tokenHash, revoked: false });
+  const record = await RefreshToken.findOneAndUpdate(
+    { userId: payload.sub, tokenHash, revoked: false, expiresAt: { $gt: new Date() } },
+    { $set: { revoked: true, replacedBy: 'rotated' } },
+  );
   if (!record) {
     // Token not found or already revoked -> possible theft. Revoke all tokens for this user.
     await RefreshToken.updateMany({ userId: payload.sub, revoked: false }, { revoked: true });
@@ -118,11 +120,6 @@ export async function refresh(refreshToken: string): Promise<AuthResult> {
     err.statusCode = 401;
     throw err;
   }
-
-  // Rotate: revoke current, issue new.
-  record.revoked = true;
-  record.replacedBy = 'rotated';
-  await record.save();
 
   const user = await User.findById(payload.sub);
   if (!user || user.accountStatus !== 'active') {
@@ -161,15 +158,6 @@ export async function getMe(userId: string): Promise<UserDoc> {
     throw err;
   }
   return user;
-}
-
-function parseMs(ttl: string): number {
-  const match = /^(\d+)([mhd])$/.exec(ttl);
-  if (!match) return 1000 * 60 * 15;
-  const val = parseInt(match[1], 10);
-  const unit = match[2];
-  const mult = unit === 'm' ? 1000 * 60 : unit === 'h' ? 1000 * 60 * 60 : 1000 * 60 * 60 * 24;
-  return val * mult;
 }
 
 export { verifyAccessToken };

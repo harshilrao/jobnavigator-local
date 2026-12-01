@@ -4,83 +4,138 @@ export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://localhost:3000';
 
-/** Bearer token held in memory; persisted to localStorage so sessions survive reloads. */
+type SessionUser = { id: string; email: string };
+type Session = { accessToken: string; user: SessionUser };
+
 let authToken: string | null = null;
-let currentUser: { id: string; email: string } | null = null;
+let currentUser: SessionUser | null = null;
+let sessionVersion = 0;
+let refreshInFlight: Promise<string | null> | undefined;
+let authQueue = Promise.resolve();
+const sessionListeners = new Set<() => void>();
 
 function loadStoredSession(): void {
   if (typeof localStorage === 'undefined') return;
-  const stored = localStorage.getItem('jn_token');
-  if (stored) authToken = stored;
-  const userRaw = localStorage.getItem('jn_user');
-  if (userRaw) {
-    try {
-      currentUser = JSON.parse(userRaw);
-    } catch {
-      /* ignore corrupt stored user */
-    }
+  const token = localStorage.getItem('jn_token');
+  const user = localStorage.getItem('jn_user');
+  if (!token || !user) return;
+  try {
+    currentUser = JSON.parse(user);
+    if (currentUser) authToken = token;
+  } catch {
+    // A corrupt stored profile will be replaced at sign-in.
   }
 }
 loadStoredSession();
 
-export function setAuthToken(token: string | null) {
-  authToken = token;
+function saveSession(session: Session | null) {
+  authToken = session?.accessToken ?? null;
+  const user = session?.user ?? null;
+  const changed = currentUser?.id !== user?.id || currentUser?.email !== user?.email;
   if (typeof localStorage !== 'undefined') {
-    if (token) localStorage.setItem('jn_token', token);
-    else localStorage.removeItem('jn_token');
+    if (session) {
+      localStorage.setItem('jn_token', session.accessToken);
+      if (changed) localStorage.setItem('jn_user', JSON.stringify(user));
+    } else {
+      localStorage.removeItem('jn_token');
+      localStorage.removeItem('jn_user');
+    }
   }
+  if (changed) {
+    currentUser = user;
+    sessionListeners.forEach(listener => listener());
+  }
+}
+
+export function setSession(session: Session | null): void {
+  sessionVersion++;
+  saveSession(session);
 }
 
 export function getAuthToken(): string | null {
   return authToken;
 }
 
-export function setCurrentUser(user: { id: string; email: string } | null) {
-  currentUser = user;
-  if (typeof localStorage !== 'undefined') {
-    if (user) localStorage.setItem('jn_user', JSON.stringify(user));
-    else localStorage.removeItem('jn_user');
-  }
-}
-
-export function getCurrentUser(): { id: string; email: string } | null {
+export function getCurrentUser(): SessionUser | null {
   return currentUser;
 }
 
-async function fetchJson<T>(
-  path: string,
-  init?: RequestInit,
-  token?: string | null,
-): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (init?.headers) {
-    if (init.headers instanceof Headers) {
-      init.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-    } else if (Array.isArray(init.headers)) {
-      for (const [key, value] of init.headers) {
-        headers[key] = value;
-      }
-    } else {
-      Object.assign(headers, init.headers);
+export function subscribeToSession(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+// Refresh tokens rotate on the API. The lock also serializes auth calls across tabs
+// in browsers that support Web Locks.
+function withAuthLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (globalThis.navigator?.locks) return navigator.locks.request('jobnavigator-auth', operation);
+  const result = authQueue.then(operation);
+  authQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function refreshSession(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+
+  const version = sessionVersion;
+  const userId = currentUser?.id;
+  refreshInFlight = withAuthLock(async () => {
+    if (version !== sessionVersion) return null;
+    const response = await fetch(`${API_BASE}/api/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    if (version !== sessionVersion) return null;
+    if (!response.ok) {
+      if ([400, 401, 403].includes(response.status)) setSession(null);
+      return null;
     }
-  }
-  const effectiveToken = token ?? authToken;
-  if (effectiveToken) {
-    headers.Authorization = `Bearer ${effectiveToken}`;
-  }
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(
-      `API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`,
-    );
-  }
-  return res.json() as Promise<T>;
+
+    const session: Session = await response.json();
+    if (version !== sessionVersion) return null;
+    if (session.user.id !== userId) {
+      setSession(null);
+      return null;
+    }
+    saveSession(session);
+    return session.accessToken;
+  }).catch(() => null).finally(() => { refreshInFlight = undefined; });
+  return refreshInFlight;
+}
+
+async function fetchWithSession(path: string, init?: RequestInit, token?: string | null): Promise<Response> {
+  const originalToken = token ?? authToken;
+  const version = sessionVersion;
+  const send = (bearer: string | null) => {
+    const headers = new Headers(init?.headers);
+    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+    return fetch(`${API_BASE}${path}`, { ...init, headers });
+  };
+
+  const response = await send(originalToken);
+  if (response.status !== 401 || !originalToken || init?.signal?.aborted || version !== sessionVersion) return response;
+
+  // Another request may already have renewed the access token by the time this 401 arrives.
+  const replacement = originalToken === authToken ? await refreshSession() : authToken;
+  if (!replacement || version !== sessionVersion || init?.signal?.aborted) return response;
+
+  const retry = await send(replacement);
+  if (retry.status === 401 && version === sessionVersion && replacement === authToken) setSession(null);
+  return retry;
+}
+
+async function requireOk(response: Response): Promise<void> {
+  if (response.ok) return;
+  const text = await response.text().catch(() => '');
+  throw new Error(`API ${response.status} ${response.statusText}${text ? ': ' + text : ''}`);
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit, token?: string | null): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const response = await fetchWithSession(path, { ...init, headers }, token);
+  await requireOk(response);
+  return response.json() as Promise<T>;
 }
 
 // ----- Jobs -----
@@ -366,18 +421,11 @@ export async function uploadDocument(
 ): Promise<UploadDocumentResponse> {
   const form = new FormData();
   form.append('file', file);
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/documents/upload?type=${documentType}`, {
+  const res = await fetchWithSession(`/api/documents/upload?type=${documentType}`, {
     method: 'POST',
-    headers,
     body: form,
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`);
-  }
+  await requireOk(res);
   return (await res.json()) as UploadDocumentResponse;
 }
 
@@ -387,16 +435,18 @@ export async function deleteDocument(id: string): Promise<{ ok: boolean }> {
   }, getAuthToken());
 }
 
-export function getDocumentPreviewUrl(id: string): string {
-  const token = getAuthToken();
-  const base = `${API_BASE}/api/documents/${encodeURIComponent(id)}/preview`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
-}
-
-export function getDocumentDownloadUrl(id: string): string {
-  const token = getAuthToken();
-  const base = `${API_BASE}/api/documents/${encodeURIComponent(id)}/download`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+export async function getOriginalDocumentFile(id: string, mode: 'download' | 'preview'): Promise<Blob> {
+  const response = await fetchWithSession(`/api/documents/${encodeURIComponent(id)}/${mode}`);
+  await requireOk(response);
+  const file = await response.blob();
+  // A preview blob has the web app's origin. Only allow supported document types.
+  if (mode === 'preview' && ![
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ].includes(file.type)) {
+    return file.slice(0, file.size, 'application/octet-stream');
+  }
+  return file;
 }
 
 // ----- Auth -----
@@ -408,7 +458,7 @@ export interface Credentials {
 
 export interface AuthResponse {
   accessToken: string;
-  refreshToken: string;
+  refreshToken?: string;
   user: {
     id: string;
     email: string;
@@ -418,34 +468,34 @@ export interface AuthResponse {
   };
 }
 
-export async function login(credentials: Credentials): Promise<AuthResponse> {
-  return fetchJson<AuthResponse>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(credentials),
+async function requestAuth<T>(operation: 'login' | 'register' | 'logout', body: object): Promise<T> {
+  return withAuthLock(async () => {
+    const response = await fetch(`${API_BASE}/api/auth/${operation}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    await requireOk(response);
+    return response.json() as Promise<T>;
   });
 }
 
+export async function login(credentials: Credentials): Promise<AuthResponse> {
+  return requestAuth('login', credentials);
+}
+
 export async function register(credentials: Credentials): Promise<AuthResponse> {
-  return fetchJson<AuthResponse>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(credentials),
-  });
+  return requestAuth('register', credentials);
 }
 
 export async function getMe(): Promise<AuthResponse['user']> {
   return fetchJson<AuthResponse['user']>('/api/auth/me', undefined, getAuthToken());
 }
 
-export async function logout(refreshToken?: string): Promise<{ ok: boolean }> {
-  try {
-    return fetchJson<{ ok: boolean }>('/api/auth/logout', {
-      method: 'POST',
-      body: JSON.stringify({ refreshToken }),
-    }, getAuthToken());
-  } finally {
-    setAuthToken(null);
-    setCurrentUser(null);
-  }
+export async function logout(): Promise<{ ok: boolean }> {
+  setSession(null);
+  return requestAuth('logout', {});
 }
 
 // ----- Scrape (Phase 4) -----
@@ -538,13 +588,6 @@ export interface CreateSessionRequest {
   locations?: string[];
 }
 
-function authHeaders(): Record<string, string> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
 export async function getAdapters(): Promise<{ adapters: AdapterDescriptor[] }> {
   return fetchJson<{ adapters: AdapterDescriptor[] }>('/api/scrape/adapters', undefined, getAuthToken());
 }
@@ -601,9 +644,8 @@ export function scrapeEventStream(
   const controller = new AbortController();
   let closed = false;
 
-  const promise = fetch(`${API_BASE}/api/scrape/sessions/${encodeURIComponent(sessionId)}/events`, {
+  const promise = fetchWithSession(`/api/scrape/sessions/${encodeURIComponent(sessionId)}/events`, {
     headers: {
-      ...authHeaders(),
       Accept: 'text/event-stream',
       'Cache-Control': 'no-cache',
     },
@@ -1203,18 +1245,12 @@ export async function exportGeneratedDocument(
   id: string,
   options: ExportOptions,
 ): Promise<{ blob: Blob; fileName: string; contentType: string }> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/resumes/generated/${encodeURIComponent(id)}/export`, {
+  const res = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/export`, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`);
-  }
+  await requireOk(res);
   const blob = await res.blob();
   const contentType = res.headers.get('Content-Type') ?? 'application/octet-stream';
   const disposition = res.headers.get('Content-Disposition') ?? '';

@@ -1,10 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { login, register, setAuthToken, setCurrentUser } from '@/lib/api';
+import { login, register, setSession } from '@/lib/api';
 import { WorkspaceIcon } from '@/layout/WorkspaceIcon';
 
-export function Login({ onLogin }: { onLogin: () => void }) {
-  const navigate = useNavigate();
+export function Login() {
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -18,10 +16,7 @@ export function Login({ onLogin }: { onLogin: () => void }) {
     try {
       const authenticate = isLogin ? login : register;
       const { accessToken, user } = await authenticate({ email: email.trim(), password });
-      setAuthToken(accessToken);
-      setCurrentUser({ id: user.id, email: user.email });
-      onLogin();
-      navigate('/', { replace: true });
+      setSession({ accessToken, user: { id: user.id, email: user.email } });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : isLogin ? 'Sign-in failed.' : 'Account creation failed.');
     } finally {
