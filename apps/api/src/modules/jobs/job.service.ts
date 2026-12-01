@@ -97,6 +97,7 @@ export interface JobView {
   normalizedTitle?: string;
   description?: string;
   descriptionStatus: DescriptionStatus;
+  descriptionRetryAt?: Date;
   location: JobLocation;
   salary?: JobSalary;
   remoteType: RemoteType;
@@ -140,6 +141,7 @@ function jobToView(doc: JobDoc): JobView {
     normalizedTitle: doc.normalizedTitle,
     description: doc.description,
     descriptionStatus: doc.descriptionStatus,
+    descriptionRetryAt: doc.descriptionRetryAt,
     location: doc.location,
     salary: doc.salary,
     remoteType: doc.remoteType,
@@ -273,7 +275,7 @@ export async function updateJobDescription(ownerId: string, jobId: string, descr
     { _id: jobId, ownerId },
     {
       $set: { description, descriptionStatus: 'complete', ...extractDerivedFields(description) },
-      $unset: { aiScore: '', aiScoreProvider: '', aiScoredAt: '' },
+      $unset: { descriptionRetryAt: '', aiScore: '', aiScoreProvider: '', aiScoredAt: '' },
     },
     { new: true },
   ).populate('companyId', 'name normalizedName');
@@ -283,18 +285,21 @@ export async function updateJobDescription(ownerId: string, jobId: string, descr
 export async function refreshLinkedInJobDescription(ownerId: string, jobId: string): Promise<JobView | null> {
   const job = await getJob(ownerId, jobId);
   if (!job || job.descriptionStatus === 'complete' || job.isClosed) return job;
+  if (job.descriptionRetryAt && job.descriptionRetryAt.getTime() > Date.now()) return job;
 
   const listing = [job.provenance.originalUrl, ...job.sources.map(link => link.url), job.provenance.canonicalUrl]
     .find(url => url && /^https:\/\/(?:(?:www|[a-z]{2})\.)?linkedin\.com\/jobs\/view\/(?:[^/]+-)?\d+\/?(?:[?#]|$)/i.test(url));
   if (!listing) throw Object.assign(new Error('This posting has no public LinkedIn job URL.'), { statusCode: 400 });
 
-  const { description, descriptionStatus } = await fetchLinkedInDescription(listing, AbortSignal.timeout(15_000));
+  const { description, descriptionStatus, descriptionRetryAt } = await fetchLinkedInDescription(listing, AbortSignal.timeout(15_000));
+  const fields = description
+    ? { description, descriptionStatus, ...extractDerivedFields(description) }
+    : { descriptionStatus: job.description ? 'partial' : descriptionStatus, ...(descriptionStatus === 'closed' ? { isClosed: true } : {}) };
   const updated = await Job.findOneAndUpdate(
     { _id: jobId, ownerId, descriptionStatus: job.descriptionStatus, updatedAt: job.updatedAt },
-    { $set: description
-      ? { description, descriptionStatus, ...extractDerivedFields(description) }
-      : { descriptionStatus: job.description ? 'partial' : descriptionStatus, ...(descriptionStatus === 'closed' ? { isClosed: true } : {}) },
-    },
+    descriptionRetryAt
+      ? { $set: { ...fields, descriptionRetryAt } }
+      : { $set: fields, $unset: { descriptionRetryAt: '' } },
     { new: true },
   ).populate('companyId', 'name normalizedName');
   return updated ? jobToView(updated) : getJob(ownerId, jobId);

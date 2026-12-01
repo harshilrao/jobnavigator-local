@@ -105,4 +105,26 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Application tracker API', () =
       detail.mockRestore();
     }
   });
+
+  it('records a LinkedIn cooldown and lets a pasted description resolve it immediately', async () => {
+    const jobId = await createJob('https://www.linkedin.com/jobs/view/12347');
+    const path = `/api/jobs/${jobId}/description`;
+    const retryAt = new Date(Date.now() + 5 * 60_000);
+    const detail = vi.spyOn(jobspy, 'fetchLinkedInDescription').mockResolvedValue({
+      description: '', descriptionStatus: 'blocked', descriptionRetryAt: retryAt,
+    });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await call(`${path}/refresh`, 'POST');
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ descriptionStatus: 'blocked', descriptionRetryAt: retryAt.toISOString() });
+      }
+      expect(detail).toHaveBeenCalledTimes(1);
+      const saved = await (await call(path, 'PATCH', { description: 'Maintain reporting pipelines.' })).json();
+      expect(saved).toMatchObject({ descriptionStatus: 'complete', description: 'Maintain reporting pipelines.' });
+      expect(saved).not.toHaveProperty('descriptionRetryAt');
+    } finally {
+      detail.mockRestore();
+    }
+  });
 });

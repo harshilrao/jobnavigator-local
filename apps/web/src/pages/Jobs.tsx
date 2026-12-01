@@ -81,6 +81,13 @@ export function Jobs() {
 
   // Job detail modal
   const [selectedJob, setSelectedJob] = useState<JobView | null>(null);
+  const [retryClock, setRetryClock] = useState(Date.now);
+  const descriptionRetryAt = selectedJob?.descriptionRetryAt;
+  const retryDate = descriptionRetryAt ? new Date(descriptionRetryAt) : undefined;
+  const coolingDown = retryDate !== undefined && retryDate.getTime() > retryClock;
+  const linkedinPosting = selectedJob?.provenance.source === 'linkedin'
+    ? (selectedJob.provenance.originalUrl ?? selectedJob.provenance.canonicalUrl)
+    : undefined;
   const [resumes, setResumes] = useState<DocumentView[]>([]);
   const [selectedResumeId, setSelectedResumeId] = useState<string>('');
   const [resumesLoading, setResumesLoading] = useState(false);
@@ -89,6 +96,19 @@ export function Jobs() {
   const [scoreError, setScoreError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    if (!descriptionRetryAt) return;
+    const expires = Date.parse(descriptionRetryAt);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const now = Date.now();
+      setRetryClock(now);
+      if (expires > now) timer = setTimeout(tick, Math.min(expires - now, 2_147_483_647));
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [descriptionRetryAt]);
 
   const clearPoll = useCallback(() => {
     if (pollRef.current) {
@@ -733,7 +753,7 @@ export function Jobs() {
                 <div>
                   <div className="text-slate-500 dark:text-slate-400">Description</div>
                   <div className="text-slate-700 dark:text-slate-200 capitalize">
-                    {selectedJob.descriptionStatus}
+                    {descriptionRetryAt ? 'Rate limited' : selectedJob.descriptionStatus}
                   </div>
                 </div>
                 <div>
@@ -777,10 +797,22 @@ export function Jobs() {
                 </div>
               )}
               {selectedJob.descriptionStatus !== 'complete' && (
-                <details key={selectedJob.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+                <details open={selectedJob.descriptionStatus === 'blocked' || !!descriptionRetryAt ? true : undefined} key={selectedJob.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700">
                   <summary className="cursor-pointer text-sm font-semibold">Add the job description</summary>
+                  {retryDate && (
+                    <p className="mt-2 text-sm text-slate-600 dark:text-slate-300" role="status">
+                      {coolingDown
+                        ? `LinkedIn is rate-limiting requests. Retry after ${retryDate.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}, or paste the description below.`
+                        : 'The LinkedIn cooldown has ended. You can retry or paste the description below.'}
+                    </p>
+                  )}
+                  {linkedinPosting && /^https:\/\//i.test(linkedinPosting) && (
+                    <a href={linkedinPosting} target="_blank" rel="noreferrer" className="mr-3 mt-3 inline-block rounded-lg px-1 py-2 text-sm font-semibold text-indigo-700 hover:underline dark:text-indigo-300">
+                      Open LinkedIn posting ↗
+                    </a>
+                  )}
                   {selectedJob.provenance.source === 'linkedin' && !selectedJob.isClosed && (
-                    <button type="button" disabled={retryingDescription || savingDescription}
+                    <button type="button" disabled={retryingDescription || savingDescription || coolingDown}
                       className="mt-3 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50 dark:border-slate-700"
                       onClick={async () => {
                         setDescriptionError('');
@@ -789,7 +821,7 @@ export function Jobs() {
                           const updated = await retryLinkedInDescription(selectedJob.id);
                           setSelectedJob(current => current?.id === updated.id ? updated : current);
                           setJobs(items => items.map(item => item.id === updated.id ? updated : item));
-                          if (updated.descriptionStatus !== 'complete') {
+                          if (updated.descriptionStatus !== 'complete' && !updated.descriptionRetryAt) {
                             setDescriptionError(updated.isClosed
                               ? 'LinkedIn says this posting is no longer available. You can paste a copy below.'
                               : 'LinkedIn did not return a public description. Open the posting and paste the text below.');

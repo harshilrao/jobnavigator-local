@@ -155,6 +155,7 @@ export interface RawJob {
   directJobUrl?: string;
   description?: string;
   descriptionStatus?: 'complete' | 'partial' | 'missing' | 'blocked' | 'closed';
+  descriptionRetryAt?: Date;
   salary?: { min?: number; max?: number; currency?: string; period?: 'hour' | 'month' | 'year' };
   postedAt?: Date;
 

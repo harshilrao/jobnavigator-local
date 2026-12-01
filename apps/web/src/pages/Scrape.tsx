@@ -759,7 +759,7 @@ export function Scrape() {
                             ? 'bg-red-100 text-red-700 dark:bg-red-900/20 dark:text-red-400 border border-red-200 dark:border-red-900/40'
                             : 'bg-slate-100 text-slate-500 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
                         }`}>
-                          {job.descriptionStatus}
+                          {job.descriptionRetryAt ? 'Rate limited' : job.descriptionStatus}
                         </span>
                       </td>
                       <td className="py-2">

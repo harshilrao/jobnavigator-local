@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Read JobSpy requests and write one JSON response per input line."""
 
-from datetime import date, datetime
-from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from hashlib import sha256
 import json
 import math
 import re
 import sys
-from threading import Event
+from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -19,6 +19,8 @@ SOURCES = {"linkedin", "indeed", "glassdoor", "zip_recruiter", "google"}
 COUNTRIES = {"USA": "usa", "CAN": "canada", "IND": "india"}
 PERIODS = {"hourly": "hour", "monthly": "month", "yearly": "year"}
 JOB_TYPES = {"fulltime", "parttime", "contract", "internship", "temporary"}
+LINKEDIN_COOLDOWN_SECONDS = 300
+LINKEDIN_DETAIL_BUDGET_SECONDS = 35
 
 
 def text(value):
@@ -75,52 +77,82 @@ def linkedin_description(html):
     return content.get_text("\n", strip=True)[:50_000] if content else ""
 
 
+def retry_after_seconds(value):
+    if not value:
+        return LINKEDIN_COOLDOWN_SECONDS
+    if value.isascii() and value.isdigit() and len(value) <= 10:
+        return max(1, int(value))
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        return max(1, math.ceil((retry_at - datetime.now(timezone.utc)).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        return LINKEDIN_COOLDOWN_SECONDS
+
+
 def fetch_linkedin_description(job_id):
+    missing = {"description": "", "descriptionStatus": "missing"}
+    blocked = {**missing, "descriptionStatus": "blocked"}
     if not job_id:
-        return "", "missing"
+        return missing
     url = f"https://www.linkedin.com/jobs/view/{job_id}/"
     try:
         for _ in range(3):
             with requests.get(url, timeout=(4, 5), allow_redirects=False, stream=True) as response:
-                if response.status_code in (401, 403, 429, 999):
-                    return "", "blocked"
+                if response.status_code == 429:
+                    return {**blocked, "retryAfterSeconds": retry_after_seconds(response.headers.get("Retry-After"))}
+                if response.status_code in (401, 403, 999):
+                    return blocked
                 if response.is_redirect:
                     destination = urljoin(url, response.headers["Location"])
                     if linkedin_job_id(destination) == job_id and destination != url:
                         url = destination
                         continue
                     if re.search(r"/login|/authwall|/checkpoint|/uas/", urlsplit(destination).path):
-                        return "", "blocked"
-                    return "", "missing"
+                        return blocked
+                    return missing
                 if response.status_code == 410:
-                    return "", "closed"
+                    return {**missing, "descriptionStatus": "closed"}
                 if response.status_code != 200:
-                    return "", "missing"
+                    return missing
                 page = bytearray()
                 for chunk in response.iter_content(chunk_size=32_768):
                     page.extend(chunk)
                     if len(page) > 2_000_000:
-                        return "", "missing"
+                        return missing
                 description = linkedin_description(page.decode("utf-8", errors="replace"))
-                return (description, "complete") if description else ("", "missing")
+                return {"description": description, "descriptionStatus": "complete"} if description else missing
     except requests.RequestException:
         pass
-    return "", "missing"
+    return missing
 
 
 def enrich_linkedin_jobs(jobs):
-    blocked = Event()
-
-    def enrich(job):
+    deadline = monotonic() + LINKEDIN_DETAIL_BUDGET_SECONDS
+    next_request_at = 0
+    for index, job in enumerate(jobs):
         if job["description"]:
-            return
-        description, status = ("", "blocked") if blocked.is_set() else fetch_linkedin_description(linkedin_job_id(job["url"]))
-        if status == "blocked":
-            blocked.set()
-        job["description"], job["descriptionStatus"] = description, status
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        list(executor.map(enrich, jobs))
+            continue
+        now = monotonic()
+        start_at = max(now, next_request_at)
+        if start_at >= deadline:
+            break
+        if start_at > now:
+            sleep(start_at - now)
+        detail = fetch_linkedin_description(linkedin_job_id(job["url"]))
+        next_request_at = monotonic() + 1
+        job["description"] = detail["description"]
+        job["descriptionStatus"] = detail["descriptionStatus"]
+        retry_after = detail.get("retryAfterSeconds")
+        if retry_after is not None:
+            for remaining in jobs[index + 1:]:
+                if not remaining["description"]:
+                    remaining["descriptionStatus"] = "blocked"
+            return retry_after
+        if detail["descriptionStatus"] == "blocked":
+            break
+    return None
 
 
 def normalize_job(job, source):
@@ -204,11 +236,18 @@ def scrape_source(source, params, limit):
     # Explicitly stop pagination if it returns an oversized page without offset support.
     has_more = len(rows) == limit + 1
     jobs = [normalized for job in rows[:limit] if (normalized := normalize_job(job, source))]
-    if source == "linkedin" and params.get("fetchDescription", True):
-        enrich_linkedin_jobs(jobs)
     error = text(frame.attrs.get("errors", {}).get(source))
     warning = " ".join(frame.attrs.get("warnings", {}).get(source, []))
-    return jobs, has_more, error, warning
+    retry_after = None
+    if source == "linkedin":
+        if re.search(r"status code 429\b", error) or re.search(r"status code 429\b", warning):
+            retry_after = LINKEDIN_COOLDOWN_SECONDS
+            for job in jobs:
+                if not job["description"]:
+                    job["descriptionStatus"] = "blocked"
+        elif params.get("fetchDescription", True):
+            retry_after = enrich_linkedin_jobs(jobs)
+    return jobs, has_more, error, warning, retry_after
 
 
 def process_request(line):
@@ -223,8 +262,11 @@ def process_request(line):
             job_id = linkedin_job_id(params["linkedinUrl"])
             if not job_id:
                 raise ValueError("A public LinkedIn job URL is required.")
-            description, status = fetch_linkedin_description(job_id)
-            return {**response, "detail": {"description": description, "descriptionStatus": status}}
+            detail = fetch_linkedin_description(job_id)
+            retry_after = detail.pop("retryAfterSeconds", None)
+            if retry_after is not None:
+                response["linkedinRetryAfterSeconds"] = retry_after
+            return {**response, "detail": detail}
         sources = params.get("sources")
         if not isinstance(sources, list) or not sources or any(source not in SOURCES for source in sources):
             raise ValueError("Choose one or more supported job boards.")
@@ -232,13 +274,17 @@ def process_request(line):
         errors = []
         for source in dict.fromkeys(sources):
             try:
-                jobs, has_more, error, warning = scrape_source(source, params, limit)
+                jobs, has_more, error, warning, retry_after = scrape_source(source, params, limit)
                 response["jobs"].extend(jobs)
                 response["hasMore"] |= has_more
+                if retry_after is not None:
+                    response["linkedinRetryAfterSeconds"] = retry_after
                 if error:
-                    errors.append(f"{source}: {error.split(' (blocked: use a proxy)', 1)[0][:300]}")
+                    errors.append(f"{source}: {error.replace(' (blocked: use a proxy)', '')[:300]}")
                 if warning:
-                    response.setdefault("warnings", []).append(f"{source}: {warning[:300]}")
+                    response.setdefault("warnings", []).append(
+                        f"{source}: {warning.replace(' (blocked: use a proxy)', '')[:300]}"
+                    )
             except Exception as error:
                 errors.append(f"{source}: {str(error)[:300]}")
 

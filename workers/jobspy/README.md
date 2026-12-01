@@ -32,7 +32,7 @@ Refresh the search page once setup completes. For a Python environment elsewhere
 - The worker makes unauthenticated requests to public search results. A board can return few results, rate-limit requests, or require sign-in. JobNavigator records provider errors in the search activity. The general Google search link remains available.
 - Indeed and Glassdoor use your selected country to choose a regional site. ZipRecruiter supports Canada and the United States. Filters vary by source.
 - **Fetch full descriptions** makes additional requests on boards that omit descriptions from search results. Clearing it can speed up large searches. Missing descriptions can be added from the posting before tailoring.
-- For LinkedIn the worker reads public detail pages for structured job descriptions or visible description text. Retry a previously saved posting from Jobs, or paste its description when it is unavailable publicly.
+- For LinkedIn the worker reads public detail pages for structured job descriptions or visible description text. A `429` stops the detail batch and starts a shared cooldown for LinkedIn searches and detail requests. The app uses LinkedIn's `Retry-After` when provided, or five minutes otherwise. In Jobs, use **Open LinkedIn posting** to copy the description and paste it while the app waits.
 
 ## Verify the worker
 
