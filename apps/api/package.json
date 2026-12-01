@@ -16,7 +16,7 @@
     "smoke": "vitest run tests/smoke.test.ts"
   },
   "dependencies": {
-    "@jobnavigator/shared": "file:../packages/shared",
+    "@jobnavigator/shared": "file:../../packages/shared",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "docx": "^9.15.4",

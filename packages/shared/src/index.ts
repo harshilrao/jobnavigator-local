@@ -107,7 +107,19 @@ export type {
 } from './resumes';
 
 export { renderDocumentTemplate } from './documentTemplate';
-export * from './applications';
+export {
+  ApplicationStatusSchema,
+  RecordedApplicationStatusSchema,
+  QueueApplicationSchema,
+  RecordApplicationStatusSchema,
+  type ApplicationStatus,
+  type ApplicationProvider,
+  type ApplicationEvent,
+  type ApplicationView,
+  type ApplicationWorkspace,
+  type QueueApplication,
+  type RecordedApplicationStatus,
+} from './applications';
 
 export {
   auditJobKeywordCoverage,
