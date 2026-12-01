@@ -6,12 +6,6 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { OriginalDocument, type OriginalDocumentDoc, type DocumentType, type TextExtractionStatus } from './document.model';
 
-/** Truncate text for logging to avoid flooding console with full resume content. */
-function truncateForLog(text: string, maxLen = 200): string {
-  if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen) + '…';
-}
-
 /** Count words in text (split by whitespace, filter empty). */
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -141,7 +135,7 @@ export async function uploadDocument(
       extractedText = extracted;
       status = 'complete';
       const words = countWords(extracted);
-      console.log(`[DOCUMENTS] Extraction SUCCESS: docId=${document._id} chars=${extracted.length} words=${words} preview="${truncateForLog(extracted, 150)}"`);
+      console.log(`[DOCUMENTS] Extraction SUCCESS: docId=${document._id} chars=${extracted.length} words=${words}`);
     } else {
       status = 'missing';
       console.log(`[DOCUMENTS] Extraction EMPTY: docId=${document._id} no text extracted`);

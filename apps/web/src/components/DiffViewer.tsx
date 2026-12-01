@@ -157,7 +157,7 @@ export function DiffViewer({
                                 <div className="flex items-center gap-2 mb-1">
                                   <span className="text-xs font-medium text-gray-500 dark:text-gray-400">Original</span>
                                   {isRejected && (
-                                    <span className="text-xs text-red-600 dark:text-red-400">(will be removed)</span>
+                                    <span className="text-xs text-red-600 dark:text-red-400">(restored)</span>
                                   )}
                                 </div>
                                 <pre className="whitespace-pre-wrap font-mono text-gray-700 dark:text-gray-300">{original}</pre>

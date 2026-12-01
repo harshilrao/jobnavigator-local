@@ -121,9 +121,12 @@ export async function launchBackgroundJob<
 
   const fullScopeKey = `${params.jobType}:${params.scopeKey}`;
 
-  // Check for existing in-flight job with same scope key (deduplication)
+  cleanupOldJobs();
+
+  // Check for an active job with the same scope key.
   for (const [, job] of inFlightJobs) {
-    if (job.scopeKey === fullScopeKey && job.ownerId === ownerIdStr) {
+    if (job.scopeKey === fullScopeKey && job.ownerId === ownerIdStr
+      && (job.status === 'pending' || job.status === 'running')) {
       // Job already in-flight for this scope - return existing runId
       return { runId: job.runId, deduplicated: true };
     }
@@ -218,7 +221,8 @@ export function getActiveJobsForOwner(ownerId: string): InFlightJob[] {
 export function isScopeInFlight(jobType: JobType, scopeKey: string, ownerId: string): boolean {
   const fullScopeKey = `${jobType}:${scopeKey}`;
   for (const job of inFlightJobs.values()) {
-    if (job.scopeKey === fullScopeKey && job.ownerId === ownerId) {
+    if (job.scopeKey === fullScopeKey && job.ownerId === ownerId
+      && (job.status === 'pending' || job.status === 'running')) {
       return true;
     }
   }

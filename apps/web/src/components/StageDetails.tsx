@@ -1,52 +1,8 @@
+import type { TailoredResumeResponse } from '../lib/api';
 import { useState } from 'react';
 
 interface StageDetailsProps {
-  stages: {
-    analyze?: {
-      fitScore: number;
-      missingKeywords: Array<{ keyword: string; reason: string }>;
-      analysis: string;
-    };
-    rewrite?: {
-      summary: string;
-      experience: Array<{
-        bullets: string[];
-        suggested_bullets: string[];
-        description: string;
-      }>;
-      skills: Record<string, string[]>;
-    };
-    ats?: {
-      formatScore: number;
-      keywordScore: number;
-      semanticScore: number;
-      overallScore: number;
-      flags: Array<{
-        type: string;
-        severity: string;
-        message: string;
-        location: string;
-      }>;
-      recommendations: string[];
-    };
-    corrections?: Array<{
-      pass: number;
-      atsResult: {
-        formatScore: number;
-        keywordScore: number;
-        semanticScore: number;
-        overallScore: number;
-        flags: Array<{
-          type: string;
-          severity: string;
-          message: string;
-          location: string;
-        }>;
-        recommendations: string[];
-      };
-      changesMade: string[];
-    }>;
-  };
+  stages: NonNullable<TailoredResumeResponse['stages']>;
 }
 
 const SEVERITY_COLORS: Record<string, string> = {
@@ -224,7 +180,7 @@ export function StageDetails({ stages }: StageDetailsProps) {
 
       {/* Stage 3: ATS Scan */}
       {renderStage(
-        'Stage 3: ATS Scan — Three-Score Audit',
+        'Stage 3: Estimated ATS Scores',
         stages.ats ? (
           <div className="space-y-4">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

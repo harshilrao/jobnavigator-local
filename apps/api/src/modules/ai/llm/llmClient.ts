@@ -1,5 +1,5 @@
 import { getSetting } from '../../settings/settings.service';
-import { SETTING_KEYS } from '../../settings/settings.model';
+import type { ZodType, ZodTypeDef } from 'zod';
 import mongoose from 'mongoose';
 
 /** LLM Provider types */
@@ -73,7 +73,7 @@ export async function getLLMConfig(
   const aid = accountId instanceof mongoose.Types.ObjectId ? accountId : new mongoose.Types.ObjectId(accountId ?? '');
 
   const primaryProvider = await getSetting(aid, `${feature}_llm_provider` as any) || 'ollama';
-  const primaryModel = await getSetting(aid, `${feature}_llm_model` as any) || 'qwen2.5:3b';
+  const primaryModel = await getSetting(aid, `${feature}_llm_model` as any) || (primaryProvider === 'ollama' ? process.env.OLLAMA_MODEL : undefined) || 'qwen2.5:3b';
   const primaryEffort = await getSetting(aid, `${feature}_llm_effort` as any) || '';
   const primaryApiKey = await getSetting(aid, `${feature}_llm_api_key` as any) || '';
   const primaryBaseUrl = await getSetting(aid, `${feature}_llm_base_url` as any) || '';
@@ -165,7 +165,7 @@ async function callOllama(
   messages: LLMMessage[],
   options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean }
 ): Promise<LLMResponse> {
-  const baseUrl = config.baseUrl || 'http://localhost:11434';
+  const baseUrl = config.baseUrl || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
   const url = `${baseUrl}/api/chat`;
 
   const payload: any = {
@@ -182,15 +182,23 @@ async function callOllama(
     payload.format = 'json';
   }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(180_000),
+    });
+  } catch {
+    throw new LLMError('Ollama did not respond. Check that it is running and that the configured URL and model are available.', 'ollama', config.model, true);
+  }
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new LLMError(`Ollama error: ${error}`, 'ollama', config.model, response.status >= 500);
+    const message = response.status === 404
+      ? `Ollama model "${config.model}" is unavailable. Check that it is installed and selected in Settings.`
+      : `Ollama returned HTTP ${response.status}.`;
+    throw new LLMError(message, 'ollama', config.model, response.status >= 500 || response.status === 404);
   }
 
   const data = await response.json();
@@ -503,7 +511,7 @@ export function requireModelJson<T>(reply: string): T {
 /** Nudge message for retry on JSON parse failure */
 export const JSON_ONLY_NUDGE = 'Reply with ONLY the JSON object. No prose, no markdown, no code fences.';
 
-/** Two-attempt JSON parsing with nudge (matches remote behavior) */
+/** Request JSON and give the model one retry for a malformed reply. */
 export async function callLLMWithJson<T>(
   messages: LLMMessage[],
   config: LLMConfig,
@@ -511,20 +519,25 @@ export async function callLLMWithJson<T>(
     temperature?: number;
     maxTokens?: number;
     cachedPrefix?: string;
-  }
+    schema?: ZodType<T, ZodTypeDef, unknown>;
+  },
 ): Promise<T> {
-  // First attempt
-  const response = await callLLM(messages, config, { ...options, jsonMode: true });
+  const { schema, ...requestOptions } = options ?? {};
+  const parse = (reply: string): T => {
+    const json = requireModelJson<T>(reply);
+    if (!schema) return json;
+    const result = schema.safeParse(json);
+    if (!result.success) throw new ModelReplyError('Model returned invalid fields. Please try again.', reply);
+    return result.data;
+  };
+  const response = await callLLM(messages, config, { ...requestOptions, jsonMode: true });
   try {
-    return requireModelJson<T>(response.content);
-  } catch (firstError) {
-    // Second attempt with nudge
-    const nudgeMessages: LLMMessage[] = [
+    return parse(response.content);
+  } catch {
+    const retryResponse = await callLLM([
       ...messages,
-      { role: 'assistant', content: response.content },
-      { role: 'user', content: JSON_ONLY_NUDGE },
-    ];
-    const retryResponse = await callLLM(nudgeMessages, config, { ...options, jsonMode: true });
-    return requireModelJson<T>(retryResponse.content);
+      { role: 'user', content: `${JSON_ONLY_NUDGE} Include the fields and types specified above.` },
+    ], config, { ...requestOptions, jsonMode: true });
+    return parse(retryResponse.content);
   }
 }

@@ -1,4 +1,4 @@
-import { chromium, Browser, Page } from 'playwright';
+import { chromium, type Browser, type Page } from 'playwright';
 
 /**
  * Playwright browser pool singleton for efficient PDF export.
@@ -8,7 +8,6 @@ class BrowserPool {
   private browsers: Browser[] = [];
   private readonly maxBrowsers: number;
   private readonly browserOptions: { headless: boolean; args: string[] };
-  private isShuttingDown = false;
 
   constructor() {
     this.maxBrowsers = parseInt(process.env.PLAYWRIGHT_MAX_BROWSERS || '2', 10);
@@ -21,8 +20,6 @@ class BrowserPool {
         '--disable-accelerated-2d-canvas',
         '--disable-gpu',
         '--no-first-run',
-        '--no-zygote',
-        '--single-process',
         '--disable-background-timer-throttling',
         '--disable-backgrounding-occluded-windows',
         '--disable-renderer-backgrounding',
@@ -51,32 +48,24 @@ class BrowserPool {
       return bestBrowser;
     }
 
-    // Otherwise create a new browser if under limit
-    if (this.browsers.length < this.maxBrowsers) {
-      const browser = await chromium.launch(this.browserOptions);
-      this.browsers.push(browser);
+    if (bestBrowser && this.browsers.length >= this.maxBrowsers) return bestBrowser;
 
-      // Handle browser disconnect
-      browser.on('disconnected', () => {
-        const idx = this.browsers.indexOf(browser);
-        if (idx !== -1) this.browsers.splice(idx, 1);
+    try {
+      const browser = await chromium.launch({
+        ...this.browserOptions,
+        executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
       });
-
+      this.browsers.push(browser);
+      browser.on('disconnected', () => {
+        this.browsers = this.browsers.filter(entry => entry !== browser);
+      });
       return browser;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("Executable doesn't exist")) {
+        throw new Error('Chromium is required for PDF export. Run npx playwright install chromium on the machine running the API.');
+      }
+      throw error;
     }
-
-    // Pool exhausted - wait for a browser to become available
-    // Use the one with fewest pages
-    if (bestBrowser) return bestBrowser;
-
-    // Fallback: create emergency browser
-    const browser = await chromium.launch(this.browserOptions);
-    this.browsers.push(browser);
-    browser.on('disconnected', () => {
-      const idx = this.browsers.indexOf(browser);
-      if (idx !== -1) this.browsers.splice(idx, 1);
-    });
-    return browser;
   }
 
   /**
@@ -89,6 +78,7 @@ class BrowserPool {
       isMobile: false,
       hasTouch: false,
       colorScheme: 'light',
+      javaScriptEnabled: false,
     });
 
     const page = await context.newPage();
@@ -115,6 +105,8 @@ class BrowserPool {
     const page = await this.newPage(browser);
 
     try {
+      // Resume documents render locally, including styles and system fonts.
+      await page.route(/^https?:/i, route => route.abort());
       // Set content and wait for network idle
       await page.setContent(html, {
         waitUntil: 'networkidle',
@@ -141,12 +133,12 @@ class BrowserPool {
           bottom: `${margins.bottom}mm`,
           left: `${margins.left}mm`,
         },
-        preferCSSPageSize: true,
+        preferCSSPageSize: false,
       });
 
       return Buffer.from(pdfBuffer);
     } finally {
-      await page.close();
+      await page.context().close();
     }
   }
 
@@ -165,7 +157,6 @@ class BrowserPool {
    * Gracefully shut down all browsers.
    */
   async shutdown(): Promise<void> {
-    this.isShuttingDown = true;
     await Promise.all(
       this.browsers.map(browser => browser.close().catch(() => {}))
     );

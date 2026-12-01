@@ -896,6 +896,7 @@ export interface TailoredResumeResponse {
   }>;
   warnings: string[];
   generatedDocumentId: string;
+  resumeId?: string;
   autoScore?: MatchReportOutput;
   tracerLinks?: Record<string, string>;
   stages?: {
@@ -905,7 +906,7 @@ export interface TailoredResumeResponse {
       analysis: string;
     };
     rewrite?: {
-      summary: string;
+      summary?: string | null;
       experience: Array<{
         bullets: string[];
         suggested_bullets: string[];
@@ -984,6 +985,7 @@ export interface GeneratedDocumentView {
   jobId: string;
   originalResumeId: string;
   matchReportId?: string;
+  resumeId?: string;
   type: GeneratedDocumentType;
   status: GeneratedDocumentStatus;
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
@@ -1006,6 +1008,7 @@ export interface ResumeRevisionView {
   isCurrent: boolean;
   changesCount?: number;
   atsScore?: number;
+  canonicalResume?: CanonicalResume;
 }
 
 export interface ExportOptions {
@@ -1110,6 +1113,9 @@ export interface TailorResumeAsyncInput {
   baseResumeId: string; // Resume ID or "persona"
   jobId?: string;
   jdText?: string;
+  templateId?: string;
+  matchReportId?: string;
+  instructions?: string;
 }
 
 export interface TailorResumeAsyncResponse {
@@ -1199,35 +1205,22 @@ export async function pollJobResult<T>(
 ): Promise<JobResultResponse<T>> {
   const intervalMs = options?.intervalMs ?? 2000;
   const timeoutMs = options?.timeoutMs ?? 600000; // 10 minutes default (Ollama multi-stage pipeline can take longer)
-  const startTime = Date.now();
+  const deadline = Date.now() + timeoutMs;
 
-  while (true) {
-    const elapsed = Date.now() - startTime;
-    if (elapsed > timeoutMs) {
-      throw new Error(`Job polling timed out after ${timeoutMs}ms`);
-    }
-
+  while (Date.now() <= deadline) {
     const response = await getResult(runId);
+    options?.onProgress?.(response.status);
+    if (response.status === 'completed' || response.status === 'failed') return response;
 
-    if (options?.onProgress) {
-      options.onProgress(response.status);
-    }
-
-    if (response.status === 'completed') {
-      return response;
-    }
-    if (response.status === 'failed') {
-      return response;
-    }
-
-    // Wait before next poll
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
+  throw new Error(`Job polling timed out after ${timeoutMs}ms`);
 }
 
-export async function approveGeneratedDocument(id: string): Promise<GeneratedDocumentView> {
+export async function approveGeneratedDocument(id: string, canonicalResume?: CanonicalResume): Promise<GeneratedDocumentView> {
   return fetchJson<GeneratedDocumentView>(`/api/resumes/generated/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
+    body: canonicalResume ? JSON.stringify({ canonicalResume }) : undefined,
   }, getAuthToken());
 }
 
@@ -1275,3 +1268,7 @@ export async function deleteGeneratedDocument(id: string): Promise<{ ok: boolean
 }
 
 export { API_BASE };
+
+export async function getGeneratedDocumentPreview(id: string): Promise<{ html: string }> {
+  return fetchJson<{ html: string }>(`/api/resumes/generated/${encodeURIComponent(id)}/preview`, undefined, getAuthToken());
+}

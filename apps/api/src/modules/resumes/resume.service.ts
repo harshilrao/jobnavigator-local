@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 import mongoose from 'mongoose';
+import { renderDocumentTemplate } from '@jobnavigator/shared';
 import { GridFSBucket, type Db } from 'mongodb';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument, type OriginalDocumentDoc } from '../documents/document.model';
@@ -53,6 +54,7 @@ export interface GeneratedDocumentView {
   jobId: string;
   originalResumeId: string;
   matchReportId?: string;
+  resumeId?: string;
   type: 'resume' | 'cover-letter';
   status: 'draft' | 'approved' | 'exported';
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
@@ -79,6 +81,7 @@ export interface TailoredResumeResponse {
   }>;
   warnings: string[];
   generatedDocumentId: string;
+  resumeId?: string;
   autoScore?: MatchReportOutput;
   tracerLinks?: Record<string, string>;
   stages?: {
@@ -88,7 +91,7 @@ export interface TailoredResumeResponse {
       analysis: string;
     };
     rewrite?: {
-      summary: string;
+      summary?: string | null;
       experience: Array<{
         bullets: string[];
         suggested_bullets: string[];
@@ -137,33 +140,35 @@ export interface GeneratedCoverLetterResponse {
   tracerLinks?: Record<string, string>;
 }
 
-/** Initialize default system templates for a user */
-export async function ensureDefaultTemplates(ownerId: string): Promise<void> {
-  // Resume templates - create both ATS Standard and Professional Two-Column
-  const existingResume = await ResumeTemplate.findOne({ ownerId, isSystem: true, name: 'ATS Standard' });
-  if (!existingResume) {
-    await ResumeTemplate.create({
-      ownerId: new mongoose.Types.ObjectId(ownerId),
-      ...DEFAULT_RESUME_TEMPLATE,
-    });
-  }
+const templateUpdates = new Map<string, Promise<void>>();
 
-  const existingProfessional = await ResumeTemplate.findOne({ ownerId, isSystem: true, name: 'Professional Two-Column' });
-  if (!existingProfessional) {
-    await ResumeTemplate.create({
-      ownerId: new mongoose.Types.ObjectId(ownerId),
-      ...PROFESSIONAL_RESUME_TEMPLATE,
-    });
-  }
+/** Seed missing system templates and refresh layouts without changing saved IDs or account defaults. */
+export function ensureDefaultTemplates(ownerId: string): Promise<void> {
+  const existing = templateUpdates.get(ownerId);
+  if (existing) return existing;
 
-  // Cover letter template
-  const existingCover = await CoverLetterTemplate.findOne({ ownerId, isSystem: true });
-  if (!existingCover) {
-    await CoverLetterTemplate.create({
-      ownerId: new mongoose.Types.ObjectId(ownerId),
-      ...DEFAULT_COVER_LETTER_TEMPLATE,
-    });
-  }
+  const update = (async () => {
+    const [resumeTemplates, coverTemplate] = await Promise.all([
+      ResumeTemplate.find({ ownerId, isSystem: true }),
+      CoverLetterTemplate.findOne({ ownerId, isSystem: true }),
+    ]);
+
+    for (const builtIn of [DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE]) {
+      const { name, description, htmlTemplate, cssTemplate } = builtIn;
+      const savedTemplates = resumeTemplates.filter(template => template.name === name);
+      if (!savedTemplates.length) await ResumeTemplate.create({ ownerId, ...builtIn });
+      for (const saved of savedTemplates) {
+        if (saved.description !== description || saved.htmlTemplate !== htmlTemplate || saved.cssTemplate !== cssTemplate) {
+          await ResumeTemplate.updateOne({ _id: saved._id }, { $set: { description, htmlTemplate, cssTemplate } });
+        }
+      }
+    }
+
+    if (!coverTemplate) await CoverLetterTemplate.create({ ownerId, ...DEFAULT_COVER_LETTER_TEMPLATE });
+  })().finally(() => templateUpdates.delete(ownerId));
+
+  templateUpdates.set(ownerId, update);
+  return update;
 }
 
 /** Get user's resume templates */
@@ -340,6 +345,7 @@ export async function deleteCoverLetterTemplate(ownerId: string, templateId: str
 
 /** Get template by ID */
 export async function getResumeTemplate(ownerId: string, templateId: string): Promise<ResumeTemplateDoc | null> {
+  await ensureDefaultTemplates(ownerId);
   return ResumeTemplate.findOne({ _id: templateId, ownerId });
 }
 
@@ -350,9 +356,9 @@ export async function getCoverLetterTemplate(ownerId: string, templateId: string
 /** Get default templates */
 export async function getDefaultResumeTemplate(ownerId: string): Promise<ResumeTemplateDoc> {
   await ensureDefaultTemplates(ownerId);
-  let template = await ResumeTemplate.findOne({ ownerId, isDefault: true });
+  let template = await ResumeTemplate.findOne({ ownerId, isDefault: true }).sort({ isSystem: 1, createdAt: 1 });
   if (!template) {
-    template = await ResumeTemplate.findOne({ ownerId, isSystem: true });
+    template = await ResumeTemplate.findOne({ ownerId, isSystem: true, name: DEFAULT_RESUME_TEMPLATE.name });
   }
   if (!template) throw new Error('No resume template found');
   return template;
@@ -366,73 +372,6 @@ export async function getDefaultCoverLetterTemplate(ownerId: string): Promise<Co
   }
   if (!template) throw new Error('No cover letter template found');
   return template;
-}
-
-/** Simple Handlebars-like template rendering */
-function renderTemplate(template: string, data: Record<string, unknown>): string {
-  // Helper to get value by dot-notation path (e.g., "basics.name")
-  const getValue = (obj: Record<string, unknown>, path: string): unknown => {
-    return path.split('.').reduce((o: unknown, k: string) => {
-      if (o && typeof o === 'object' && k in o) {
-        return (o as Record<string, unknown>)[k];
-      }
-      return undefined;
-    }, obj);
-  };
-
-  // Helper to join arrays
-  const joinHelper = (arr: unknown[], separator = ', ') => {
-    if (!Array.isArray(arr)) return '';
-    return arr.map(String).join(separator);
-  };
-
-  // First pass: handle {{#each}} blocks (supports dot notation like experience.technologies)
-  let result = template.replace(/\{\{#each\s+([\w.]+)\}\}([\s\S]*?)\{\{\/each\}\}/g, (match, key, block) => {
-    const arr = getValue(data, key);
-    if (!Array.isArray(arr)) return '';
-    return arr.map(item => {
-      let itemResult = block;
-      // Replace {{this}} with item value (for primitives)
-      itemResult = itemResult.replace(/\{\{this\}\}/g, String(item));
-      // Replace {{prop}} with item.prop
-      itemResult = itemResult.replace(/\{\{(\w+)\}\}/g, (_m: string, prop: string) => {
-        if (item && typeof item === 'object' && prop in item) {
-          return String((item as Record<string, unknown>)[prop] ?? '');
-        }
-        return '';
-      });
-      return itemResult;
-    }).join('');
-  });
-
-  // Second pass: handle {{#if}} blocks (supports dot notation)
-  result = result.replace(/\{\{#if\s+([\w.]+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (match, key, block) => {
-    const val = getValue(data, key);
-    if (val && (typeof val !== 'object' || Object.keys(val).length > 0 || (Array.isArray(val) && val.length > 0))) {
-      return block;
-    }
-    return '';
-  });
-
-  // Third pass: handle {{join array "separator"}} helper
-  result = result.replace(/\{\{join\s+([\w.]+)\s*(?:"([^"]*)"|'([^']*)')?\}\}/g, (match, key, dqSep, sqSep) => {
-    const arr = getValue(data, key);
-    const separator = dqSep ?? sqSep ?? ', ';
-    if (!Array.isArray(arr)) return '';
-    return joinHelper(arr, separator);
-  });
-
-  // Fourth pass: replace {{{key}}} (triple for unescaped, supports dot notation)
-  result = result.replace(/\{\{\{([\w.]+)\}\}\}/g, (match, key) => String(getValue(data, key) ?? ''));
-
-  // Fifth pass: replace {{key}} (escaped, supports dot notation)
-  result = result.replace(/\{\{([\w.]+)\}\}/g, (match, key) => {
-    const val = getValue(data, key);
-    if (val === undefined || val === null) return '';
-    return String(val);
-  });
-
-  return result;
 }
 
 /** Raw AI response type (all fields optional) */
@@ -641,9 +580,11 @@ Propose a tailored resume. For each change, include: section, field, original (i
   );
   console.log('[API] tailorCanonicalResume complete');
   // Normalize: accept multiple field names that AI might return
-  const canonicalResumeInput = rawResult.canonicalResume ?? rawResult.tailoredResume ?? rawResult.tailoredCanonicalResume ?? {};
+  const canonicalResumeInput = rawResult.canonicalResume ?? rawResult.tailoredResume ?? rawResult.tailoredCanonicalResume;
+  if (!canonicalResumeInput) throw new Error('The model did not return a tailored resume. Try again.');
   // Apply defaults to nested fields
   const canonicalResumeResult = applyCanonicalResumeDefaults(canonicalResumeInput);
+  if (!canonicalResumeResult.basics.name.trim()) throw new Error('The tailored resume is missing the candidate name. Try again.');
   const changes = (rawResult.changes ?? []).map(c => ({ ...c, isNew: c.isNew ?? false }));
   const warnings = rawResult.warnings ?? [];
   // Validate final result against strict schema
@@ -722,61 +663,53 @@ Write the cover letter.`;
   };
 }
 
-/** Build HTML from template and canonical data */
-export function buildHtml(templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc, canonicalContent: CanonicalResume | CanonicalCoverLetter): string {
-  const html = templateDoc.htmlTemplate;
-  const css = templateDoc.cssTemplate;
-
-  // Prepare data for template
-  const data: Record<string, unknown> = { css };
-
-  if ('basics' in canonicalContent) {
-    // Resume
-    const resume = canonicalContent as CanonicalResume;
-    data.basics = resume.basics;
-    data.skills = resume.skills;
-    data.experience = resume.experience;
-    data.education = resume.education;
-    data.projects = resume.projects;
-    data.certifications = resume.certifications;
-    data.languages = resume.languages;
-  } else {
-    // Cover letter
-    const letter = canonicalContent as CanonicalCoverLetter;
-    data.header = letter.header;
-    data.salutation = letter.salutation;
-    data.body = letter.body;
-    data.closing = letter.closing;
-    data.signature = letter.signature;
-  }
-
-  return renderTemplate(html, data);
+/** Build HTML from template and canonical data. */
+export function buildHtml(
+  template: Pick<ResumeTemplateDoc, 'htmlTemplate' | 'cssTemplate'>,
+  canonicalContent: CanonicalResume | CanonicalCoverLetter,
+): string {
+  return renderDocumentTemplate(template.htmlTemplate, template.cssTemplate, { ...canonicalContent });
 }
 
-/** Export HTML to PDF using Playwright (uses browser pool) */
-async function exportHtmlToPdfWrapper(html: string, options?: { margins?: { top: number; right: number; bottom: number; left: number }; pageSize?: 'A4' | 'Letter' }): Promise<Buffer> {
-  return exportHtmlToPdf(html, options);
+type DocumentPageOptions = {
+  margins?: { top: number; right: number; bottom: number; left: number };
+  pageSize?: 'A4' | 'Letter';
+};
+
+function getDocxPage(options: DocumentPageOptions) {
+  const mmToTwips = (mm: number) => Math.round(mm * 1440 / 25.4);
+  const margins = options.margins ?? { top: 20, right: 20, bottom: 20, left: 20 };
+  return {
+    size: options.pageSize === 'Letter'
+      ? { width: 12240, height: 15840 }
+      : { width: mmToTwips(210), height: mmToTwips(297) },
+    margin: {
+      top: mmToTwips(margins.top), right: mmToTwips(margins.right),
+      bottom: mmToTwips(margins.bottom), left: mmToTwips(margins.left),
+    },
+  };
 }
 
 /** Export canonical resume to DOCX using the docx package */
-async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<Buffer> {
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel, TabStopType, AlignmentType, BorderStyle, Table, TableRow, TableCell, WidthType } = await import('docx');
+async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: DocumentPageOptions): Promise<Buffer> {
+  const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } = await import('docx');
 
-  const children: any[] = [];
+  const children: import('docx').Paragraph[] = [];
 
   // Helper to add a heading - use the HeadingLevel enum values directly
   const addHeading = (text: string, level: 'Title' | 'Heading1' | 'Heading2' | 'Heading3' | 'Heading4' | 'Heading5' | 'Heading6' = HeadingLevel.HEADING_1) => {
     children.push(new Paragraph({
       text,
       heading: level,
-      spacing: { before: 240, after: 120 },
+      spacing: { before: 150, after: 65 },
+      keepNext: true,
     }));
   };
 
   // Helper to add a paragraph
   const addParagraph = (text: string, options?: { bold?: boolean; italics?: boolean; size?: number; spacingBefore?: number; spacingAfter?: number }) => {
     children.push(new Paragraph({
-      children: [new TextRun({ text, bold: options?.bold, italics: options?.italics, size: options?.size ?? 24 })],
+      children: [new TextRun({ text, bold: options?.bold, italics: options?.italics, size: options?.size ?? 22 })],
       spacing: { before: options?.spacingBefore ?? 0, after: options?.spacingAfter ?? 120 },
     }));
   };
@@ -784,21 +717,10 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
   // Helper to add a bullet point
   const addBullet = (text: string, indentLevel = 0) => {
     children.push(new Paragraph({
-      children: [new TextRun({ text, size: 24 })],
+      children: [new TextRun({ text, size: 22 })],
       bullet: { level: indentLevel },
-      spacing: { before: 60, after: 60 },
+      spacing: { before: 20, after: 35 },
       indent: { left: 720 + indentLevel * 360, hanging: 360 },
-    }));
-  };
-
-  // Helper to add a key-value line
-  const addKeyValue = (key: string, value: string) => {
-    children.push(new Paragraph({
-      children: [
-        new TextRun({ text: key + ': ', bold: true, size: 24 }),
-        new TextRun({ text: value, size: 24 }),
-      ],
-      spacing: { before: 40, after: 40 },
     }));
   };
 
@@ -824,7 +746,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
     children.push(new Paragraph({
       children: [new TextRun({ text: contactParts.join('  |  '), size: 22, color: '666666' })],
       alignment: AlignmentType.CENTER,
-      spacing: { after: 240 },
+      spacing: { after: 120 },
     }));
   }
 
@@ -832,24 +754,6 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
   if (canonical.basics.summary) {
     addHeading('Summary', HeadingLevel.HEADING_2);
     addParagraph(canonical.basics.summary);
-  }
-
-  // Skills
-  if (canonical.skills && canonical.skills.length > 0) {
-    addHeading('Skills', HeadingLevel.HEADING_2);
-    const skillsByCategory = canonical.skills.reduce((acc, skill) => {
-      const cat = skill.category || 'General';
-      if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(skill.name + (skill.level ? ` (${skill.level})` : ''));
-      return acc;
-    }, {} as Record<string, string[]>);
-
-    for (const [category, skills] of Object.entries(skillsByCategory)) {
-      if (category !== 'General') {
-        addParagraph(category, { bold: true, size: 22 });
-      }
-      skills.forEach(skill => addBullet(skill));
-    }
   }
 
   // Experience
@@ -871,7 +775,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
       if (exp.location) metaParts.push(exp.location);
       const startDate = exp.startDate || '';
       const endDate = exp.current ? 'Present' : (exp.endDate || '');
-      if (startDate || endDate) metaParts.push(`${startDate} - ${endDate}`);
+      if (startDate || endDate) metaParts.push([startDate, endDate].filter(Boolean).join(' – '));
       if (metaParts.length > 0) {
         children.push(new Paragraph({
           children: [new TextRun({ text: metaParts.join('  |  '), size: 22, color: '666666' })],
@@ -896,6 +800,21 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
           spacing: { before: 60, after: 40 },
         }));
       }
+    }
+  }
+
+  // Skills
+  if (canonical.skills && canonical.skills.length > 0) {
+    addHeading('Skills', HeadingLevel.HEADING_2);
+    const skillsByCategory = canonical.skills.reduce((acc, skill) => {
+      const cat = skill.category || 'General';
+      if (!acc[cat]) acc[cat] = [];
+      acc[cat].push(skill.name + (skill.level ? ` (${skill.level})` : ''));
+      return acc;
+    }, Object.create(null) as Record<string, string[]>);
+
+    for (const [category, skills] of Object.entries(skillsByCategory)) {
+      addParagraph(category === 'General' ? skills.join(', ') : `${category}: ${skills.join(', ')}`);
     }
   }
 
@@ -949,7 +868,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
       const eduMeta: string[] = [];
       if (edu.fieldOfStudy) eduMeta.push(edu.fieldOfStudy);
       if (edu.location) eduMeta.push(edu.location);
-      if (edu.startDate || edu.endDate) eduMeta.push(`${edu.startDate || ''} - ${edu.endDate || ''}`);
+      if (edu.startDate || edu.endDate) eduMeta.push([edu.startDate, edu.endDate].filter(Boolean).join(' – '));
       if (edu.gpa) eduMeta.push(`GPA: ${edu.gpa}`);
       if (eduMeta.length > 0) {
         children.push(new Paragraph({
@@ -993,9 +912,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
   const doc = new Document({
     sections: [{
       properties: {
-        page: {
-          margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 }, // 1 inch margins
-        },
+        page: getDocxPage(options),
       },
       children,
     }],
@@ -1005,10 +922,10 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume): Promise<
 }
 
 /** Export canonical cover letter to DOCX */
-async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter): Promise<Buffer> {
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } = await import('docx');
+async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter, options: DocumentPageOptions): Promise<Buffer> {
+  const { Document, Packer, Paragraph, TextRun } = await import('docx');
 
-  const children: any[] = [];
+  const children: import('docx').Paragraph[] = [];
 
   type Alignment = 'start' | 'center' | 'end' | 'left' | 'right' | 'both' | 'distribute' | 'mediumKashida' | 'highKashida' | 'lowKashida' | 'thaiDistribute' | 'numTab';
 
@@ -1064,9 +981,7 @@ async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter): P
   const doc = new Document({
     sections: [{
       properties: {
-        page: {
-          margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 },
-        },
+        page: getDocxPage(options),
       },
       children,
     }],
@@ -1075,35 +990,18 @@ async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter): P
   return Packer.toBuffer(doc);
 }
 
-/** Export HTML to DOCX (kept for backwards compatibility - now uses canonical export) */
-async function exportHtmlToDocx(html: string): Promise<Buffer> {
-  // Fallback: create a minimal document with the HTML content
-  const { Document, Packer, Paragraph, TextRun } = await import('docx');
-  const doc = new Document({
-    sections: [{
-      properties: {},
-      children: [
-        new Paragraph({
-          children: [new TextRun({ text: 'Generated from HTML template', bold: true })],
-        }),
-      ],
-    }],
-  });
-  return Packer.toBuffer(doc);
-}
-
 /** Main function: Tailor resume for a job */
 export async function tailorResume(
   ownerId: string,
   input: { originalResumeId: string; jobId: string; matchReportId?: string; templateId?: string; instructions?: string }
 ): Promise<TailoredResumeResponse> {
-  console.log('[API] tailorResume start', { ownerId, input });
+  console.log('[API] tailorResume start');
   const env = getEnv();
   const provider = createProvider(env.AI_PROVIDER as 'ollama' | 'fcc-proxy');
 
   // Fetch original resume
   console.log('[API] Fetching original resume...');
-  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, deletedAt: { $exists: false } });
+  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, documentType: 'resume', deletedAt: { $exists: false } });
   if (!originalDoc) throw new Error('Original resume not found');
   if (originalDoc.textExtractionStatus !== 'complete' || !originalDoc.extractedText) {
     throw new Error('Resume text not extracted or incomplete');
@@ -1160,7 +1058,7 @@ export async function tailorResume(
   console.log('[API] Fetching template...');
   let template: ResumeTemplateDoc;
   if (input.templateId) {
-    const t = await ResumeTemplate.findOne({ _id: input.templateId, ownerId });
+    const t = await getResumeTemplate(ownerId, input.templateId);
     if (!t) throw new Error('Template not found');
     template = t;
   } else {
@@ -1337,55 +1235,66 @@ export async function generateCoverLetterService(
   return { canonicalCoverLetter, htmlPreview, warnings, generatedDocumentId: generated._id.toString(), tracerLinks };
 }
 
-/** Approve a generated document (mark as approved) */
-export async function approveGeneratedDocument(ownerId: string, documentId: string): Promise<GeneratedDocumentView | null> {
+/** Approve a draft and optionally save the resume content selected during review. */
+export async function approveGeneratedDocument(
+  ownerId: string, documentId: string, canonicalResume?: CanonicalResume,
+): Promise<GeneratedDocumentView | null> {
   const doc = await GeneratedDocument.findOneAndUpdate(
-    { _id: documentId, ownerId },
-    { $set: { status: 'approved' } },
-    { new: true }
+    { _id: documentId, ownerId, status: 'draft', ...(canonicalResume ? { type: 'resume' } : {}) },
+    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume } : {}) } },
+    { new: true },
   );
-  if (!doc) return null;
-  return mapGeneratedDocument(doc);
+  if (doc) return mapGeneratedDocument(doc);
+
+  const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  if (existing && canonicalResume) {
+    throw new Error('Only a draft resume can be updated during approval');
+  }
+  return existing ? mapGeneratedDocument(existing) : null;
 }
 
-/** Export a generated document to PDF/DOCX and store in GridFS */
+async function resolveDocumentTemplate(doc: GeneratedDocumentDoc) {
+  const ownerId = doc.ownerId.toString();
+  if (doc.type === 'resume') {
+    const saved = doc.templateId && await getResumeTemplate(ownerId, doc.templateId.toString());
+    return saved || await getDefaultResumeTemplate(ownerId);
+  }
+  const saved = doc.templateId && await getCoverLetterTemplate(ownerId, doc.templateId.toString());
+  return saved || await getDefaultCoverLetterTemplate(ownerId);
+}
+
+export async function previewGeneratedDocument(ownerId: string, documentId: string): Promise<string | null> {
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  return doc && buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent);
+}
+
+/** Export a generated document and store it in GridFS. */
 export async function exportGeneratedDocument(
   ownerId: string,
   documentId: string,
-  options: { format: 'pdf' | 'docx' | 'html'; margins?: { top: number; right: number; bottom: number; left: number }; pageSize?: 'A4' | 'Letter' }
+  options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
   const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
 
-  console.log(`[EXPORT] docId=${documentId} type=${doc.type} templateId=${doc.templateId} templateName=${doc.templateName}`);
-
-  let templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc | null;
-  if (doc.type === 'resume') {
-    templateDoc = await ResumeTemplate.findById(doc.templateId);
-  } else {
-    templateDoc = await CoverLetterTemplate.findById(doc.templateId);
-  }
-  if (!templateDoc) throw new Error('Template not found');
-
-  console.log(`[EXPORT] template found: ${templateDoc.name}`);
-
-  const html = buildHtml(templateDoc, doc.canonicalContent as CanonicalResume | CanonicalCoverLetter);
-
   let buffer: Buffer;
   let contentType: string;
   let extension: string;
 
-  if (options.format === 'pdf') {
-    buffer = await exportHtmlToPdfWrapper(html, { margins: options.margins, pageSize: options.pageSize });
-    contentType = 'application/pdf';
-    extension = 'pdf';
-  } else if (options.format === 'docx') {
-    buffer = await exportHtmlToDocx(html);
+  if (options.format === 'docx') {
+    buffer = doc.type === 'resume'
+      ? await exportCanonicalResumeToDocx(doc.canonicalContent as CanonicalResume, options)
+      : await exportCanonicalCoverLetterToDocx(doc.canonicalContent as CanonicalCoverLetter, options);
     contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     extension = 'docx';
+  } else if (options.format === 'pdf') {
+    const html = buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent);
+    buffer = await exportHtmlToPdf(html, { margins: options.margins, pageSize: options.pageSize });
+    contentType = 'application/pdf';
+    extension = 'pdf';
   } else {
-    buffer = Buffer.from(html, 'utf-8');
+    buffer = Buffer.from(buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent), 'utf-8');
     contentType = 'text/html';
     extension = 'html';
   }
@@ -1399,9 +1308,9 @@ export async function exportGeneratedDocument(
   });
 
   await new Promise<void>((resolve, reject) => {
+    uploadStream.once('finish', resolve);
+    uploadStream.once('error', reject);
     uploadStream.end(buffer);
-    uploadStream.on('finish', resolve);
-    uploadStream.on('error', reject);
   });
 
   // Update document with GridFS file ID
@@ -1442,6 +1351,7 @@ function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView 
     jobId: doc.jobId.toString(),
     originalResumeId: doc.originalResumeId.toString(),
     matchReportId: doc.matchReportId?.toString(),
+    resumeId: doc.resumeId?.toString(),
     type: doc.type,
     status: doc.status,
     canonicalContent: doc.canonicalContent as CanonicalResume | CanonicalCoverLetter,
@@ -1466,6 +1376,7 @@ export interface ResumeRevisionView {
   isCurrent: boolean;
   changesCount?: number;
   atsScore?: number;
+  canonicalResume?: CanonicalResume;
 }
 
 /** Get revision history for a tailored resume (follows parentId chain) */
@@ -1474,7 +1385,9 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
   let currentId: string | undefined = resumeId;
   let isCurrent = true;
 
-  while (currentId) {
+  const seen = new Set<string>();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
     const resume = await Resume.findOne({ _id: currentId, ownerId }).lean() as ResumeDoc | null;
     if (!resume) break;
 
@@ -1494,6 +1407,7 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
       createdAt: resume.createdAt.toISOString(),
       isCurrent,
       changesCount: resume.suggestedBullets?.length,
+      canonicalResume: resume.jsonData,
     });
 
     currentId = resume.parentId?.toString();

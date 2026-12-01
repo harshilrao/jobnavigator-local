@@ -3,6 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import {
   listGeneratedDocuments,
   getGeneratedDocument,
+  getGeneratedDocumentPreview,
+  getResumeRevisions,
   approveGeneratedDocument,
   exportGeneratedDocument,
   deleteGeneratedDocument,
@@ -11,6 +13,7 @@ import {
   type GeneratedDocumentStatus,
   type ResumeRevisionView,
 } from '@/lib/api';
+import { DocumentPreview } from '../components/TemplatePreview';
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, {
@@ -62,7 +65,7 @@ export function GeneratedDocuments() {
   const [expandedContent, setExpandedContent] = useState<GeneratedDocumentView | null>(null);
   // Preview modal state
   const [previewDoc, setPreviewDoc] = useState<GeneratedDocumentView | null>(null);
-  const [previewTemplate, setPreviewTemplate] = useState<{ html: string; css: string } | null>(null);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [previewRevisions, setPreviewRevisions] = useState<ResumeRevisionView[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
 
@@ -152,44 +155,18 @@ export function GeneratedDocuments() {
   };
 
   const handlePreview = async (doc: GeneratedDocumentView) => {
-    console.log('[GeneratedDocuments] handlePreview called', { docId: doc.id, type: doc.type, status: doc.status, templateId: doc.templateId, originalResumeId: doc.originalResumeId });
-    if (doc.type !== 'resume') {
-      console.log('[GeneratedDocuments] Not a resume, returning');
-      return;
-    }
     setPreviewLoading(true);
-    setPreviewDoc(doc);
+    setError(null);
     try {
-      // Fetch template
-      console.log('[GeneratedDocuments] Fetching template:', doc.templateId);
-      const templateRes = await fetch(`/api/resumes/templates/resume/${doc.templateId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('auth_token')}` },
-      });
-      console.log('[GeneratedDocuments] Template response:', templateRes.status, templateRes.ok);
-      if (templateRes.ok) {
-        const template = await templateRes.json();
-        console.log('[GeneratedDocuments] Template loaded:', { hasHtml: !!template.htmlTemplate, hasCss: !!template.cssTemplate });
-        setPreviewTemplate({ html: template.htmlTemplate, css: template.cssTemplate });
-      } else {
-        const errText = await templateRes.text();
-        console.error('[GeneratedDocuments] Template fetch failed:', errText);
-      }
-      // Fetch revisions using originalResumeId (which points to the Resume document)
-      console.log('[GeneratedDocuments] Fetching revisions:', doc.originalResumeId);
-      const revRes = await fetch(`/api/resumes/revisions/${doc.originalResumeId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('auth_token')}` },
-      });
-      console.log('[GeneratedDocuments] Revisions response:', revRes.status, revRes.ok);
-      if (revRes.ok) {
-        const revData = await revRes.json();
-        console.log('[GeneratedDocuments] Revisions loaded:', revData.revisions?.length || 0);
-        setPreviewRevisions(revData.revisions || []);
-      } else {
-        const errText = await revRes.text();
-        console.error('[GeneratedDocuments] Revisions fetch failed:', errText);
-      }
+      const [preview, history] = await Promise.all([
+        getGeneratedDocumentPreview(doc.id),
+        doc.resumeId ? getResumeRevisions(doc.resumeId).catch(() => null) : null,
+      ]);
+      setPreviewHtml(preview.html);
+      setPreviewRevisions(history?.revisions ?? []);
+      setPreviewDoc(doc);
     } catch (err) {
-      console.error('[GeneratedDocuments] Failed to load preview data:', err);
+      setError(err instanceof Error ? err.message : 'Could not load document preview');
     } finally {
       setPreviewLoading(false);
     }
@@ -197,7 +174,7 @@ export function GeneratedDocuments() {
 
   const closePreview = () => {
     setPreviewDoc(null);
-    setPreviewTemplate(null);
+    setPreviewHtml(null);
     setPreviewRevisions([]);
   };
 
@@ -294,18 +271,13 @@ export function GeneratedDocuments() {
                       >
                         {expandingId === doc.id ? 'Collapse' : 'Expand'}
                       </button>
-                      {doc.type === 'resume' && (doc.status === 'approved' || doc.status === 'exported') && (
-                        <>
-                          {console.log('[GeneratedDocuments] Rendering Preview button for doc:', doc.id, 'status:', doc.status)}
-                          <button
-                          onClick={() => handlePreview(doc)}
-                          disabled={previewLoading}
-                          className="px-2.5 py-1.5 rounded text-xs font-medium bg-purple-600 text-white hover:bg-purple-700 transition disabled:opacity-50"
-                        >
-                          {previewLoading ? 'Loading...' : 'Preview'}
-                        </button>
-                        </>
-                      )}
+                      <button
+                        onClick={() => handlePreview(doc)}
+                        disabled={previewLoading}
+                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-purple-600 text-white hover:bg-purple-700 transition disabled:opacity-50"
+                      >
+                        Preview
+                      </button>
                       {doc.status === 'draft' && (
                         <button
                           onClick={() => handleApprove(doc.id)}
@@ -365,12 +337,11 @@ export function GeneratedDocuments() {
                   {expandedContent.type === 'cover-letter' && (
                     <div className="prose dark:prose-invert max-w-none">
                       <h3 className="text-lg font-semibold">Cover Letter</h3>
-                      <div
-                        className="whitespace-pre-wrap font-serif border border-slate-200 dark:border-slate-700 rounded-lg p-6 bg-white dark:bg-slate-800 max-h-96 overflow-auto"
-                        dangerouslySetInnerHTML={{
-                          __html: (expandedContent.canonicalContent as any)?.htmlPreview || '',
-                        }}
-                      />
+                      {'header' in expandedContent.canonicalContent && (
+                        <div className="whitespace-pre-wrap font-serif border border-slate-200 dark:border-slate-700 rounded-lg p-6 bg-white dark:bg-slate-800 max-h-96 overflow-auto">
+                          {expandedContent.canonicalContent.body.join('\n\n')}
+                        </div>
+                      )}
                       <details className="mt-4">
                         <summary className="cursor-pointer text-sm text-slate-500">View Canonical JSON</summary>
                         <pre className="text-xs bg-slate-100 dark:bg-slate-800 p-4 rounded overflow-auto max-h-96 mt-2">
@@ -387,7 +358,7 @@ export function GeneratedDocuments() {
       )}
 
       {/* Preview Modal for Resumes */}
-      {previewDoc && previewTemplate && (
+      {previewDoc && previewHtml !== null && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
           onClick={closePreview}
@@ -473,30 +444,10 @@ export function GeneratedDocuments() {
                 </details>
               )}
 
-              {/* Template Preview */}
-              <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
-                <iframe
-                  srcDoc={`
-                    <!DOCTYPE html>
-                    <html>
-                    <head>
-                      <meta charset="UTF-8">
-                      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                      <style>${previewTemplate.css}</style>
-                    </head>
-                    <body>
-                      ${previewTemplate.html}
-                    </body>
-                    </html>
-                  `}
-                  className="w-full min-h-[600px] border-0"
-                  title="Resume preview"
-                  sandbox="allow-scripts allow-same-origin"
-                />
-              </div>
+              <DocumentPreview html={previewHtml} title="Saved document preview" />
 
               {/* Export Buttons in Modal */}
-              <div className="mt-4 flex justify-end gap-3">
+              {previewDoc.status !== 'draft' && <div className="mt-4 flex justify-end gap-3">
                 <button
                   onClick={() => handleExport(previewDoc.id, 'pdf')}
                   className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg"
@@ -515,7 +466,7 @@ export function GeneratedDocuments() {
                 >
                   Export HTML
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
         </div>
