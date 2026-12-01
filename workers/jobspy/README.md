@@ -4,11 +4,19 @@ JobNavigator uses the free, local [JobSpy](https://pypi.org/project/python-jobsp
 
 ## Setup
 
-Install Python 3.10 or later. On Windows, run from the repository root in PowerShell.
+Install Python 3.10 or later. If Windows reports that Python was not found or opens the Microsoft Store, install Python 3.12 in PowerShell.
+
+```powershell
+winget install --exact --id Python.Python.3.12
+```
+
+Open a new PowerShell window, return to the repository root, and run setup. The script checks the Windows Python launcher and PATH for a working interpreter.
 
 ```powershell
 .\workers\jobspy\setup.ps1
 ```
+
+For an installation outside PATH and the launcher, creating a virtual environment accepts an explicit executable path with `-PythonPath "C:\path\to\python.exe"`. If WinGet is unavailable, use the [Python for Windows installer](https://www.python.org/downloads/windows/).
 
 On macOS or Linux, run from the repository root.
 
