@@ -1299,11 +1299,34 @@ export function getApplicationWorkspace(jobId: string): Promise<import('@jobnavi
 
 export function recordApplicationStatus(
   jobId: string, status: import('@jobnavigator/shared').RecordedApplicationStatus,
+  confirmedSubmission?: true,
 ): Promise<import('@jobnavigator/shared').ApplicationView> {
   return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/status`, {
     method: 'PATCH',
-    body: JSON.stringify({ status }),
+    body: JSON.stringify({ status, confirmedSubmission }),
   }, getAuthToken());
+}
+
+export function saveApplicationDraft(
+  jobId: string, draft: import('@jobnavigator/shared').ApplicationDraft,
+): Promise<import('@jobnavigator/shared').ApplicationView> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/draft`, {
+    method: 'PUT',
+    body: JSON.stringify(draft),
+  }, getAuthToken());
+}
+
+export function applicationAssist(
+  jobId: string, action: 'get' | 'start' | 'continue' | 'stop', contact?: import('@jobnavigator/shared').ApplicationContact,
+): Promise<import('@jobnavigator/shared').ApplicationAssistView> {
+  const route = `/api/applications/jobs/${encodeURIComponent(jobId)}/assist`;
+  const options: Record<typeof action, RequestInit> = {
+    get: { method: 'GET' },
+    start: { method: 'POST', body: JSON.stringify(contact) },
+    continue: { method: 'POST', body: JSON.stringify({ confirmedReview: true }) },
+    stop: { method: 'DELETE' },
+  };
+  return fetchJson(action === 'continue' ? `${route}/continue` : route, options[action], getAuthToken());
 }
 
 export interface ApplicantProfile {

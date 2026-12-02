@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { RecordedApplicationStatusSchema, type RecordedApplicationStatus } from '@jobnavigator/shared';
+import { ApplicationDraftSchema, RecordedApplicationStatusSchema, type ApplicationDraft, type RecordedApplicationStatus } from '@jobnavigator/shared';
 import { ApplicantProfileForm } from '../components/ApplicantProfileForm';
+import { ApplicationAssist } from '../components/ApplicationAssist';
 import { ApplicationStatusBadge } from '../components/ApplicationStatusBadge';
 import {
-  getApplicationWorkspace, listApplications, recordApplicationStatus,
+  getApplicationWorkspace, listApplications, recordApplicationStatus, saveApplicationDraft,
   type ApplicationStatus, type ApplicationView, type ApplicationWorkspace,
 } from '../lib/api';
 
 const labels: Record<ApplicationStatus, string> = {
+  saved: 'Saved', ready_for_review: 'Ready for review',
   queued: 'Queued', preparing: 'Preparing', submitting: 'Submitting', action_required: 'Needs attention',
   unconfirmed: 'Submission unconfirmed', applied: 'Applied', assessment: 'Assessment',
   interview: 'Interview', offer: 'Offer received', accepted: 'Accepted', rejected: 'Rejected', withdrawn: 'Withdrawn',
@@ -23,6 +25,74 @@ const secondary = 'inline-flex items-center justify-center rounded-xl border bor
 const select = 'w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
 const formatTime = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const docLabel = (doc: ApplicationWorkspace['documents'][number]) =>
+  [doc.templateName, formatTime(doc.updatedAt)].filter(Boolean).join(' · ');
+
+function ApplicationReview({ workspace, busy, save }: {
+  workspace: ApplicationWorkspace;
+  busy: boolean;
+  save: (draft: ApplicationDraft) => void;
+}) {
+  const record = workspace.application;
+  const status = ApplicationDraftSchema.shape.status.safeParse(record?.status);
+  const [draft, setDraft] = useState<ApplicationDraft>({
+    status: status.success ? status.data : 'saved', resumeId: record?.resumeId ?? null,
+    coverLetterId: record?.coverLetterId ?? null, notes: record?.notes ?? '', answers: record?.answers ?? '',
+  });
+  const editable = !record || status.success;
+
+  return (
+    <section className={card}>
+      <h2 className="font-semibold text-slate-950 dark:text-white">Application review</h2>
+      {workspace.url && <a className="mt-2 block break-all text-sm text-indigo-700 underline dark:text-indigo-300" href={workspace.url}
+        target="_blank" rel="noreferrer">{workspace.url}</a>}
+      <ApplicantProfileForm />
+      <form className="mt-4 space-y-4" onSubmit={event => {
+        event.preventDefault();
+        if (editable && !busy) save(draft);
+      }}>
+        <fieldset disabled={busy || !editable} className="space-y-4">
+          <label className="grid gap-1.5 text-sm font-medium">
+            Draft status
+            <select className={select} value={editable ? draft.status : record?.status}
+              onChange={event => setDraft({ ...draft, status: event.target.value as ApplicationDraft['status'] })}>
+              {editable
+                ? ApplicationDraftSchema.shape.status.options.map(option => <option key={option} value={option}>{labels[option]}</option>)
+                : record && <option value={record.status}>{labels[record.status]}</option>}
+            </select>
+          </label>
+          {(['resumeId', 'coverLetterId'] as const).map(field => {
+            const type = field === 'resumeId' ? 'resume' : 'cover-letter';
+            const options = workspace.documents.filter(doc => doc.type === type);
+            const selected = draft[field];
+            return (
+              <label key={field} className="grid gap-1.5 text-sm font-medium">
+                {type === 'resume' ? 'Resume version' : 'Cover letter version'}
+                <select className={select} value={selected ?? ''} onChange={event => setDraft({ ...draft, [field]: event.target.value || null })}>
+                  <option value="">No document selected</option>
+                  {selected && !options.some(doc => doc.id === selected) && <option value={selected}>Previously selected version is unavailable</option>}
+                  {options.map(doc => <option key={doc.id} value={doc.id}>{docLabel(doc)}</option>)}
+                </select>
+              </label>
+            );
+          })}
+          <label className="grid gap-1.5 text-sm font-medium">
+            Application questions and answers
+            <textarea className={select} rows={4} maxLength={8000} value={draft.answers}
+              onChange={event => setDraft({ ...draft, answers: event.target.value })} />
+          </label>
+          <label className="grid gap-1.5 text-sm font-medium">
+            Private notes
+            <textarea className={select} rows={3} maxLength={4000} value={draft.notes}
+              onChange={event => setDraft({ ...draft, notes: event.target.value })} />
+          </label>
+        </fieldset>
+        {editable && <button className={primary} disabled={busy}>Save draft</button>}
+      </form>
+      {workspace.assistUrl && <ApplicationAssist jobId={workspace.jobId} url={workspace.assistUrl} ready={record?.status === 'ready_for_review'} />}
+    </section>
+  );
+}
 
 export function Applications() {
   const { jobId } = useParams();
@@ -116,7 +186,8 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
   const [query] = useSearchParams();
   const [workspace, setWorkspace] = useState<ApplicationWorkspace>();
   const [resume, setResume] = useState('');
-  const [manual, setManual] = useState<RecordedApplicationStatus>('applied');
+  const [manual, setManual] = useState<RecordedApplicationStatus | ''>('');
+  const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -130,14 +201,10 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
           ?? data.documents.find(doc => doc.type === 'resume')?.id ?? '');
     }).catch(err => { if (mounted) setError(err instanceof Error ? err.message : 'Could not load the job.'); });
     void refresh();
-    const timer = window.setInterval(refresh, 4_000);
-    return () => { mounted = false; window.clearInterval(timer); };
+    return () => { mounted = false; };
   }, [jobId, query]);
 
   const record = workspace?.application;
-  const docLabel = (doc: ApplicationWorkspace['documents'][number]) =>
-    [doc.templateName, formatTime(doc.updatedAt)].filter(Boolean).join(' · ');
-
   const update = async (action: () => Promise<ApplicationView>) => {
     setBusy(true);
     setError('');
@@ -189,22 +256,36 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
                     </select>
                   </label>
                 )}
-                <ApplicantProfileForm />
               </section>
+
+              <ApplicationReview workspace={workspace} busy={busy}
+                save={draft => void update(() => saveApplicationDraft(jobId, draft))} />
 
               <section className={card}>
                 <h2 className="font-semibold text-slate-950 dark:text-white">Record an employer update</h2>
                 <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={event => {
                   event.preventDefault();
-                  void update(() => recordApplicationStatus(jobId, manual));
+                  if (manual && (manual !== 'applied' || confirmed)) {
+                    void update(() => recordApplicationStatus(jobId, manual, manual === 'applied' ? true : undefined));
+                  }
                 }}>
                   <label className="min-w-40 flex-1">
                     <span className="sr-only">Application outcome</span>
-                    <select className={select} value={manual} onChange={event => setManual(event.target.value as RecordedApplicationStatus)}>
+                    <select className={select} value={manual} onChange={event => {
+                      setManual(event.target.value as RecordedApplicationStatus | '');
+                      setConfirmed(false);
+                    }}>
+                      <option value="">Choose a status</option>
                       {RecordedApplicationStatusSchema.options.map(status => <option key={status} value={status}>{labels[status]}</option>)}
                     </select>
                   </label>
-                  <button className={secondary} disabled={busy}>Save update</button>
+                  {manual === 'applied' && (
+                    <label className="flex w-full items-center gap-2 text-sm">
+                      <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+                      I confirmed that my application was submitted.
+                    </label>
+                  )}
+                  <button className={secondary} disabled={busy || !manual || (manual === 'applied' && !confirmed)}>Save update</button>
                 </form>
               </section>
             </div>

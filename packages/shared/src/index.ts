@@ -109,6 +109,11 @@ export type {
 export { renderDocumentTemplate } from './documentTemplate';
 export {
   ApplicationStatusSchema,
+  ApplicationDraftSchema,
+  ApplicationContactSchema,
+  type ApplicationContact,
+  type ApplicationAssistView,
+  type ApplicationDraft,
   RecordedApplicationStatusSchema,
   RecordApplicationStatusSchema,
   type ApplicationStatus,

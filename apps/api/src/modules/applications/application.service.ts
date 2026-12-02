@@ -1,12 +1,13 @@
 import { Types } from 'mongoose';
 import {
   RecordedApplicationStatusSchema, type ApplicationStatus, type ApplicationView, type ApplicationWorkspace,
-  type RecordedApplicationStatus,
+  type RecordedApplicationStatus, type ApplicationDraft,
 } from '@jobnavigator/shared';
 import { getJob, getUserJob, type JobView } from '../jobs/job.service';
 import { UserJob } from '../jobs/job.model';
 import { GeneratedDocument } from '../resumes/resume.model';
 import { Application, type ApplicationRecord } from './application.model';
+import { applicationFormUrl } from './application-form';
 
 export class ApplicationError extends Error {
   constructor(message: string, public statusCode: number) { super(message); }
@@ -35,7 +36,7 @@ function summaryFor(job: JobView) {
 
 function asView(record: ApplicationRecord): ApplicationView {
   const status = record.status === 'submitting' ? 'unconfirmed'
-    : record.status === 'queued' || record.status === 'preparing' ? 'action_required' : record.status;
+    : record.status === 'queued' ? 'action_required' : record.status;
   const updatedAt = record.updatedAt.toISOString();
   const timeline = record.timeline.map(event => ({ ...event, at: event.at.toISOString() }));
   if (status !== record.status) {
@@ -56,6 +57,8 @@ function asView(record: ApplicationRecord): ApplicationView {
     status,
     resumeId: record.resumeId?.toString(),
     coverLetterId: record.coverLetterId?.toString(),
+    notes: record.notes,
+    answers: record.answers,
     updatedAt,
     timeline,
   };
@@ -74,6 +77,7 @@ function transition(status: ApplicationStatus, message: string) {
 }
 
 async function requireJob(ownerId: string, jobId: string) {
+  if (!Types.ObjectId.isValid(jobId)) throw new ApplicationError('Job not found.', 404);
   const job = await getJob(ownerId, jobId);
   if (!job) throw new ApplicationError('Job not found.', 404);
   return job;
@@ -125,6 +129,8 @@ export async function getApplicationWorkspace(ownerId: string, jobId: string): P
   return {
     ...summary,
     unavailableReason: job.isClosed ? 'This posting is closed.' : undefined,
+    assistUrl: job.isClosed ? undefined : [summary.url, job.provenance.originalUrl, ...job.sources.map(source => source.url)]
+      .map(applicationFormUrl).find(Boolean),
     application: record ? asView(record) : oldStage ? legacyView(job, oldStage.stage, oldStage.updatedAt) : undefined,
     documents: documents.map(document => ({
       id: document._id.toString(), type: document.type, templateName: document.templateName,
@@ -137,12 +143,60 @@ function duplicate(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 }
 
+export async function saveApplicationDraft(ownerId: string, jobId: string, draft: ApplicationDraft) {
+  const job = await requireJob(ownerId, jobId);
+  const [existing, oldStage, documents] = await Promise.all([
+    Application.findOne({ ownerId, jobId }).lean(),
+    getUserJob(ownerId, jobId),
+    GeneratedDocument.find({
+      ownerId, jobId, status: { $in: documentStatuses },
+      _id: { $in: [draft.resumeId, draft.coverLetterId].filter(Boolean) },
+    }).select('type').lean(),
+  ]);
+  if (
+    (draft.resumeId && !documents.some(doc => doc._id.equals(draft.resumeId) && doc.type === 'resume'))
+    || (draft.coverLetterId && !documents.some(doc => doc._id.equals(draft.coverLetterId) && doc.type === 'cover-letter'))
+  ) {
+    throw new ApplicationError('Select approved document versions for this job.', 400);
+  }
+
+  const status = existing?.status ?? (oldStage && legacyView(job, oldStage.stage, oldStage.updatedAt)?.status);
+  if (status && !['saved', 'preparing', 'ready_for_review'].includes(status)) {
+    throw new ApplicationError('This application already has a recorded outcome or submission attempt.', 409);
+  }
+  const { resumeId, coverLetterId, ...details } = draft;
+  const message = draft.status === 'ready_for_review' ? 'Marked ready for your review.' : 'Application draft saved.';
+  try {
+    if (existing) {
+      const updated = await Application.findOneAndUpdate(
+        { _id: existing._id, ownerId, updatedAt: existing.updatedAt, status: existing.status },
+        {
+          $set: { ...details, resumeId, coverLetterId },
+          ...(status !== draft.status && { $push: { timeline: history(draft.status, message) } }),
+        },
+        { new: true },
+      ).lean();
+      if (!updated) throw new ApplicationError('Application changed. Refresh and try again.', 409);
+      return asView(updated);
+    }
+    await Application.init();
+    const record = await Application.create({
+      ...summaryFor(job), ...details, ownerId, resumeId, coverLetterId,
+      timeline: [{ status: draft.status, message, at: new Date() }],
+    });
+    return asView(record.toObject());
+  } catch (error) {
+    if (!duplicate(error)) throw error;
+    throw new ApplicationError('Application changed. Refresh and try again.', 409);
+  }
+}
+
 export async function recordApplicationStatus(ownerId: string, jobId: string, status: RecordedApplicationStatus) {
   const job = await requireJob(ownerId, jobId);
   const existing = await Application.findOne({ ownerId, jobId }).lean();
   if (existing?.status === status) return asView(existing);
   const summary = summaryFor(job);
-  const message = 'Status updated by you.';
+  const message = status === 'applied' ? 'You confirmed the application was submitted.' : 'Status updated by you.';
   try {
     if (existing) {
       const updated = await Application.findOneAndUpdate(

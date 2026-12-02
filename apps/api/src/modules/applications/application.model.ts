@@ -20,6 +20,8 @@ export interface ApplicationRecord {
   status: ApplicationStatus;
   resumeId?: Types.ObjectId;
   coverLetterId?: Types.ObjectId;
+  notes?: string;
+  answers?: string;
   lease?: string;
   timeline: ApplicationEvent[];
   createdAt: Date;
@@ -38,6 +40,8 @@ const schema = new Schema<ApplicationRecord>({
   status: { type: String, enum: ApplicationStatusSchema.options, required: true },
   resumeId: Schema.Types.ObjectId,
   coverLetterId: Schema.Types.ObjectId,
+  notes: String,
+  answers: String,
   lease: String,
   timeline: [{ _id: false, status: String, at: Date, message: String }],
 }, { timestamps: true });

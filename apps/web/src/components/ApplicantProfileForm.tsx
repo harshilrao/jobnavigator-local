@@ -49,7 +49,7 @@ export function ApplicantProfileForm() {
       <summary className="cursor-pointer text-sm font-semibold text-indigo-700 dark:text-indigo-300">Application profile and screening answers</summary>
       {profile && (
         <form className="mt-3 space-y-3" onSubmit={event => { event.preventDefault(); void save(); }}>
-          <p className="text-sm text-slate-600 dark:text-slate-400">Use the question label or field name exactly as it appears in the employer form. Leave contact fields empty to use the approved resume.</p>
+          <p className="text-sm text-slate-600 dark:text-slate-400">Review your contact details and saved answers before entering them on the employer site.</p>
           {contacts.map(([key, label, type]) => (
             <label key={key} className="block text-sm">{label}
               <input className={field} type={type} maxLength={160} value={profile[key] ?? ''} onChange={event => setProfile({ ...profile, [key]: event.target.value })} />

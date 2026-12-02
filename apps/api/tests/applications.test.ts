@@ -47,6 +47,38 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Application tracker API', () =
     });
   }
 
+  it('saves a review draft, pins approved document versions, and records Applied only after confirmation', async () => {
+    const jobId = await createJob('https://example.invalid/jobs/review');
+    const otherJob = await createJob('https://example.invalid/jobs/other');
+    const route = `/api/applications/jobs/${jobId}`;
+    const approved = await createDocument(jobId, 'approved');
+    const unfinished = await createDocument(jobId, 'draft');
+    const unrelated = await createDocument(otherJob, 'approved');
+    const payload = { status: 'saved', resumeId: approved.id, coverLetterId: null, notes: 'Follow up next week.', answers: 'Availability: June.' };
+    expect((await call(`${route}/draft`, 'PUT', payload, other)).status).toBe(404);
+    for (const resumeId of [unfinished.id, unrelated.id]) {
+      expect((await call(`${route}/draft`, 'PUT', { ...payload, resumeId })).status).toBe(400);
+    }
+    expect((await call(`${route}/draft`, 'PUT', { ...payload, coverLetterId: approved.id })).status).toBe(400);
+    expect((await call(`${route}/draft`, 'PUT', payload)).status).toBe(200);
+    for (const status of ['preparing', 'ready_for_review', 'ready_for_review']) {
+      expect((await call(`${route}/draft`, 'PUT', { ...payload, status })).status).toBe(200);
+    }
+    const { application } = await (await call(route)).json();
+    expect(application).toMatchObject({
+      status: 'ready_for_review', resumeId: approved.id, notes: payload.notes, answers: payload.answers,
+    });
+    expect(application.timeline.map((event: { status: string }) => event.status)).toEqual(['saved', 'preparing', 'ready_for_review']);
+    expect((await call(`${route}/submit`, 'POST', { resumeId: approved.id })).status).toBe(410);
+    expect((await call(`${route}/assist/continue`, 'POST', {})).status).toBe(400);
+    expect((await call(`${route}/assist`, 'POST', { fullName: 'Morgan Chen' })).status).toBe(409);
+    expect((await call(`${route}/status`, 'PATCH', { status: 'applied' })).status).toBe(400);
+    const confirmed = await call(`${route}/status`, 'PATCH', { status: 'applied', confirmedSubmission: true });
+    expect(confirmed.status).toBe(200);
+    expect(await confirmed.json()).toMatchObject({ status: 'applied', resumeId: approved.id });
+    expect((await call(`${route}/draft`, 'PUT', payload)).status).toBe(409);
+  });
+
   it('preserves application progress when the employer integrations are removed', async () => {
     const url = 'https://www.linkedin.com/jobs/view/12345';
     const jobId = await createJob(url);
