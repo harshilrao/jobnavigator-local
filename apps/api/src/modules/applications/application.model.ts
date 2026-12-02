@@ -5,6 +5,7 @@ interface ApplicationEvent {
   status: ApplicationStatus;
   at: Date;
   message: string;
+  sourceUrl?: string;
 }
 
 export interface ApplicationRecord {
@@ -43,7 +44,7 @@ const schema = new Schema<ApplicationRecord>({
   notes: String,
   answers: String,
   lease: String,
-  timeline: [{ _id: false, status: String, at: Date, message: String }],
+  timeline: [{ _id: false, status: String, at: Date, message: String, sourceUrl: String }],
 }, { timestamps: true });
 
 schema.index({ ownerId: 1, jobId: 1 }, { unique: true });

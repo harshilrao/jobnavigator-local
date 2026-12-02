@@ -41,6 +41,7 @@ export interface ApplicationEvent {
   status: ApplicationStatus;
   at: string;
   message: string;
+  sourceUrl?: string;
 }
 
 export interface ApplicationView {

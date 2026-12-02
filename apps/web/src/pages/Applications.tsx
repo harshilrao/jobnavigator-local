@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApplicationDraftSchema, RecordedApplicationStatusSchema, type ApplicationDraft, type RecordedApplicationStatus } from '@jobnavigator/shared';
 import { ApplicantProfileForm } from '../components/ApplicantProfileForm';
 import { ApplicationAssist } from '../components/ApplicationAssist';
+import { GmailApplicationUpdates } from '../components/GmailApplicationUpdates';
 import { ApplicationStatusBadge } from '../components/ApplicationStatusBadge';
 import {
   getApplicationWorkspace, listApplications, recordApplicationStatus, saveApplicationDraft,
@@ -134,6 +135,8 @@ function ApplicationList() {
         </div>
         <Link to="/scrape" className={primary}>Find jobs</Link>
       </header>
+      <GmailApplicationUpdates applications={items ?? []}
+        onUpdate={updated => setItems(current => [updated, ...(current ?? []).filter(item => item.jobId !== updated.jobId)])} />
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {metrics.map(metric => (
           <div className={card} key={metric.label}>
@@ -301,6 +304,8 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
                     <li key={`${event.at}-${index}`}>
                       <p className="text-sm font-semibold">{labels[event.status]}</p>
                       <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">{event.message}</p>
+                      {event.sourceUrl && <a href={event.sourceUrl} target="_blank" rel="noreferrer"
+                        className="text-xs font-medium text-indigo-700 underline dark:text-indigo-300">Open source email</a>}
                       <time className="mt-1 block text-xs text-slate-500 dark:text-slate-400" dateTime={event.at}>{formatTime(event.at)}</time>
                     </li>
                   ))}

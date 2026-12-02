@@ -1,12 +1,13 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/config/auth';
 import { connectDB, closeDB } from '../src/config/mongodb';
 import { Application } from '../src/modules/applications/application.model';
 import { GeneratedDocument } from '../src/modules/resumes/resume.model';
+import { runDueGmailChecks } from '../src/modules/applications/gmail.service';
 import * as jobspy from '../src/modules/scraping/jobspy-bridge';
 
 describe.runIf(Boolean(process.env.MONGODB_URI))('Application tracker API', () => {
@@ -46,6 +47,113 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Application tracker API', () =
       canonicalContent: { basics: { name: 'Morgan Chen', email: 'morgan@example.invalid' } },
     });
   }
+
+  it('checks only labeled Gmail messages and requires confirmation before recording a match', async () => {
+    const jobId = await createJob('https://example.invalid/jobs/gmail-check');
+    const route = `/api/applications/jobs/${jobId}`;
+    expect((await call(`${route}/draft`, 'PUT', {
+      status: 'ready_for_review', resumeId: null, coverLetterId: null, notes: '', answers: '',
+    })).status).toBe(200);
+
+    const nativeFetch = globalThis.fetch;
+    let includeUnclear = false;
+    const getGoogle = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.origin === base) return nativeFetch(input, init);
+      if (url.hostname === 'oauth2.googleapis.com') {
+        const body = new URLSearchParams(String(init?.body));
+        if (url.pathname === '/revoke') return new Response(null, { status: 200 });
+        if (body.get('grant_type') === 'authorization_code') {
+          expect(body.get('code_verifier')).toMatch(/^[\w-]{43}$/);
+          return Response.json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh' });
+        }
+        expect(body.get('refresh_token')).toBe('fixture-refresh');
+        return Response.json({ access_token: 'fixture-access' });
+      }
+      expect(url.hostname).toBe('gmail.googleapis.com');
+      switch (url.pathname) {
+        case '/gmail/v1/users/me/labels': return Response.json({ labels: [{ id: 'Label_1', name: 'Job Applications' }] });
+        case '/gmail/v1/users/me/profile': return Response.json({ emailAddress: 'fixture@example.invalid' });
+        case '/gmail/v1/users/me/messages':
+          expect(url.searchParams.get('labelIds')).toBe('Label_1');
+          expect(url.searchParams.get('q')).toBe('newer_than:30d');
+          return Response.json({ messages: [{ id: 'message1' }, ...(includeUnclear ? [{ id: 'message2' }] : [])] });
+        case '/gmail/v1/users/me/messages/message1':
+          return Response.json({
+            threadId: 'thread1', internalDate: String(Date.now()), snippet: 'We would like to schedule an interview.',
+            payload: { headers: [{ name: 'Subject', value: 'Example · Software Developer interview invitation' }] },
+          });
+        case '/gmail/v1/users/me/messages/message2':
+          return Response.json({ threadId: 'thread2', internalDate: String(Date.now()), snippet: 'A general update.' });
+        default: throw new Error('Unexpected fixture request');
+      }
+    });
+    vi.stubEnv('GMAIL_CLIENT_ID', 'fixture-client');
+    vi.stubEnv('GMAIL_CLIENT_SECRET', 'fixture-secret');
+    vi.stubEnv('GMAIL_TOKEN_KEY', 'f'.repeat(64));
+    vi.stubEnv('GMAIL_APPLICATION_LABEL', 'Job Applications');
+    vi.stubEnv('GMAIL_OLLAMA_MODEL', '');
+    vi.stubGlobal('fetch', getGoogle);
+    const gmail = '/api/applications/gmail';
+    try {
+      const started = await call(`${gmail}/connect`, 'POST');
+      expect(started.status).toBe(200);
+      const google = new URL((await started.json()).url);
+      expect(google.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/gmail.readonly');
+      expect(google.searchParams.get('code_challenge_method')).toBe('S256');
+      const cookie = started.headers.get('set-cookie')!.split(';')[0];
+      const callback = `${base}${gmail}/callback?state=${google.searchParams.get('state')}&code=fixture-code`;
+      const wrongBrowser = await nativeFetch(callback, { redirect: 'manual' });
+      expect(wrongBrowser.headers.get('location')).toContain('connection_failed');
+      const completed = await nativeFetch(callback, { headers: { Cookie: cookie }, redirect: 'manual' });
+      expect(completed.headers.get('location')).toContain('gmail=connected');
+      expect((await (await call(gmail, 'GET', undefined, other)).json()).connected).toBe(false);
+      expect(await (await call(gmail)).json()).toMatchObject({ autoCheck: false, replies: [] });
+      const googleCalls = () => getGoogle.mock.calls.filter(([input]) => new URL(String(input)).origin !== base).length;
+      const initialCalls = googleCalls();
+      await runDueGmailChecks();
+      expect(googleCalls()).toBe(initialCalls);
+      const schedulePath = `${gmail}/schedule`;
+      const enabled = await call(schedulePath, 'PUT', { enabled: true });
+      expect(await enabled.json()).toMatchObject({ autoCheck: true, nextCheckAt: expect.any(String) });
+      await runDueGmailChecks();
+      expect(googleCalls()).toBe(initialCalls);
+      const makeDue = () => mongoose.connection.collection('gmailconnections')
+        .updateOne({ ownerId: new Types.ObjectId(ownerId) }, { $set: { nextCheckAt: new Date(0) } });
+      await makeDue();
+      await runDueGmailChecks();
+      const queue = await (await call(gmail)).json();
+      expect(queue).toMatchObject({ lastCheckedAt: expect.any(String), replies: [{ id: 'message1', jobId, outcome: 'interview' }] });
+      expect(queue.replies[0]).not.toHaveProperty('subject');
+      const checked = await call(`${gmail}/check`, 'POST');
+      expect(checked.status).toBe(200);
+      const { replies } = await checked.json();
+      expect(replies).toMatchObject([{ id: 'message1', jobId, outcome: 'interview' }]);
+      expect(replies[0]).not.toHaveProperty('snippet');
+      expect((await (await call(route)).json()).application.status).toBe('ready_for_review');
+      expect((await call(`${gmail}/replies/message1/confirm`, 'POST', { jobId }, other)).status).toBe(409);
+
+      const recorded = await call(`${gmail}/replies/message1/confirm`, 'POST', { jobId });
+      expect(recorded.status).toBe(200);
+      const updated = await recorded.json();
+      expect(updated.status).toBe('interview');
+      expect(updated.timeline.at(-1).sourceUrl).toBe(replies[0].url);
+      includeUnclear = true;
+      await makeDue();
+      await runDueGmailChecks();
+      expect(await (await call(gmail)).json()).toMatchObject({ replies: [{ id: 'message2', outcome: 'unclear' }] });
+      expect(await (await call(`${gmail}/replies/message2`, 'DELETE')).json()).toMatchObject({ replies: [] });
+      await makeDue();
+      await runDueGmailChecks();
+      expect(await (await call(gmail)).json()).toMatchObject({ replies: [] });
+      expect(await (await call(schedulePath, 'PUT', { enabled: false })).json()).toMatchObject({ autoCheck: false });
+      expect(await (await call(gmail, 'DELETE')).json()).toMatchObject({ connected: false, revoked: true });
+      expect((await call(`${gmail}/check`, 'POST')).status).toBe(409);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  }, 15000);
 
   it('saves a review draft, pins approved document versions, and records Applied only after confirmation', async () => {
     const jobId = await createJob('https://example.invalid/jobs/review');

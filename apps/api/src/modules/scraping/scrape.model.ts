@@ -16,6 +16,7 @@ export type ScrapeEventType =
   | 'job_saved'
   | 'job_skipped'
   | 'progress'
+  | 'warning'
   | 'error'
   | 'cancelled'
   | 'complete';
@@ -132,6 +133,7 @@ const scrapeEventSchema = new Schema<ScrapeEventDoc>(
         'job_saved',
         'job_skipped',
         'progress',
+        'warning',
         'error',
         'cancelled',
         'complete',

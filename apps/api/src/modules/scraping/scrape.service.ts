@@ -612,7 +612,7 @@ export async function runScrapeSession(
         successfulSources += 1;
         anySourceHasMore ||= result.hasMore;
         if (result.warning) {
-          await emitEvent(session.id, ownerId, 'error', { source, message: result.warning });
+          await emitEvent(session.id, ownerId, 'warning', { source, message: result.warning });
         }
 
         // Cancellation check after fetch

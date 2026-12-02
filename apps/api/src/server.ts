@@ -28,11 +28,13 @@ console.log('[api] dotenv MONGODB_URI present:', !!process.env.MONGODB_URI);
 import { createApp } from './app';
 import { connectDB, closeDB } from './config/mongodb';
 import { getEnv } from './config/env';
+import { startGmailScheduler } from './modules/applications/gmail.service';
 
 const env = getEnv();
 
 async function start(): Promise<void> {
   await connectDB();
+  const stopGmailScheduler = startGmailScheduler();
   const app = createApp();
 
   const server = app.listen(env.PORT, '127.0.0.1', () => {
@@ -47,6 +49,7 @@ async function start(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     // eslint-disable-next-line no-console
     console.log(`[api] ${signal} received, shutting down...`);
+    const gmailStopped = stopGmailScheduler();
     return new Promise<void>((resolve) => {
       server.close(() => {
         // eslint-disable-next-line no-console
@@ -54,7 +57,8 @@ async function start(): Promise<void> {
         resolve();
       });
     })
-      .then(() => closeDB())
+    .then(() => gmailStopped)
+    .then(() => closeDB())
       .then(() => {
         // eslint-disable-next-line no-console
         console.log('[api] shutdown complete');

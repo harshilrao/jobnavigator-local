@@ -95,6 +95,33 @@ class LinkedInDescriptionTest(unittest.TestCase):
 
     @patch("worker.fetch_linkedin_description")
     @patch("worker.scrape_jobs")
+    def test_linkedin_fetches_only_the_requested_batch_and_keeps_partial_results(self, listing, detail):
+        listing.return_value.to_dict.return_value = [
+            {"title": "Engineer", "job_url": f"https://www.linkedin.com/jobs/view/{job_id}/"}
+            for job_id in range(100, 120)
+        ]
+        listing.return_value.attrs = {}
+        request = json.dumps({
+            "version": 1, "requestId": "test",
+            "params": {"sources": ["linkedin"], "query": "engineer", "resultsWanted": 20, "fetchDescription": False},
+        })
+        complete = process_request(request)
+        self.assertEqual(listing.call_args.kwargs["results_wanted"], 20)
+        self.assertEqual(len(complete["jobs"]), 20)
+        self.assertTrue(complete["hasMore"])
+
+        listing.return_value.to_dict.return_value = listing.return_value.to_dict.return_value[:10]
+        listing.return_value.attrs = {"errors": {"linkedin": "response status code 429"}}
+        partial = process_request(request)
+        self.assertEqual(len(partial["jobs"]), 10)
+        self.assertFalse(partial["hasMore"])
+        self.assertIsNone(partial["error"])
+        self.assertEqual(partial["linkedinRetryAfterSeconds"], 300)
+        self.assertEqual(partial["warnings"], ["linkedin: response status code 429"])
+        detail.assert_not_called()
+
+    @patch("worker.fetch_linkedin_description")
+    @patch("worker.scrape_jobs")
     def test_rate_limited_search_skips_the_detail_pass(self, listing, detail):
         listing.return_value.to_dict.return_value = []
         listing.return_value.attrs = {"errors": {"linkedin": "response status code 429 (blocked: use a proxy)"}}

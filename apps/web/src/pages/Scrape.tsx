@@ -35,6 +35,7 @@ const TYPE_ICONS: Record<string, string> = {
   job_saved: '✅',
   job_skipped: '⏭️',
   progress: '⏳',
+  warning: '⚠️',
   error: '❌',
   cancelled: '🛑',
   complete: '🏁',

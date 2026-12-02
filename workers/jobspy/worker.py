@@ -213,7 +213,7 @@ def scrape_source(source, params, limit):
         "site_name": source,
         "search_term": query or "job",
         "location": location or None,
-        "results_wanted": limit + 1,
+        "results_wanted": limit if source == "linkedin" else limit + 1,
         "offset": params.get("offset", 0),
         "job_type": params.get("jobType"),
         "hours_old": params.get("hoursOld"),
@@ -232,9 +232,9 @@ def scrape_source(source, params, limit):
 
     frame = scrape_jobs(**{key: value for key, value in args.items() if value is not None})
     rows = frame.to_dict(orient="records")
-    # Google may return the first page unchanged when a provider cursor is absent.
-    # Explicitly stop pagination if it returns an oversized page without offset support.
-    has_more = len(rows) == limit + 1
+    # A full LinkedIn batch may have more results. Leave the next page to a
+    # user-requested batch instead of making another request just to check.
+    has_more = len(rows) >= limit if source == "linkedin" else len(rows) == limit + 1
     jobs = [normalized for job in rows[:limit] if (normalized := normalize_job(job, source))]
     error = text(frame.attrs.get("errors", {}).get(source))
     warning = " ".join(frame.attrs.get("warnings", {}).get(source, []))
@@ -247,6 +247,8 @@ def scrape_source(source, params, limit):
                     job["descriptionStatus"] = "blocked"
         elif params.get("fetchDescription", True):
             retry_after = enrich_linkedin_jobs(jobs)
+        if retry_after is not None:
+            has_more = False
     return jobs, has_more, error, warning, retry_after
 
 

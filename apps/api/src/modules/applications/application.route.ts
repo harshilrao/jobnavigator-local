@@ -3,8 +3,27 @@ import { ApplicationContactSchema, ApplicationDraftSchema, RecordApplicationStat
 import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
 import { ApplicationError, getApplicationWorkspace, listApplications, recordApplicationStatus, saveApplicationDraft } from './application.service';
 import { continueApplicationAssist, getApplicationAssist, startApplicationAssist, stopApplicationAssist } from './application-assist.service';
+import { getEnv } from '../../config/env';
+import { beginGmailConnection, checkGmail, completeGmailConnection, confirmGmailReply, disconnectGmail, dismissGmailReply, gmailOAuthCookie, gmailStatus, setGmailSchedule } from './gmail.service';
 
 export const applicationRouter = Router();
+applicationRouter.get('/gmail/callback', async (req, res) => {
+  const destination = new URL('/applications', getEnv().WEB_ORIGIN ?? 'http://localhost:5173');
+  const binding = req.headers.cookie?.split(/;\s*/).find(cookie => cookie.startsWith(`${gmailOAuthCookie.name}=`))
+    ?.slice(gmailOAuthCookie.name.length + 1);
+  let result = 'connection_failed';
+  if (typeof req.query.state === 'string' && typeof req.query.code === 'string') {
+    try {
+      await completeGmailConnection(req.query.state, req.query.code, binding);
+      result = 'connected';
+    } catch {
+      // OAuth responses and token errors can contain credentials.
+    }
+  }
+  destination.searchParams.set('gmail', result);
+  res.clearCookie(gmailOAuthCookie.name, gmailOAuthCookie.options);
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).redirect(303, destination.href);
+});
 applicationRouter.use(requireAuth);
 
 function endpoint(handler: (req: AuthenticatedRequest) => Promise<unknown>, status = 200): RequestHandler {
@@ -20,6 +39,28 @@ function endpoint(handler: (req: AuthenticatedRequest) => Promise<unknown>, stat
 }
 
 applicationRouter.get('/', endpoint(req => listApplications(req.user!.id)));
+applicationRouter.get('/gmail', endpoint(req => gmailStatus(req.user!.id)));
+applicationRouter.put('/gmail/schedule', endpoint(req => {
+  if (typeof req.body?.enabled !== 'boolean') throw new ApplicationError('Choose whether to enable Gmail checks.', 400);
+  return setGmailSchedule(req.user!.id, req.body.enabled);
+}));
+applicationRouter.post('/gmail/connect', (req, res, next) => {
+  try {
+    const { url, binding, duration } = beginGmailConnection((req as AuthenticatedRequest).user!.id);
+    res.cookie(gmailOAuthCookie.name, binding, { ...gmailOAuthCookie.options, maxAge: duration });
+    res.set('Cache-Control', 'no-store').json({ url });
+  } catch (error) {
+    if (error instanceof ApplicationError) res.status(error.statusCode).json({ error: error.message });
+    else next(error);
+  }
+});
+applicationRouter.post('/gmail/check', endpoint(req => checkGmail(req.user!.id)));
+applicationRouter.delete('/gmail/replies/:replyId', endpoint(req => dismissGmailReply(req.user!.id, req.params.replyId)));
+applicationRouter.post('/gmail/replies/:replyId/confirm', endpoint(async req => {
+  if (typeof req.body?.jobId !== 'string') throw new ApplicationError('Choose an application for this email.', 400);
+  return confirmGmailReply(req.user!.id, req.params.replyId, req.body.jobId);
+}));
+applicationRouter.delete('/gmail', endpoint(req => disconnectGmail(req.user!.id)));
 applicationRouter.get('/jobs/:jobId', endpoint(req => getApplicationWorkspace(req.user!.id, req.params.jobId)));
 applicationRouter.get('/jobs/:jobId/assist', endpoint(async req => getApplicationAssist(req.user!.id, req.params.jobId)));
 applicationRouter.post('/jobs/:jobId/assist', endpoint(async req => {

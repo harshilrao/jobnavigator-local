@@ -64,15 +64,15 @@ function asView(record: ApplicationRecord): ApplicationView {
   };
 }
 
-function history(status: ApplicationStatus, message: string) {
-  return { $each: [{ status, at: new Date(), message }], $slice: -40 };
+function history(status: ApplicationStatus, message: string, sourceUrl?: string) {
+  return { $each: [{ status, at: new Date(), message, sourceUrl }], $slice: -40 };
 }
 
-function transition(status: ApplicationStatus, message: string) {
+function transition(status: ApplicationStatus, message: string, sourceUrl?: string) {
   return {
     $set: { status },
     $unset: { lease: '' },
-    $push: { timeline: history(status, message) },
+    $push: { timeline: history(status, message, sourceUrl) },
   };
 }
 
@@ -191,23 +191,35 @@ export async function saveApplicationDraft(ownerId: string, jobId: string, draft
   }
 }
 
-export async function recordApplicationStatus(ownerId: string, jobId: string, status: RecordedApplicationStatus) {
+export async function recordApplicationStatus(
+  ownerId: string, jobId: string, status: RecordedApplicationStatus, gmailEvidence?: { url: string; receivedAt: string },
+) {
   const job = await requireJob(ownerId, jobId);
   const existing = await Application.findOne({ ownerId, jobId }).lean();
   if (existing?.status === status) return asView(existing);
+  if (gmailEvidence) {
+    const previous = existing?.timeline.filter(event => RecordedApplicationStatusSchema.safeParse(event.status).success).at(-1)?.at;
+    const legacy = existing ? null : await getUserJob(ownerId, jobId);
+    const lastOutcome = previous ?? (legacy && RecordedApplicationStatusSchema.safeParse(legacy.stage).success ? legacy.updatedAt : undefined);
+    if (lastOutcome && (status === 'applied' || lastOutcome.getTime() > Date.parse(gmailEvidence.receivedAt))) {
+      throw new ApplicationError('A newer outcome is already recorded. Review the timeline before changing it.', 409);
+    }
+  }
   const summary = summaryFor(job);
-  const message = status === 'applied' ? 'You confirmed the application was submitted.' : 'Status updated by you.';
+  const message = gmailEvidence ? 'You confirmed this update from Gmail.'
+    : status === 'applied' ? 'You confirmed the application was submitted.' : 'Status updated by you.';
   try {
     if (existing) {
       const updated = await Application.findOneAndUpdate(
-        { _id: existing._id, status: existing.status }, transition(status, message), { new: true },
+        { _id: existing._id, ownerId, status: existing.status, updatedAt: existing.updatedAt },
+        transition(status, message, gmailEvidence?.url), { new: true },
       ).lean();
       if (!updated) throw new ApplicationError('Application changed. Refresh and try again.', 409);
       return asView(updated);
     }
     await Application.init();
     const record = await Application.create({
-      ...summary, ownerId, status, timeline: [{ status, message, at: new Date() }],
+      ...summary, ownerId, status, timeline: history(status, message, gmailEvidence?.url).$each,
     });
     return asView(record.toObject());
   } catch (error) {

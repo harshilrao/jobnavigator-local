@@ -520,6 +520,7 @@ export type ScrapeEventType =
   | 'job_saved'
   | 'job_skipped'
   | 'progress'
+  | 'warning'
   | 'error'
   | 'cancelled'
   | 'complete';
@@ -1288,6 +1289,47 @@ export async function getGeneratedDocumentPreview(id: string): Promise<{ html: s
 }
 
 export type { ApplicationView, ApplicationWorkspace, ApplicationStatus } from '@jobnavigator/shared';
+
+export interface GmailApplicationReply {
+  id: string;
+  subject?: string;
+  receivedAt: string;
+  jobId?: string;
+  outcome: 'receipt' | 'assessment' | 'interview' | 'offer' | 'rejected' | 'unclear';
+  url: string;
+}
+
+export interface GmailApplicationStatus {
+  configured: boolean;
+  connected: boolean;
+  label: string;
+  autoCheck: boolean;
+  lastCheckedAt?: string;
+  nextCheckAt?: string;
+  checkError?: string;
+  limited: boolean;
+  replies: GmailApplicationReply[];
+}
+
+export const getGmailApplicationStatus = () => fetchJson<GmailApplicationStatus>('/api/applications/gmail');
+export const connectApplicationGmail = () => fetchJson<{ url: string }>('/api/applications/gmail/connect', {
+  method: 'POST', credentials: 'include',
+});
+export const checkApplicationGmail = () => fetchJson<GmailApplicationStatus>(
+  '/api/applications/gmail/check', { method: 'POST' },
+);
+export const setApplicationGmailSchedule = (enabled: boolean) => fetchJson<GmailApplicationStatus>(
+  '/api/applications/gmail/schedule', { method: 'PUT', body: JSON.stringify({ enabled }) },
+);
+export const disconnectApplicationGmail = () => fetchJson<GmailApplicationStatus & { revoked: boolean }>(
+  '/api/applications/gmail', { method: 'DELETE' },
+);
+export const confirmApplicationGmailReply = (replyId: string, jobId: string) => fetchJson<import('@jobnavigator/shared').ApplicationView>(
+  `/api/applications/gmail/replies/${encodeURIComponent(replyId)}/confirm`, { method: 'POST', body: JSON.stringify({ jobId }) },
+);
+export const dismissApplicationGmailReply = (replyId: string) => fetchJson<GmailApplicationStatus>(
+  `/api/applications/gmail/replies/${encodeURIComponent(replyId)}`, { method: 'DELETE' },
+);
 
 export function listApplications(): Promise<import('@jobnavigator/shared').ApplicationView[]> {
   return fetchJson('/api/applications', undefined, getAuthToken());

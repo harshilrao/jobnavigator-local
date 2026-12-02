@@ -133,7 +133,11 @@ export async function fetchJobsViaJobSpy(
     return linkedinRetryAt ? {
       ...result,
       linkedinRetryAt,
-      warnings: [...(result.warnings ?? []), linkedinCooldownMessage(linkedinRetryAt)],
+      warnings: [
+        ...(result.jobs.length ? ['Partial results · LinkedIn rate limited'] : []),
+        linkedinCooldownMessage(linkedinRetryAt),
+        ...(result.warnings ?? []),
+      ],
     } : result;
   });
 }

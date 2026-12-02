@@ -24,6 +24,16 @@ For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER
 4. In **Create cover letter**, choose the approved resume for this job. The letter uses the selected posting for the hiring company and the resume for past employers.
 5. In **Applications**, save the approved document versions, questions, and notes for the job. Mark the draft **Ready for review**. For compatible hosted forms, choose the contact details to fill and review them in the assisted browser before continuing. Enter screening answers, attach files, and submit yourself on the employer form. Record **Applied** after you confirm submission.
 
+## Gmail reply checks
+
+1. In Google Cloud, enable the Gmail API and create an OAuth **Web application** client. Register `http://localhost:3000/api/applications/gmail/callback` as an authorized redirect URI, using the API port if yours differs. Add your Gmail address as an OAuth test user if the consent screen is in Testing.
+2. In the repo-root `.env`, set `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, and `GMAIL_TOKEN_KEY`. Generate the token key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Keep it stable so the API can decrypt the stored OAuth refresh token. Restart the local API after changing these settings.
+3. Create a Gmail label named **Job Applications** and label your employer replies. The optional `GMAIL_APPLICATION_LABEL` setting overrides the label name. Open the app at `http://localhost:5173` and choose **Applications → Gmail application updates → Connect Gmail**, then **Check now**.
+4. Review the suggested status and application match. Confirm to update the timeline with a link to the Gmail thread. An unclear or unmatched reply stays available for review. The manual check reads up to 25 labeled messages from the past 30 days.
+5. After verifying a manual check, optionally turn on **Check every 15 minutes**. Checks run while the local API is running. Pending suggestions appear in Applications and survive a restart. An overdue check runs after the API starts again.
+
+Google grants read-only mailbox access and the app limits its message queries to the named label. OAuth tokens are stored encrypted in MongoDB. The reply queue stores the suggested outcome, job match, date, and source link. Subjects and message excerpts are processed during the check. To allow classification of ambiguous snippets with your local installed Ollama model, set `GMAIL_OLLAMA_MODEL`. Leave it unset for rules-based classification. A Google OAuth client in external Testing may require reconnection after seven days. [Google OAuth web-app setup](https://developers.google.com/identity/protocols/oauth2/web-server) · [Gmail scope reference](https://developers.google.com/workspace/gmail/api/auth/scopes)
+
 ## Architecture
 
 ```text
