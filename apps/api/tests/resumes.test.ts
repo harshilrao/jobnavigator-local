@@ -60,6 +60,8 @@ describe('Resume templates', () => {
     expect(html).toContain('TypeScript, PostgreSQL');
     expect(html).not.toContain('{{');
     expect(html).not.toContain('<h2>Certifications</h2>');
+    expect([...html.matchAll(/<h2>(.*?)<\/h2>/g)].map(match => match[1]).filter(heading => !['Contact', 'Languages'].includes(heading)))
+      .toEqual(['Professional Summary', expect.stringMatching(/Experience$/), 'Projects', 'Skills', 'Education']);
   });
 
   it('escapes document text and excludes unsafe link schemes', () => {
@@ -227,6 +229,10 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
 
     const docPath = `/api/resumes/generated/${result.generatedDocumentId}`;
     expect((await request(`${docPath}/export`, { format: 'pdf' })).status).toBe(400);
+    expect((await request(`${docPath}/approve`, {})).status).toBe(409);
+    const unapproved = await (await request(`${docPath}/preview`)).json();
+    expect(unapproved.html).toContain(sampleResume.experience[0].highlights[0]);
+    expect(unapproved.html).not.toContain(corrected);
     expect((await request(`${docPath}/preview`, undefined, otherToken)).status).toBe(404);
     expect((await request(`/api/resumes/revisions/${result.resumeId}`)).status).toBe(200);
     const approved = await request(`${docPath}/approve`, {

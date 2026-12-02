@@ -44,24 +44,11 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
     <fieldset disabled={disabled} className="min-w-0 space-y-4">
       <legend className="mb-3 text-base font-semibold">Resume content</legend>
       <details open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-        <summary className="cursor-pointer font-medium">Contact and summary</summary>
+        <summary className="cursor-pointer font-medium">Contact details</summary>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {basicFields.map(([key, label]) => (
             <Field key={key} label={label} value={resume.basics[key]} onChange={value => setBasic(key, value)} />
           ))}
-        </div>
-        <div className="mt-3">
-          <Field label="Professional summary" value={resume.basics.summary} rows={4} onChange={value => setBasic('summary', value)} />
-        </div>
-      </details>
-      <details open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-        <summary className="cursor-pointer font-medium">Skills</summary>
-        <div className="mt-3">
-          <Field label="Skills, one per line" value={resume.skills.map(skill => skill.name).join('\n')} rows={5}
-            onChange={value => onChange({
-              ...resume,
-              skills: value.split('\n').map(name => resume.skills.find(skill => skill.name === name) ?? { name }),
-            })} />
         </div>
       </details>
       {resume.experience.map((role, index) => (
@@ -87,25 +74,47 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
           </div>
         </details>
       ))}
-      {resume.projects.map((project, index) => {
-        const edit = (patch: Partial<typeof project>) => onChange({
-          ...resume, projects: resume.projects.map((item, position) => position === index ? { ...item, ...patch } : item),
-        });
-        return (
-          <details key={index} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-            <summary className="cursor-pointer font-medium">Project · {project.name}</summary>
-            <div className="mt-3 space-y-3">
-              <Field label="Project name" value={project.name} onChange={name => edit({ name })} />
-              <Field label="Description" value={project.description} rows={3} onChange={description => edit({ description })} />
-              <Field label="Highlights, one per line" value={project.highlights.join('\n')} rows={3}
-                onChange={value => edit({ highlights: value.split('\n') })} />
-              <Field label="Technologies, one per line" value={project.technologies.join('\n')} rows={3}
-                onChange={value => edit({ technologies: value.split('\n') })} />
-              <Field label="Project URL" value={project.url} onChange={url => edit({ url })} />
-            </div>
-          </details>
-        );
-      })}
+      <section className="space-y-3" aria-labelledby="resume-projects">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 id="resume-projects" className="font-medium">Projects</h4>
+          <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
+            onClick={() => onChange({
+              ...resume, projects: [...resume.projects, { name: '', description: '', highlights: [], technologies: [] }],
+            })}>
+            Add project
+          </button>
+        </div>
+        {resume.projects.length === 0 && <p className="text-sm text-slate-600 dark:text-slate-400">Add a project to include this section in your resume.</p>}
+        {resume.projects.map((project, index) => {
+          const edit = (patch: Partial<typeof project>) => onChange({
+            ...resume, projects: resume.projects.map((item, position) => position === index ? { ...item, ...patch } : item),
+          });
+          return (
+            <details key={index} open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+              <summary className="cursor-pointer font-medium">{project.name || 'New project'}</summary>
+              <div className="mt-3 space-y-3">
+                <Field label="Project name" value={project.name} onChange={name => edit({ name })} />
+                <Field label="Description" value={project.description} rows={3} onChange={description => edit({ description })} />
+                <Field label="Highlights, one per line" value={project.highlights.join('\n')} rows={3}
+                  onChange={value => edit({ highlights: value.split('\n') })} />
+                <Field label="Technologies, one per line" value={project.technologies.join('\n')} rows={3}
+                  onChange={value => edit({ technologies: value.split('\n') })} />
+                <Field label="Project URL" value={project.url} onChange={url => edit({ url })} />
+              </div>
+            </details>
+          );
+        })}
+      </section>
+      <details open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+        <summary className="cursor-pointer font-medium">Skills</summary>
+        <div className="mt-3">
+          <Field label="Skills, one per line" value={resume.skills.map(skill => skill.name).join('\n')} rows={5}
+            onChange={value => onChange({
+              ...resume,
+              skills: value.split('\n').map(name => resume.skills.find(skill => skill.name === name) ?? { name }),
+            })} />
+        </div>
+      </details>
       {resume.education.map((entry, index) => {
         const edit = (patch: Partial<typeof entry>) => onChange({
           ...resume, education: resume.education.map((item, position) => position === index ? { ...item, ...patch } : item),

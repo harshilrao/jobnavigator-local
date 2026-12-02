@@ -278,7 +278,7 @@ export function GeneratedDocuments() {
                       >
                         Preview
                       </button>
-                      {doc.status === 'draft' && (
+                      {doc.status === 'draft' && doc.type === 'cover-letter' && (
                         <button
                           onClick={() => handleApprove(doc.id)}
                           className="px-2.5 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 transition"

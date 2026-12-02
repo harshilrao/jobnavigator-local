@@ -321,15 +321,6 @@ export const DEFAULT_RESUME_TEMPLATE = {
     </section>
     {{/if}}
 
-    {{#if skills}}
-    <section>
-      <h2>Skills</h2>
-      <ul class="skills">
-        {{#each skills}}<li>{{name}}{{#unless @last}}, {{/unless}}</li>{{/each}}
-      </ul>
-    </section>
-    {{/if}}
-
     {{#if projects}}
     <section>
       <h2>Projects</h2>
@@ -342,6 +333,15 @@ export const DEFAULT_RESUME_TEMPLATE = {
         {{#if url}}<p class="detail"><a href="{{url}}">{{url}}</a></p>{{/if}}
       </article>
       {{/each}}
+    </section>
+    {{/if}}
+
+    {{#if skills}}
+    <section>
+      <h2>Skills</h2>
+      <ul class="skills">
+        {{#each skills}}<li>{{name}}{{#unless @last}}, {{/unless}}</li>{{/each}}
+      </ul>
     </section>
     {{/if}}
 
@@ -415,7 +415,7 @@ p, li { orphans: 2; widows: 2; }
 /** Professional two-column resume template (modern, clean) */
 export const PROFESSIONAL_RESUME_TEMPLATE = {
   name: 'Professional Two-Column',
-  description: 'Two-column layout with a dedicated skills and contact sidebar',
+  description: 'Two-column resume with contact details in the sidebar.',
   htmlTemplate: `<!DOCTYPE html>
 <html>
 <head>
@@ -429,9 +429,6 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
     <aside class="sidebar">
       <header class="sidebar-header">
         <h1 class="name">{{basics.name}}</h1>
-        {{#if basics.summary}}
-        <p class="summary">{{basics.summary}}</p>
-        {{/if}}
       </header>
 
       <section class="sidebar-section">
@@ -446,50 +443,17 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         </ul>
       </section>
 
-      {{#if skills.length}}
-      <section class="sidebar-section">
-        <h2>Skills</h2>
-        <div class="skills-grouped">
-          {{#each skills}}
-          <div class="skill-category">
-            {{#if category}}<h3>{{category}}</h3>{{/if}}
-            <ul class="skill-tags">
-              <li>{{name}}</li>
-            </ul>
-          </div>
-          {{/each}}
-        </div>
-      </section>
-      {{/if}}
-
-      {{#if certifications.length}}
-      <section class="sidebar-section">
-        <h2>Certifications</h2>
-        <ul class="cert-list">
-          {{#each certifications}}
-          <li>
-            <strong>{{name}}</strong> — {{issuer}}
-            {{#if date}}<span class="date">{{date}}</span>{{/if}}
-          </li>
-          {{/each}}
-        </ul>
-      </section>
-      {{/if}}
-
-      {{#if languages.length}}
-      <section class="sidebar-section">
-        <h2>Languages</h2>
-        <ul class="lang-list">
-          {{#each languages}}
-          <li>{{language}}{{#if proficiency}} <span class="proficiency">({{proficiency}})</span>{{/if}}</li>
-          {{/each}}
-        </ul>
-      </section>
-      {{/if}}
     </aside>
 
     <!-- Main Content -->
     <main class="main-content">
+      {{#if basics.summary}}
+      <section class="main-section">
+        <h2>Professional Summary</h2>
+        <p class="description">{{basics.summary}}</p>
+      </section>
+      {{/if}}
+
       {{#if experience.length}}
       <section class="main-section">
         <h2>Experience</h2>
@@ -539,6 +503,22 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
       </section>
       {{/if}}
 
+      {{#if skills.length}}
+      <section class="main-section">
+        <h2>Skills</h2>
+        <div class="skills-grouped">
+          {{#each skills}}
+          <div class="skill-category">
+            {{#if category}}<h3>{{category}}</h3>{{/if}}
+            <ul class="skill-tags">
+              <li>{{name}}</li>
+            </ul>
+          </div>
+          {{/each}}
+        </div>
+      </section>
+      {{/if}}
+
       {{#if education.length}}
       <section class="main-section">
         <h2>Education</h2>
@@ -559,6 +539,20 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
           {{#if gpa}}<p class="gpa">GPA: {{gpa}}</p>{{/if}}
         </article>
         {{/each}}
+      </section>
+      {{/if}}
+
+      {{#if certifications.length}}
+      <section class="main-section">
+        <h2>Certifications</h2>
+        <ul class="cert-list">
+          {{#each certifications}}
+          <li>
+            <strong>{{name}}</strong> — {{issuer}}
+            {{#if date}}<span class="date">{{date}}</span>{{/if}}
+          </li>
+          {{/each}}
+        </ul>
       </section>
       {{/if}}
     </main>

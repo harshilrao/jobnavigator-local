@@ -1,5 +1,17 @@
 import { containsJobKeyword, findJobKeywords } from '@jobnavigator/shared';
 
+const connectiveWords = new Set('a an and as at by for from in into of on or the to using via with'.split(' '));
+const negation = /\b(?:no|not|never|without|lacked?|unable)\b/i;
+
+function claimWords(text: string): string[] {
+  return (text.normalize('NFKC').toLowerCase().match(/\p{L}+/gu) ?? [])
+    .filter(word => !connectiveWords.has(word))
+    .map(word => {
+      if (/^(?:built|developed|delivered)$/.test(word)) return 'built';
+      return word.replace(/(?<=[\p{L}]{3})s$/u, '');
+    });
+}
+
 function numericClaims(text: string): string[] {
   const claims = [...text.normalize('NFKC').matchAll(
     /(?<![\p{L}\p{N}])([$€£])?\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(%|percent\b|per cent\b|[kmbx]\b|(?:years?|months?|weeks?|days?|hours?|minutes?|users?|customers?|people|clients?)\b))?/giu,
@@ -17,6 +29,7 @@ export function isGroundedRewrite(
   evidence: string[],
   originalText?: string,
 ): boolean {
+  if (negation.test(original) && original !== proposed) return false;
   const originalClaims = numericClaims(original);
   const proposedClaims = numericClaims(proposed);
   if (originalClaims.length !== proposedClaims.length || originalClaims.some((claim, index) => claim !== proposedClaims[index])) {
@@ -28,10 +41,33 @@ export function isGroundedRewrite(
   );
   if (removesKeyword) return false;
 
-  return findJobKeywords(proposed, jobKeywords).every(keyword => {
+  const proposedKeywords = findJobKeywords(proposed, jobKeywords);
+  const keywordsAreGrounded = proposedKeywords.every(keyword => {
     if (!containsJobKeyword(proposed, keyword, true)) return true;
     if (containsJobKeyword(original, keyword, true)) return true;
     return evidence.some(value => containsJobKeyword(value, keyword, true))
       && (!originalText || containsJobKeyword(originalText, keyword, true));
   });
+  if (!keywordsAreGrounded) return false;
+
+  // Keep new factual wording tied to the original entry or relevant evidence.
+  const groundedText = [original, ...evidence];
+  const vocabulary = new Set(groundedText.flatMap(claimWords));
+  for (const keyword of proposedKeywords) {
+    if (!groundedText.some(text => containsJobKeyword(text, keyword, true))) continue;
+    // Allow either spelling of an established job keyword.
+    for (const [, phrase] of proposed.matchAll(/(?<!\S)(?=(\S+(?:\s+\S+){0,7}))/g)) {
+      const words = phrase.split(/\s+/);
+      while (words.length) {
+        const spelling = words.join(' ');
+        if (containsJobKeyword(spelling, keyword, true) && containsJobKeyword(keyword, spelling, true)) {
+          for (const word of claimWords(spelling)) vocabulary.add(word);
+          break;
+        }
+        words.pop();
+      }
+    }
+  }
+  if (!original.trim() && evidence.length) vocabulary.add('experience');
+  return claimWords(proposed).every(word => vocabulary.has(word));
 }

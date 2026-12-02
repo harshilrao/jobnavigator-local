@@ -336,7 +336,7 @@ router.post('/generated/:id/approve', (async (_req, res) => {
     res.json(doc);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to approve document';
-    res.status(message.startsWith('Only a draft') ? 409 : 500).json({ error: message });
+    res.status(message.startsWith('Only a draft') || message.startsWith('Review the tailored resume') ? 409 : 500).json({ error: message });
   }
 }) as RequestHandler);
 

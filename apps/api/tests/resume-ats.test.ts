@@ -1,6 +1,52 @@
-import { auditJobKeywordCoverage, findJobKeywords, resumeKeywordEvidence } from '@jobnavigator/shared';
+import { auditJobKeywordCoverage, CanonicalResumeSchema, findJobKeywords, resumeKeywordEvidence } from '@jobnavigator/shared';
 import { describe, expect, it } from 'vitest';
 import { isGroundedRewrite } from '../src/modules/resumes/tailor/resumeRewritePolicy';
+import { sourceResumeFacts, suggestSourceSummary } from '../src/modules/resumes/tailor/sourceResumeFacts';
+
+it('recovers named entries under an uploaded Projects heading when extraction omits them', () => {
+  const resume = CanonicalResumeSchema.parse({ basics: { name: 'Morgan Chen' } });
+  const facts = sourceResumeFacts(resume, [
+    'Academic Projects',
+    'Service Dashboard',
+    '• Built filters for weekly reports.',
+    'Technologies: TypeScript',
+    'Inventory Tracker — Created a searchable catalog.',
+    'Skills',
+    'SQL',
+  ].join('\n'));
+
+  expect(facts.projects).toMatchObject([
+    { name: 'Service Dashboard', highlights: ['Built filters for weekly reports.'], technologies: ['TypeScript'] },
+    { name: 'Inventory Tracker', description: 'Created a searchable catalog.' },
+  ]);
+});
+
+it('recovers an uploaded summary and uses documented facts for a fallback suggestion', () => {
+  const resume = CanonicalResumeSchema.parse({
+    basics: { name: 'Morgan Chen' },
+    skills: [{ name: 'TypeScript' }, { name: 'Kubernetes' }],
+  });
+  const source = 'Professional Summary: Developer focused on support dashboards.\nTechnical Skills\nTypeScript';
+  expect(sourceResumeFacts(resume, source).basics.summary).toBe('Developer focused on support dashboards.');
+  expect(suggestSourceSummary(resume, 'Skills\nTypeScript')).toBe('Skills include TypeScript.');
+});
+
+it('keeps academic entries under education and moves source honors into certifications', () => {
+  const resume = CanonicalResumeSchema.parse({
+    basics: { name: 'Morgan Chen' },
+    education: [{ degree: 'Dean’s List', institution: 'Sample University' }],
+    certifications: [
+      { name: 'Bachelor of Science', issuer: 'Sample University' },
+      { name: 'First Aid Certificate', issuer: 'Sample University' },
+    ],
+  });
+  const facts = sourceResumeFacts(resume, [
+    'Education', 'Bachelor of Science, Sample University', 'Achievements & Honours', 'Dean’s List',
+    'Certifications', 'First Aid Certificate, Sample University',
+  ].join('\n'));
+  expect(facts.education.map(entry => entry.degree)).toEqual(['Bachelor of Science']);
+  expect(facts.certifications.map(entry => entry.name)).toEqual(['First Aid Certificate', 'Dean’s List']);
+});
 
 describe('Job keyword coverage', () => {
   it('uses complete terms and recognizes common equivalents', () => {
@@ -59,6 +105,12 @@ describe('Job keyword coverage', () => {
 });
 
 describe('Resume rewrite safeguards', () => {
+  it('requires evidence for new claims even when they have no metrics or job keywords', () => {
+    expect(isGroundedRewrite('Built dashboards.', 'Led the dashboard team.', [], ['Software Developer'])).toBe(false);
+    expect(isGroundedRewrite('', 'Developer with dashboard experience.', [], ['Developer', 'Built dashboards.'])).toBe(true);
+    expect(isGroundedRewrite('', 'Managed a customer support team.', [], ['Developer', 'Built dashboards.'])).toBe(false);
+  });
+
   it('retains documented metrics and role-specific terms through a rewording', () => {
     expect(isGroundedRewrite(
       'Built an AWS service for 1,200 users.',

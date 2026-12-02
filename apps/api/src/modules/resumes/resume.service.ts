@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { CanonicalResumeSchema, renderDocumentTemplate, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { CanonicalResumeSchema, findJobKeywords, renderDocumentTemplate, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument } from '../documents/document.model';
 import { Job } from '../jobs/job.model';
@@ -11,7 +11,9 @@ import { getSetting, getAccountIdFromOwner } from '../settings/settings.service'
 import { SETTING_KEYS } from '../settings/settings.model';
 import { exportHtmlToPdf } from './pdfExport';
 import { addTracerLinksToDocument } from './tracerLinks';
-import { sourcePhrasePattern, sourceResumeFacts } from './tailor/sourceResumeFacts';
+import { resumeSectionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './tailor/sourceResumeFacts';
+import { isGroundedRewrite } from './tailor/resumeRewritePolicy';
+import { resumeChanges } from './tailor/resumeChanges';
 
 /** View types for API responses */
 export interface ResumeTemplateView {
@@ -79,6 +81,7 @@ export interface TailoredResumeResponse {
       missingKeywords: Array<{ keyword: string; reason: string }>;
       analysis: string;
       jobKeywords?: string[];
+      requiredKeywords?: string[];
     };
     rewrite?: {
       summary?: string | null;
@@ -460,6 +463,7 @@ async function extractCanonicalResume(
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
 Copy employer names exactly and use individual skills instead of category headings. List technologies only for the role that used them.
+${resumeSectionInstructions}
 If information is not present in the resume text, omit the field or use empty arrays.
 Return ONLY valid JSON matching the CanonicalResume schema.
 
@@ -512,6 +516,7 @@ async function tailorCanonicalResume(
   canonicalResume: CanonicalResume,
   jobDescription: string,
   matchReport: MatchReportOutput,
+  originalText: string,
   instructions?: string
 ): Promise<{ canonicalResume: CanonicalResume; changes: TailoredResumeResponse['changes']; warnings: string[] }> {
   const systemPrompt = `You are a career coach tailoring a resume for a specific job.
@@ -560,15 +565,27 @@ Propose a tailored resume. For each change, include: section, field, original (i
   // Apply defaults to nested fields
   const canonicalResumeResult = applyCanonicalResumeDefaults(canonicalResumeInput);
   if (!canonicalResumeResult.basics.name.trim()) throw new Error('The tailored resume is missing the candidate name. Try again.');
-  canonicalResumeResult.skills = canonicalResume.skills;
-  canonicalResumeResult.experience = canonicalResume.experience.map(role => {
+  const keywords = findJobKeywords(jobDescription, [...matchReport.relevantKeywords, ...matchReport.requiredSkills.map(item => item.skill)]);
+  const grounded = (before: string | null | undefined, after: string | null | undefined, evidence: string[]) =>
+    after && isGroundedRewrite(before ?? '', after, keywords, evidence) ? after : before;
+  const experience = canonicalResume.experience.map(role => {
     const edit = canonicalResumeResult.experience.find(item => item.company === role.company && item.title === role.title && item.startDate === role.startDate);
-    return edit ? { ...role, description: edit.description, highlights: edit.highlights } : role;
+    if (!edit) return role;
+    const evidence = [role.title, ...role.technologies];
+    return {
+      ...role, description: grounded(role.description, edit.description, evidence),
+      highlights: role.highlights.map((bullet, index) => grounded(bullet, edit.highlights[index], evidence) ?? bullet),
+    };
   });
-  const changes = (rawResult.changes ?? []).map(c => ({ ...c, isNew: c.isNew ?? false }));
+  const summary = grounded(canonicalResume.basics.summary, canonicalResumeResult.basics.summary, [
+    ...canonicalResume.skills.map(skill => skill.name),
+    ...canonicalResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
+  ]) || suggestSourceSummary(canonicalResume, originalText);
+  const proposed = { ...canonicalResume, basics: { ...canonicalResume.basics, summary }, experience, languages: [] };
+  const changes = resumeChanges(canonicalResume, proposed);
   const warnings = rawResult.warnings ?? [];
   // Validate final result against strict schema
-  const validated = TailoredResumeResponseSchema.parse({ canonicalResume: canonicalResumeResult, changes, warnings });
+  const validated = TailoredResumeResponseSchema.parse({ canonicalResume: proposed, changes, warnings });
   return validated;
 }
 
@@ -712,21 +729,6 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
     }
   }
 
-  // Skills
-  if (canonical.skills && canonical.skills.length > 0) {
-    addHeading('Skills', HeadingLevel.HEADING_2);
-    const skillsByCategory = canonical.skills.reduce((acc, skill) => {
-      const cat = skill.category || 'General';
-      if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(skill.name);
-      return acc;
-    }, Object.create(null) as Record<string, string[]>);
-
-    for (const [category, skills] of Object.entries(skillsByCategory)) {
-      addParagraph(category === 'General' ? skills.join(', ') : `${category}: ${skills.join(', ')}`);
-    }
-  }
-
   // Projects
   if (canonical.projects && canonical.projects.length > 0) {
     addHeading('Projects', HeadingLevel.HEADING_2);
@@ -758,6 +760,21 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
           spacing: { before: 40, after: 40 },
         }));
       }
+    }
+  }
+
+  // Skills
+  if (canonical.skills && canonical.skills.length > 0) {
+    addHeading('Skills', HeadingLevel.HEADING_2);
+    const skillsByCategory = canonical.skills.reduce((acc, skill) => {
+      const cat = skill.category || 'General';
+      if (!acc[cat]) acc[cat] = [];
+      acc[cat].push(skill.name);
+      return acc;
+    }, Object.create(null) as Record<string, string[]>);
+
+    for (const [category, skills] of Object.entries(skillsByCategory)) {
+      addParagraph(category === 'General' ? skills.join(', ') : `${category}: ${skills.join(', ')}`);
     }
   }
 
@@ -956,6 +973,7 @@ export async function tailorResume(
     canonicalResume,
     job.description,
     matchReport,
+    originalDoc.extractedText,
     input.instructions
   );
   console.log('[API] Resume tailored, changes:', changes.length);
@@ -986,7 +1004,7 @@ export async function tailorResume(
     matchReportId: input.matchReportId ? new mongoose.Types.ObjectId(input.matchReportId) : undefined,
     type: 'resume',
     status: 'draft',
-    canonicalContent: tailoredResume,
+    canonicalContent: { ...canonicalResume, languages: [] },
     templateId: template._id,
     templateName: template.name,
   });
@@ -1043,13 +1061,16 @@ export async function approveGeneratedDocument(
   ownerId: string, documentId: string, canonicalResume?: CanonicalResume,
 ): Promise<GeneratedDocumentView | null> {
   const doc = await GeneratedDocument.findOneAndUpdate(
-    { _id: documentId, ownerId, status: 'draft', ...(canonicalResume ? { type: 'resume' } : {}) },
+    { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
     { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume } : {}) } },
     { new: true },
   );
   if (doc) return mapGeneratedDocument(doc);
 
   const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  if (existing?.status === 'draft' && existing.type === 'resume') {
+    throw new Error('Review the tailored resume and submit the approved content before saving.');
+  }
   if (existing && canonicalResume) {
     throw new Error('Only a draft resume can be updated during approval');
   }
