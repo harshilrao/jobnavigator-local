@@ -98,6 +98,14 @@ it('previews review decisions and manual edits, then saves only the reviewed con
 
   fireEvent.change(screen.getByLabelText('Professional summary'), { target: { value: 'Built internal dashboards.' } });
   expect(previewText()).toContain('Built internal dashboards.');
+  fireEvent.click(screen.getByRole('button', { name: 'Preview only' }));
+  expect(screen.queryByRole('textbox', { name: 'Professional summary' })).toBeNull();
+  expect(previewText()).toContain('Built internal dashboards.');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit draft' }));
+  expect(screen.getByRole('button', { name: 'Editor only' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByTitle('Live resume preview').closest('section')?.hidden).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Editor + preview' }));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Professional summary' }).value).toBe('Built internal dashboards.');
   expect([...previewDocument().querySelectorAll('[data-resume-edit]')].map(edit => edit.textContent))
     .toEqual(['Built', 'internal', 'dashboards']);
   expect(preview()).not.toContain('<h2>Projects</h2>');
@@ -202,6 +210,7 @@ it('previews review decisions and manual edits, then saves only the reviewed con
   await screen.findByRole('link', { name: 'Download resume.docx' });
   expect(screen.getByTitle('Approved resume').getAttribute('srcdoc')).not.toContain('data-resume-');
   expect(screen.getByTitle('Approved resume').getAttribute('srcdoc')).not.toContain('Validated records');
+  expect(screen.getByTitle('Original resume text').getAttribute('srcdoc')).toContain('Checked invoices.');
   expect(originalFile).toHaveBeenCalledWith('uploaded', 'preview');
   await waitFor(() => expect(approve).toHaveBeenCalledWith('draft', expect.objectContaining({
     basics: expect.objectContaining({ summary: 'Built internal dashboards.' }),

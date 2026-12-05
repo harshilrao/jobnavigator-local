@@ -88,6 +88,7 @@ export function ResumeTailorPage() {
   const [job, setJob] = useState<JobView | null>(null);
   const [pageSize, setPageSize] = useState<'Letter' | 'A4'>('Letter');
   const [wording, setWording] = useState<{ topic: ResumeWordingTopic; revision: number }>();
+  const [pane, setPane] = useState<'split' | 'edit' | 'preview'>('split');
   const editor = useRef<HTMLDetailsElement>(null);
   const editSkills = useRef(false);
   const [editRequest, setEditRequest] = useState(0);
@@ -113,6 +114,7 @@ export function ResumeTailorPage() {
     activeTab: 'changes',
   });
   const openEditor = (skills = false) => {
+    setPane(previous => previous === 'preview' ? 'edit' : previous);
     editSkills.current = skills;
     setState(previous => ({ ...previous, activeTab: 'changes' }));
     setEditRequest(request => request + 1);
@@ -385,7 +387,7 @@ export function ResumeTailorPage() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto p-6 space-y-6">
+    <div className="max-w-7xl mx-auto p-3 sm:p-6 space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -612,7 +614,7 @@ export function ResumeTailorPage() {
       {state.step === 'preview' && state.tailoredResponse && (
         <div className="space-y-6">
           {/* Header with tabs */}
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Review Changes</h2>
               <p className="text-gray-500 dark:text-gray-400">
@@ -664,7 +666,7 @@ export function ResumeTailorPage() {
           )}
 
           {/* Tab Navigation */}
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-clip">
             <nav className="flex border-b border-gray-200 dark:border-gray-700 overflow-x-auto" aria-label="Resume review tabs">
               <button
                 type="button"
@@ -705,14 +707,32 @@ export function ResumeTailorPage() {
             </nav>
 
             {/* Tab Panels */}
-            <div className="p-6">
+            <div className="p-3 sm:p-5">
               {/* Changes Tab */}
               {state.activeTab === 'changes' && (
                 <div className="space-y-6">
-                  <ResumeKeywordGuide keywords={reviewKeywords} education={job?.derivedEducation} source={state.originalResume}
-                    draft={reviewedResume} onWording={openWording} onSkills={() => openEditor(true)} />
-                  <div className="grid items-start gap-5 lg:grid-cols-2">
-                    <section className="min-w-0 space-y-4">
+                  <div role="group" aria-label="Resume workspace layout" className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+                    {([{ id: 'split', label: 'Editor + preview' }, { id: 'edit', label: 'Editor only' }, { id: 'preview', label: 'Preview only' }] as const).map(mode => (
+                      <button key={mode.id} type="button" aria-pressed={pane === mode.id} onClick={() => setPane(mode.id)}
+                        className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 aria-pressed:bg-white aria-pressed:text-indigo-700 aria-pressed:shadow-sm dark:text-slate-300 dark:aria-pressed:bg-slate-700 dark:aria-pressed:text-white">
+                        {mode.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className={`grid items-start gap-5 ${pane === 'split' ? 'lg:grid-cols-2' : ''}`}>
+                    <section hidden={pane === 'preview'} className="min-w-0 space-y-4">
+                      {state.draft && (
+                        <details open ref={editor} className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+                          <summary className="cursor-pointer font-medium">Edit resume{!reviewedResume?.projects.length && ' · Add a project'}</summary>
+                          <div className="mt-4">
+                            <ResumeEditor resume={state.draft} original={state.originalResume} disabled={state.loading}
+                              onPolish={targetId => openWording({ targetId })}
+                              onChange={draft => setState(previous => ({ ...previous, draft }))} />
+                          </div>
+                        </details>
+                      )}
+                      <ResumeKeywordGuide keywords={reviewKeywords} education={job?.derivedEducation} source={state.originalResume}
+                        draft={reviewedResume} onWording={openWording} onSkills={() => openEditor(true)} />
                       {state.draft && state.generatedDocId && (
                         wording ? <ResumeSectionSuggestions key={wording.revision} draft={state.draft} source={state.originalResume} documentId={state.generatedDocId}
                           topic={wording.topic} jdText={job?.description} disabled={state.loading}
@@ -771,18 +791,8 @@ export function ResumeTailorPage() {
                         disabled={state.loading}
                         skillComparison={{ original: state.tailoredResponse.originalCanonicalResume.skills, proposed: state.tailoredResponse.canonicalResume.skills }}
                       />
-                      {state.draft && (
-                        <details ref={editor} className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
-                          <summary className="cursor-pointer font-medium">Edit resume{!reviewedResume?.projects.length && ' · Add a project'}</summary>
-                          <div className="mt-4">
-                            <ResumeEditor resume={state.draft} original={state.originalResume} disabled={state.loading}
-                              onPolish={targetId => openWording({ targetId })}
-                              onChange={draft => setState(previous => ({ ...previous, draft }))} />
-                          </div>
-                        </details>
-                      )}
                     </section>
-                    {renderedHtml && <section className="min-w-0 lg:sticky lg:top-4">
+                    {renderedHtml && <section hidden={pane === 'edit'} className="min-w-0 lg:sticky lg:top-4">
                       <h3 className="mb-2 font-semibold">Live resume preview</h3>
                       <p className="mb-2 flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-300">
                         <span className="rounded bg-yellow-200 px-1 text-slate-900">Job keyword</span>
@@ -791,7 +801,7 @@ export function ResumeTailorPage() {
                       <DocumentPreview html={renderedHtml} title="Live resume preview" />
                     </section>}
                   </div>
-                  {state.stages && <StageDetails stages={state.stages} reviewedResume={reviewedResume} onDraftWording={openWording} />}
+                  {pane !== 'preview' && state.stages && <StageDetails stages={state.stages} reviewedResume={reviewedResume} onDraftWording={openWording} />}
                 </div>
               )}
 
