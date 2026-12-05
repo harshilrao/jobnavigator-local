@@ -21,7 +21,7 @@ it('previews review decisions and manual edits, then saves only the reviewed con
         highlights: ['Validated records.', 'Validated&#x20;records!', 'Kept a changelog.'], technologies: [],
       },
     ],
-    projects: [], skills: [{ name: 'SQL' }, { name: 'TypeScript' }], education: [], certifications: [], languages: [],
+    projects: [], skills: [{ name: 'SQL' }, { name: 'TypeScript' }], education: [], certifications: [], languages: [{ language: 'English', proficiency: 'fluent' }],
   };
   const proposed = {
     ...original,
@@ -117,18 +117,19 @@ it('previews review decisions and manual edits, then saves only the reviewed con
   expect(previewText()).toContain('Reporting Dashboard');
   expect(previewText()).toContain('Developer, Northline');
   expect(previewText()).not.toContain('Developer at Northline');
+  fireEvent.click(screen.getByText('Job keywords', { selector: 'summary' }));
   fireEvent.click(screen.getByRole('button', { name: 'Draft wording for Docker in Experience' }));
   expect(screen.queryByLabelText('What did you actually do?')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Suggest from my resume' }));
   await screen.findByRole('alert');
-  expect(suggest).toHaveBeenNthCalledWith(1, 'draft', expect.objectContaining({ evidence: 'Built reports.', facts: '', keyword: 'Docker' }));
+  expect(suggest).toHaveBeenNthCalledWith(1, 'draft', expect.objectContaining({ evidence: 'Built reports.', facts: '', keyword: 'Docker' }), expect.anything());
   const notes = 'used Docker run reporting service local';
   fireEvent.change(screen.getByLabelText('What did you actually do?'), { target: { value: notes } });
   fireEvent.click(screen.getByRole('button', { name: 'Draft from my notes' }));
   const add = await screen.findByRole('button', { name: 'Add to draft' });
   expect(suggest).toHaveBeenCalledWith('draft', expect.objectContaining({
     kind: 'bullet', facts: notes, keyword: 'Docker', evidence: '', existingWording: '- Built reports.',
-  }));
+  }), expect.anything());
   const firstSuggestion = 'Ran the reporting service locally using Docker.';
   const secondSuggestion = 'Used Docker to run the reporting service locally.';
   suggest.mockResolvedValueOnce({ text: secondSuggestion })
@@ -139,14 +140,14 @@ it('previews review decisions and manual edits, then saves only the reviewed con
   await waitFor(() => expect(wording.value).toBe(secondSuggestion));
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
     facts: notes, keyword: 'Docker', original: '', previousSuggestions: [firstSuggestion],
-  }));
+  }), expect.anything());
   fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
   expect((await screen.findByRole('alert')).textContent).toContain('repeated an earlier suggestion');
   expect(wording.value).toBe(secondSuggestion);
   fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
   const acceptedSuggestion = 'Ran the reporting service with Docker on a local machine.';
   await waitFor(() => expect(wording.value).toBe(acceptedSuggestion));
-  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({ previousSuggestions: [firstSuggestion, secondSuggestion] }));
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({ previousSuggestions: [firstSuggestion, secondSuggestion] }), expect.anything());
   expect(previewText()).not.toContain('using Docker.');
   expect(previewText()).not.toContain(acceptedSuggestion);
   fireEvent.click(add);
@@ -155,7 +156,7 @@ it('previews review decisions and manual edits, then saves only the reviewed con
   expect(previewText().match(/Built reports\./g)).toHaveLength(1);
   expect([...previewDocument().querySelectorAll('mark[data-resume-keyword]')].map(mark => mark.textContent)).toContain('Docker');
   expect(screen.getByText('1 of 1 detected terms covered')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Polish a section' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rewrite one section' }));
   fireEvent.change(screen.getByLabelText('Resume section'), { target: { value: 'experience:0:1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Delete from draft' }));
   expect(previewText()).not.toContain(acceptedSuggestion);
@@ -163,21 +164,21 @@ it('previews review decisions and manual edits, then saves only the reviewed con
   expect(screen.getByText('0 of 1 detected terms covered')).toBeTruthy();
   suggest.mockResolvedValueOnce({ text: '- Created reports.\n- Created reports.' })
     .mockRejectedValueOnce(new Error('There isn’t enough resume evidence.'));
-  fireEvent.click(screen.getByRole('button', { name: 'Polish a section' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rewrite one section' }));
   expect((screen.getByLabelText('Resume section') as HTMLSelectElement).value).toBe('experience:all');
   fireEvent.click(screen.getByRole('button', { name: 'Suggest from my resume' }));
   const applySection = await screen.findByRole('button', { name: 'Apply section to draft' });
-  expect(suggest).toHaveBeenCalledWith('draft', expect.objectContaining({ kind: 'section', original: '- Built reports.' }));
-  expect(suggest).toHaveBeenCalledWith('draft', expect.objectContaining({ kind: 'section', original: '- Checked invoices.' }));
+  expect(suggest).toHaveBeenCalledWith('draft', expect.objectContaining({ kind: 'section', original: '- Built reports.' }), expect.anything());
+  expect(suggest).toHaveBeenCalledWith('draft', expect.objectContaining({ kind: 'section', original: '- Checked invoices.' }), expect.anything());
   expect(previewText()).not.toContain('Created reports.');
-  const fallback = screen.getByLabelText('Analyst, Southline — Whole entry') as HTMLTextAreaElement;
+  const fallback = screen.getByLabelText('Suggested wording · Analyst, Southline — Whole entry') as HTMLTextAreaElement;
   expect(fallback.value).toBe('- Checked invoices.');
   fireEvent.change(fallback, { target: { value: '- Reviewed invoices.' } });
   fireEvent.click(applySection);
   expect(previewText().match(/Created reports\./g)).toHaveLength(1);
   expect(previewText()).toContain('Reviewed invoices.');
   expect(previewText().match(/Validated records\./g)).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Polish a section' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rewrite one section' }));
   fireEvent.change(screen.getByLabelText('Resume section'), { target: { value: 'experience:2:0' } });
   fireEvent.click(screen.getByRole('button', { name: 'Delete from draft' }));
   expect(previewText()).not.toContain('Validated records');
@@ -192,28 +193,44 @@ it('previews review decisions and manual edits, then saves only the reviewed con
     'Professional Summary', 'Work Experience', 'Projects', 'Skills', 'Education',
   ]);
   expect(approve).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Polish a section' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rewrite one section' }));
   fireEvent.change(screen.getByLabelText('Resume section'), { target: { value: 'experience:0:0' } });
   suggest.mockResolvedValueOnce({ text: 'Prepared reports.' }).mockResolvedValueOnce({ text: 'Produced reports.' });
   fireEvent.click(screen.getByRole('button', { name: 'Suggest from JD' }));
   await screen.findByRole('textbox', { name: 'Suggested wording' });
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
     jdText: 'Build dashboards with TypeScript.', evidence: expect.stringContaining('Built reports.'), facts: '',
-  }));
+  }), expect.anything());
   fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
   await waitFor(() => expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
     jdText: 'Build dashboards with TypeScript.', previousSuggestions: ['Prepared reports.'],
-  })));
+  }), expect.anything()));
   await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Suggested wording' }).value).toBe('Produced reports.'));
   fireEvent.click(screen.getByRole('button', { name: /^Close$/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Approve resume' }));
+  suggest.mockResolvedValueOnce({ text: 'Developed internal dashboards.' });
+  fireEvent.click(screen.getByRole('button', { name: 'Humanize summary' }));
+  const applySummary = await screen.findByRole('button', { name: 'Apply wording to draft' });
+  expect(suggest.mock.lastCall?.[1].original).toBe('Built internal dashboards.');
+  fireEvent.change(screen.getByLabelText('Professional summary'), { target: { value: 'Built monthly dashboards.' } });
+  expect(applySummary.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: /^Close$/ }));
+  suggest.mockImplementation(async (_id, input) => ({ text: input.kind === 'summary' ? 'Developed monthly dashboards.' : input.original }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rewrite current draft' }));
+  const applyDraft = await screen.findByRole('button', { name: 'Apply rewrites to draft' });
+  expect(suggest.mock.calls.some(([, input]) => input.original === 'Built monthly dashboards.')).toBe(true);
+  expect(previewText()).toContain('Built monthly dashboards.');
+  fireEvent.click(applyDraft);
+  expect(previewText()).toContain('Developed monthly dashboards.');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morgan A. Chen' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Approve corrected resume' }));
   await screen.findByRole('link', { name: 'Download resume.docx' });
   expect(screen.getByTitle('Approved resume').getAttribute('srcdoc')).not.toContain('data-resume-');
   expect(screen.getByTitle('Approved resume').getAttribute('srcdoc')).not.toContain('Validated records');
   expect(screen.getByTitle('Original resume text').getAttribute('srcdoc')).toContain('Checked invoices.');
   expect(originalFile).toHaveBeenCalledWith('uploaded', 'preview');
   await waitFor(() => expect(approve).toHaveBeenCalledWith('draft', expect.objectContaining({
-    basics: expect.objectContaining({ summary: 'Built internal dashboards.' }),
+    basics: expect.objectContaining({ summary: 'Developed monthly dashboards.' }),
+    languages: original.languages,
     skills: [{ name: 'SQL', category: 'Backend' }, { name: 'TypeScript', category: 'Frontend' }],
     experience: [
       expect.objectContaining({ company: 'Northline', highlights: ['Created reports.'] }),
@@ -221,5 +238,5 @@ it('previews review decisions and manual edits, then saves only the reviewed con
       expect.objectContaining({ company: 'Eastline', description: 'Supported monthly audits.', highlights: ['Maintained a changelog.'] }),
     ],
     projects: [expect.objectContaining({ name: 'Reporting Dashboard' })],
-  })));
+  }), [{ field: 'basics.name', before: 'Morgan Chen', after: 'Morgan A. Chen' }]));
 });

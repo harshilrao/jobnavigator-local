@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { findJobKeywords, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
+import { reviewResumeFacts, findJobKeywords, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
@@ -100,8 +100,10 @@ export function ResumeTailorPage() {
     section.scrollIntoView?.({ block: 'start' });
     section.querySelector('summary')?.focus({ preventScroll: true });
   }, [editRequest]);
-  const openWording = (topic: ResumeWordingTopic) =>
+  const openWording = (topic: ResumeWordingTopic) => {
+    setPane(previous => previous === 'preview' ? 'split' : previous);
     setWording(previous => ({ topic, revision: (previous?.revision ?? 0) + 1 }));
+  };
   const [documents, setDocuments] = useState<DocumentView[]>([]);
   const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
@@ -206,6 +208,8 @@ export function ResumeTailorPage() {
       })),
     };
   }, [state.draft]);
+  const corrections = useMemo(() => state.originalResume && reviewedResume
+    ? reviewResumeFacts(state.originalResume, reviewedResume).corrections : [], [state.originalResume, reviewedResume]);
   const postingKeywords = useMemo(() => findJobKeywords(job?.description ?? '', job?.derivedSkills ?? []), [job]);
   const reviewKeywords = useMemo(() => [...new Set([
     ...postingKeywords, ...(state.stages?.keywordCoverage?.keywords.map(item => item.keyword) ?? []),
@@ -257,7 +261,7 @@ export function ResumeTailorPage() {
         : undefined;
 
       const draft = structuredClone(response.originalCanonicalResume);
-      draft.languages = [];
+
 
       setState(prev => ({
         ...prev,
@@ -321,7 +325,7 @@ export function ResumeTailorPage() {
     setState(prev => ({ ...prev, loading: true, error: null }));
 
     try {
-      const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume);
+      const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume, corrections);
       const saved = 'basics' in approved.canonicalContent ? approved.canonicalContent : reviewedResume;
       setState(prev => ({
         ...prev,
@@ -616,9 +620,9 @@ export function ResumeTailorPage() {
           {/* Header with tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Review Changes</h2>
+              <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Review your draft</h2>
               <p className="text-gray-500 dark:text-gray-400">
-                Review each suggestion or edit the draft directly. Approve resume saves the live preview.
+                Edit your resume, review AI wording, then approve the version you want to export.
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -640,10 +644,15 @@ export function ResumeTailorPage() {
                 disabled={state.loading}
                 className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 disabled:opacity-50 rounded-lg"
               >
-                {state.loading ? 'Approving…' : 'Approve resume'}
+                {state.loading ? 'Approving…' : corrections.length ? 'Approve corrected resume' : 'Approve resume'}
               </button>
             </div>
           </div>
+
+          {corrections.length > 0 && <section className="rounded-lg border p-3 text-sm dark:border-slate-700">
+            <h3 className="font-semibold">Source details you corrected</h3>
+            <ul>{corrections.map(change => <li key={change.field}>{change.field.split('.').at(-1)} · {change.before} → {change.after}</li>)}</ul>
+          </section>}
 
           {/* Warnings */}
           {state.tailoredResponse.warnings.length > 0 && (
@@ -721,18 +730,6 @@ export function ResumeTailorPage() {
                   </div>
                   <div className={`grid items-start gap-5 ${pane === 'split' ? 'lg:grid-cols-2' : ''}`}>
                     <section hidden={pane === 'preview'} className="min-w-0 space-y-4">
-                      {state.draft && (
-                        <details open ref={editor} className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
-                          <summary className="cursor-pointer font-medium">Edit resume{!reviewedResume?.projects.length && ' · Add a project'}</summary>
-                          <div className="mt-4">
-                            <ResumeEditor resume={state.draft} original={state.originalResume} disabled={state.loading}
-                              onPolish={targetId => openWording({ targetId })}
-                              onChange={draft => setState(previous => ({ ...previous, draft }))} />
-                          </div>
-                        </details>
-                      )}
-                      <ResumeKeywordGuide keywords={reviewKeywords} education={job?.derivedEducation} source={state.originalResume}
-                        draft={reviewedResume} onWording={openWording} onSkills={() => openEditor(true)} />
                       {state.draft && state.generatedDocId && (
                         wording ? <ResumeSectionSuggestions key={wording.revision} draft={state.draft} source={state.originalResume} documentId={state.generatedDocId}
                           topic={wording.topic} jdText={job?.description} disabled={state.loading}
@@ -753,10 +750,19 @@ export function ResumeTailorPage() {
                             return { ...previous, draft, acceptedChanges, rejectedChanges, tailoredResponse: { ...previous.tailoredResponse, changes } };
                           })}
                           onClose={() => setWording(undefined)} />
-                          : <button type="button" disabled={state.loading} onClick={() => openWording({})}
-                            className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold dark:border-slate-600">
-                            Polish a section
-                          </button>
+                          : <div className="flex flex-wrap gap-2">
+                            <button type="button" disabled={state.loading || !(state.draft.basics.summary?.trim() ||
+                              [...state.draft.experience, ...state.draft.projects].some(entry => entry.description?.trim() || entry.highlights.some(line => line.trim())) ||
+                              state.draft.education.some(entry => entry.highlights.some(line => line.trim())))}
+                              onClick={() => openWording({ targetId: 'draft:all' })}
+                              className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                              Rewrite current draft
+                            </button>
+                            <button type="button" disabled={state.loading} onClick={() => openWording({})}
+                              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold dark:border-slate-600">
+                              Rewrite one section
+                            </button>
+                          </div>
                       )}
                       {state.draft && (
                         <div className="space-y-2">
@@ -780,6 +786,20 @@ export function ResumeTailorPage() {
                           )}
                         </div>
                       )}
+                      {state.draft && (
+                        <details open ref={editor} className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+                          <summary className="cursor-pointer font-medium">Edit resume{!reviewedResume?.projects.length && ' · Add a project'}</summary>
+                          <div className="mt-4">
+                            <ResumeEditor resume={state.draft} original={state.originalResume} disabled={state.loading}
+                              onPolish={targetId => openWording({ targetId })}
+                              onChange={draft => setState(previous => ({ ...previous, draft }))} />
+                          </div>
+                        </details>
+                      )}
+                      <details className="rounded-lg border p-3 dark:border-slate-700"><summary className="cursor-pointer font-medium">Job keywords</summary>
+                      <ResumeKeywordGuide keywords={reviewKeywords} education={job?.derivedEducation} source={state.originalResume}
+                        draft={reviewedResume} onWording={openWording} onSkills={() => openEditor(true)} />
+                      </details>
                       <h3 className="font-semibold">Proposed changes</h3>
                       <DiffViewer
                         key={state.tailoredResponse.changes.length}
@@ -820,6 +840,10 @@ export function ResumeTailorPage() {
                         Compare with original resume
                       </button>
                     )}
+                    {state.tailoredResponse.originalText && <details className="mb-4 rounded-lg border p-3 dark:border-slate-700">
+                      <summary className="cursor-pointer font-medium">Text extracted from the uploaded resume</summary>
+                      <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words font-sans text-sm">{state.tailoredResponse.originalText}</pre>
+                    </details>}
                     <TemplatePreviewSideBySide
                       originalResume={state.selectedRevision?.canonicalResume ?? state.originalResume}
                       uploadedResume={state.selectedRevision?.canonicalResume ? undefined : state.uploadedResume}

@@ -86,12 +86,25 @@ it('recovers named entries under an uploaded Projects heading when extraction om
 
 it('recovers an uploaded summary and uses documented facts for a fallback suggestion', () => {
   const resume = CanonicalResumeSchema.parse({
-    basics: { name: 'Morgan Chen' },
+    basics: { name: 'Morgan Chen', summary: 'A model paraphrase.' },
     skills: [{ name: 'TypeScript' }, { name: 'Kubernetes' }],
   });
   const source = 'Professional Summary: Developer focused on support dashboards.\nTechnical Skills\nTypeScript';
   expect(sourceResumeFacts(resume, source).basics.summary).toBe('Developer focused on support dashboards.');
   expect(suggestSourceSummary(resume, 'Skills\nTypeScript')).toBe('Skills include TypeScript.');
+});
+
+it('recovers the literal role bullets and contact email from a labelled upload', () => {
+  const parsed = CanonicalResumeSchema.parse({
+    basics: { name: 'Morgan' }, experience: [{ company: 'Northline', title: 'Developer', startDate: '2021', description: '', highlights: ['Made reports.'] }],
+  });
+  const facts = sourceResumeFacts(parsed, [
+    'Morgan', 'Morgan@example.org', 'Work Experience', 'Developer | Northline', 'Hamilton | Aug 2021 – Dec 2023',
+    '• Built the monthly billing reports.', '• Reviewed 12 releases.', 'Education', 'Sample College',
+  ].join('\n'));
+  expect(facts.experience[0].highlights).toEqual(['Built the monthly billing reports.', 'Reviewed 12 releases.']);
+  expect(facts.basics.email).toBe('Morgan@example.org');
+  expect(facts.experience[0]).toMatchObject({ location: 'Hamilton', startDate: '2021-08', endDate: '2023-12', current: false });
 });
 
 it('keeps academic entries under education and shows documented honors separately', () => {
