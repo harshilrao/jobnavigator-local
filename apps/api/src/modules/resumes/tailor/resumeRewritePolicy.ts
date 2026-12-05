@@ -78,7 +78,7 @@ export function isFaithfulResumeEdit(original: string, facts: string, proposed: 
   const claims = numericClaims(proposed);
   const allowed = numericClaims(evidence);
   if (claims.some(claim => !allowed.includes(claim)) || numericClaims(original).some(claim => !claims.includes(claim))) return false;
-  if (negation.test(evidence) && !negation.test(proposed)) return false;
+  if (negation.test(original || facts) && !negation.test(proposed)) return false;
   if (keyword && containsJobKeyword(evidence, keyword, true) && !containsJobKeyword(proposed, keyword, true)) return false;
   return findJobKeywords(proposed, keyword ? [keyword] : []).every(term =>
     !containsJobKeyword(proposed, term, true) || containsJobKeyword(evidence, term, true),

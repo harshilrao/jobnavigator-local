@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { reviewResumeFacts, type ResumeFactCorrection, CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument } from '../documents/document.model';
 import { Job } from '../jobs/job.model';
@@ -61,6 +61,7 @@ export interface GeneratedDocumentView {
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
+  originalText?: string;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -461,8 +462,6 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
 async function extractCanonicalResume(
   provider: AIProvider,
   resumeText: string,
-  jobDescription?: string,
-  matchReport?: MatchReportOutput
 ): Promise<CanonicalResume> {
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
@@ -487,17 +486,6 @@ Schema:
 ---
 ${resumeText}
 ---
-${jobDescription ? `JOB DESCRIPTION (for context on relevant skills):
----
-${jobDescription}
----
-` : ''}
-${matchReport ? `MATCH REPORT (for emphasis on matched skills):
----
-Fit: ${matchReport.fitSummary}
-Matched skills: ${matchReport.requiredSkills.filter(s => s.status === 'met').map(s => s.skill).join(', ')}
----
-` : ''}
 Extract the canonical resume JSON.`;
 
   const messages = [
@@ -976,7 +964,7 @@ export async function tailorResume(
 
   // Extract canonical resume from original
   console.log('[API] Extracting canonical resume...');
-  const canonicalResume = await extractCanonicalResume(provider, originalText, job.description, matchReport);
+  const canonicalResume = await extractCanonicalResume(provider, originalText);
   console.log('[API] Canonical resume extracted');
 
   // Tailor it for the job
@@ -1061,6 +1049,7 @@ export async function tailorResume(
   return {
     canonicalResume: tailoredResume,
     originalCanonicalResume: canonicalResume,
+    originalText,
     htmlPreview,
     changes,
     warnings,
@@ -1072,16 +1061,17 @@ export async function tailorResume(
 
 /** Approve a draft and optionally save the resume content selected during review. */
 export async function approveGeneratedDocument(
-  ownerId: string, documentId: string, canonicalResume?: CanonicalResume,
+  ownerId: string, documentId: string, canonicalResume?: CanonicalResume, confirmedCorrections: ResumeFactCorrection[] = [],
 ): Promise<GeneratedDocumentView | null> {
   if (canonicalResume) {
     const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts');
-    const { critical } = validateResume(canonicalResume, draft?.sourceFacts);
+    const baseline = draft?.sourceFacts && reviewResumeFacts(draft.sourceFacts, canonicalResume, confirmedCorrections).baseline;
+    const { critical } = validateResume(canonicalResume, baseline);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const doc = await GeneratedDocument.findOneAndUpdate(
     { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
-    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume } : {}) } },
+    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}) } },
     { new: true },
   );
   if (doc) return mapGeneratedDocument(doc);
@@ -1117,11 +1107,13 @@ export async function exportGeneratedDocument(
   documentId: string,
   options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts');
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts +confirmedCorrections');
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
   if (doc.type === 'resume') {
-    const { critical } = validateResume(doc.canonicalContent, doc.sourceFacts);
+    const resume = doc.canonicalContent as CanonicalResume;
+    const baseline = doc.sourceFacts && reviewResumeFacts(doc.sourceFacts, resume, doc.confirmedCorrections).baseline;
+    const { critical } = validateResume(resume, baseline);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const pageOptions = doc.type === 'resume' && !options.margins

@@ -134,3 +134,4 @@ export {
   resumeKeywordEvidence,
   type JobKeywordCoverage,
 } from './resumeKeywords';
+export { reviewResumeFacts, type ResumeFactCorrection } from './resumeFactReview';

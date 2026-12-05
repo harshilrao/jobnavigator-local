@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { PDFDocument } from 'pdf-lib';
-import { Document, Packer, Paragraph } from 'docx';
+import { Document, ExternalHyperlink, Header, Packer, Paragraph, TextRun } from 'docx';
 import mammoth from 'mammoth';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,20 @@ import { DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLAT
 import { exportHtmlToPdf, shutdownBrowserPool } from '../src/modules/resumes/pdfExport';
 import { buildHtml, type TailoredResumeResponse } from '../src/modules/resumes/resume.service';
 import { setSetting } from '../src/modules/settings/settings.service';
+
+it('extracts Word contact headers, labelled links and line breaks with the original text', async () => {
+  const header = new Header({ children: [new Paragraph({ children: [
+    new TextRun('Morgan Chen | '),
+    new ExternalHyperlink({ link: 'https://example.org/portfolio', children: [new TextRun('Portfolio')] }),
+  ] })] });
+  const file = await Packer.toBuffer(new Document({ sections: [{
+    headers: { default: header },
+    children: [new Paragraph({ children: [new TextRun('Software Developer'), new TextRun({ break: 1, text: 'Aug 2021 – Dec 2023' })] })],
+  }] }));
+  expect(await extractText(file, 'application/octet-stream', 'resume.docx')).toBe(
+    'Morgan Chen | Portfolio https://example.org/portfolio\nSoftware Developer\nAug 2021 – Dec 2023',
+  );
+});
 
 const sampleResume = {
   basics: {
@@ -380,9 +394,11 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const approved = await request(`${docPath}/approve`, {
       canonicalResume: {
         ...result.canonicalResume,
+        basics: { ...result.canonicalResume.basics, name: 'Morgan A. Chen' },
         experience: result.originalCanonicalResume.experience.map(role => ({ ...role, description: 'Built&#x20;dashboards for the support team.' })),
         skills: [...result.canonicalResume.skills, { name: 'LWC' }, { name: 'lwc' }],
       },
+      confirmedCorrections: [{ field: 'basics.name', before: 'Morgan Chen', after: 'Morgan A. Chen' }],
     });
     expect(approved.status).toBe(200);
     expect((await approved.json()).templateId).toBe(templateId);
@@ -394,7 +410,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const docx = await request(`${docPath}/export`, { format: 'docx' });
     expect(docx.status).toBe(200);
     const { value } = await mammoth.extractRawText({ buffer: Buffer.from(await docx.arrayBuffer()) });
-    expect(value).toContain('Morgan Chen');
+    expect(value).toContain('Morgan A. Chen');
     expect(value).toContain(sampleResume.experience[0].highlights[0]);
     expect(value.match(/Built dashboards for the support team\./g)).toHaveLength(1);
     expect(value).toContain('Salesforce Development: LWC');

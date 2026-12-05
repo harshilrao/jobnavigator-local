@@ -316,7 +316,7 @@ export async function extractCanonicalResume(
 ): Promise<CanonicalResume> {
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
-Transcribe the contact details, employers, skills, and metrics from the source. If information is absent, omit it or use empty arrays.
+Copy the exact contact details, section wording, responsibilities, bullets, employers, skills, languages and metrics in source order. Keep each fact under its documented entry. Preserve date precision. Reserve rewriting for the tailoring step. If information is absent, omit it or use empty arrays.
 ${resumeSectionInstructions}
 Copy employer names exactly as printed, including their suffixes and punctuation. A skill must be an individual ability, language or tool. A heading such as Programming Languages is a category, never a skill. Put the named tools used in each role in that role's technologies. Leave proficiency levels empty.
 Return ONLY valid JSON matching the CanonicalResume schema.
@@ -579,6 +579,7 @@ Return JSON with summary, experience [{ company, title, description, bullets }],
   return {
     canonicalResume: finalResume,
     originalCanonicalResume: workingResume,
+    originalText: source.originalText,
     htmlPreview,
     changes,
     warnings,

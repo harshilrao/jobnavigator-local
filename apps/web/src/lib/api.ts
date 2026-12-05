@@ -1,3 +1,4 @@
+import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
@@ -908,6 +909,7 @@ export interface CanonicalCoverLetter {
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
+  originalText?: string;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -1240,10 +1242,10 @@ export async function pollJobResult<T>(
   throw new Error(`Job polling timed out after ${timeoutMs}ms`);
 }
 
-export async function approveGeneratedDocument(id: string, canonicalResume?: CanonicalResume): Promise<GeneratedDocumentView> {
+export async function approveGeneratedDocument(id: string, canonicalResume?: CanonicalResume, confirmedCorrections?: ResumeFactCorrection[]): Promise<GeneratedDocumentView> {
   return fetchJson<GeneratedDocumentView>(`/api/resumes/generated/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
-    body: canonicalResume ? JSON.stringify({ canonicalResume }) : undefined,
+    body: canonicalResume ? JSON.stringify({ canonicalResume, confirmedCorrections }) : undefined,
   }, getAuthToken());
 }
 
@@ -1251,9 +1253,9 @@ export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
   previousSuggestions?: string[];
   jdText?: string;
-}): Promise<{ text: string }> {
+}, signal?: AbortSignal): Promise<{ text: string }> {
   const response = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/section-suggestion`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || typeof data?.text !== 'string') {

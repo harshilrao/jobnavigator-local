@@ -3,6 +3,7 @@ const require = createRequire(import.meta.url);
 
 import { GridFSBucket, type Db } from 'mongodb';
 import mongoose from 'mongoose';
+import { docxSource } from './docxSource';
 import { createHash } from 'node:crypto';
 import { OriginalDocument, type OriginalDocumentDoc, type DocumentType, type TextExtractionStatus } from './document.model';
 
@@ -28,7 +29,7 @@ const pdfParse: (buffer: Uint8Array, options: { pagerender: (page: PdfPage) => P
 
 const mammothModule = require('mammoth');
 const mammoth = mammothModule as { extractRawText: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
-const extractionVersion = 2;
+const extractionVersion = 3;
 
 function checksumBuffer(buffer: Buffer): string {
   return createHash('md5').update(buffer).digest('hex');
@@ -180,13 +181,18 @@ export async function extractText(buffer: Uint8Array, mimeType: string, filename
     const result = await pdfParse(buffer, { pagerender: async page => {
       const { items } = await page.getTextContent();
       const annotations = await page.getAnnotations().catch(() => []);
-      const lines: Array<{ y: number; text: string; links: Set<string> }> = [];
+      const lines: Array<{ y: number; right: number; text: string; links: Set<string> }> = [];
       const unplaced = new Set<string>();
       for (const item of items) {
         const y = item.transform[5];
         const previous = lines[lines.length - 1];
-        if (previous?.y === y) previous.text += item.str;
-        else lines.push({ y, text: item.str, links: new Set() });
+        const x = item.transform[4];
+        if (previous?.y === y) {
+          const gap = x - previous.right;
+          const separator = gap > Math.max(1, Math.abs(item.height) * 0.15) && !/\s$/.test(previous.text) && !/^\s/.test(item.str) ? ' ' : '';
+          previous.text += separator + item.str;
+          previous.right = x + item.width;
+        } else lines.push({ y, right: x + item.width, text: item.str, links: new Set() });
       }
       for (const annotation of annotations) {
         const { url, rect } = annotation;
@@ -206,8 +212,7 @@ export async function extractText(buffer: Uint8Array, mimeType: string, filename
     effectiveMime ===
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
-    const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) });
-    const text = result.value ?? '';
+    const text = await docxSource(buffer) || (await mammoth.extractRawText({ buffer: Buffer.from(buffer) })).value;
     console.log(`[DOCUMENTS] extractText DOCX done: chars=${text.length}`);
     return text;
   }
@@ -215,16 +220,15 @@ export async function extractText(buffer: Uint8Array, mimeType: string, filename
   return '';
 }
 
-/** Read legacy PDFs from their immutable original to recover annotations before tailoring. */
+/** Refresh older extractions from the original file before tailoring. */
 export async function readResumeSource(document: Pick<OriginalDocumentDoc,
   '_id' | 'gridFsFileId' | 'mimeType' | 'originalFilename' | 'extractedText' | 'extractionVersion'>): Promise<string> {
   const saved = document.extractedText ?? '';
-  if (document.extractionVersion === extractionVersion ||
-    (document.mimeType !== 'application/pdf' && !document.originalFilename.toLowerCase().endsWith('.pdf'))) return saved;
+  if (document.extractionVersion === extractionVersion) return saved;
   try {
     const chunks: Buffer[] = [];
     for await (const chunk of getBucket().openDownloadStream(document.gridFsFileId)) chunks.push(chunk);
-    const text = await extractText(Uint8Array.from(Buffer.concat(chunks)), 'application/pdf');
+    const text = await extractText(Uint8Array.from(Buffer.concat(chunks)), document.mimeType, document.originalFilename);
     if (!text.trim()) return saved;
     await OriginalDocument.updateOne({ _id: document._id, gridFsFileId: document.gridFsFileId },
       { $set: { extractedText: text, extractionVersion, textExtractionStatus: 'complete' } });

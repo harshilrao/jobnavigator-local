@@ -1,3 +1,4 @@
+import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import mongoose, { type Document, type Model, type Schema } from 'mongoose';
 
 /** Resume template document */
@@ -163,6 +164,7 @@ export interface GeneratedDocumentDoc extends Document {
   status: GeneratedDocumentStatus;
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
   sourceFacts?: CanonicalResume;
+  confirmedCorrections?: ResumeFactCorrection[];
   templateId?: mongoose.Types.ObjectId;
   templateName?: string;
   gridFsFileId?: mongoose.Types.ObjectId; // For exported PDF/DOCX
@@ -236,6 +238,7 @@ const GeneratedDocumentSchema = new mongoose.Schema<GeneratedDocumentDoc>({
   status: { type: String, enum: ['draft', 'approved', 'exported'], default: 'draft' },
   canonicalContent: { type: mongoose.Schema.Types.Mixed, required: true },
   sourceFacts: { type: mongoose.Schema.Types.Mixed, select: false },
+  confirmedCorrections: { type: mongoose.Schema.Types.Mixed, select: false },
   templateId: { type: mongoose.Schema.Types.ObjectId, ref: 'ResumeTemplate' },
   templateName: { type: String },
   gridFsFileId: { type: mongoose.Schema.Types.ObjectId },
@@ -463,6 +466,12 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         </ul>
       </section>
 
+      {{#if languages.length}}
+      <section class="sidebar-section">
+        <h2>Languages</h2>
+        <ul class="lang-list">{{#each languages}}<li>{{language}}{{#if proficiency}} ({{proficiency}}){{/if}}</li>{{/each}}</ul>
+      </section>
+      {{/if}}
     </aside>
 
     <!-- Main Content -->

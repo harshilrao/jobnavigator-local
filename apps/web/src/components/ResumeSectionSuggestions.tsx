@@ -52,7 +52,7 @@ function editTargets(resume: CanonicalResume, source?: CanonicalResume) {
   const targets: EditTarget[] = [{
     id: 'summary', label: 'Professional summary', kind: 'summary',
     original: resume.basics.summary ?? '', replaces: 'summary',
-    evidence: [source?.basics.summary ?? '', ...(source?.skills ?? resume.skills).map(skill => skill.name),
+    evidence: [source?.basics.summary ?? '', ...resume.skills.map(skill => skill.name),
       ...resume.experience.flatMap(role => [roleTitle(role.title, role.company), ...details(role)]),
       ...resume.projects.flatMap(project => [project.name, ...details(project)])].filter(Boolean),
     apply: (draft: CanonicalResume, text: string): CanonicalResume => ({ ...draft, basics: { ...draft.basics, summary: text } }),
@@ -128,6 +128,11 @@ function editTargets(resume: CanonicalResume, source?: CanonicalResume) {
       });
     }
   }
+  const prose = targets.filter(item => item.original.trim() && (item.id === 'summary' || item.id.endsWith(':whole')));
+  if (prose.length) targets.push({
+    id: 'draft:all', label: 'All written sections', kind: 'section', entries: prose, evidence: [],
+    original: prose.map(item => item.label + '\n' + item.original).join('\n\n'), apply: current => current,
+  });
   return targets;
 }
 
@@ -162,6 +167,8 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
   const [manual, setManual] = useState(false);
   const [manualText, setManualText] = useState('');
   const [result, setResult] = useState<WordingResult>();
+  const activeRequest = useRef<AbortController>();
+  const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
   const [usedJobDescription, setUsedJobDescription] = useState(false);
   const [error, setError] = useState('');
@@ -175,18 +182,26 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
   }, []);
 
   const generate = async (fromJobDescription = false) => {
-    if (!target || disabled || busy) return;
+    if (!target || disabled || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setBusy(true);
     setUsedJobDescription(fromJobDescription);
     setError('');
     const texts: string[] = [];
     const entries = target.entries ?? [target];
-    const previousSuggestions = entries.map((_, index) => (changed ? [] : result?.previousSuggestions[index] ?? []));
+    const previousSuggestions = entries.map((_, index) => changed ? [] : result?.previousSuggestions[index] ?? []);
     try {
       const keyword = topic.keyword?.slice(0, 100);
       for (const [index, entry] of entries.entries()) {
+        if (controller.signal.aborted) return;
+        if (entry.original.length > 5000) throw new Error(entry.label + ' exceeds 5,000 characters. Rewrite its individual bullets or shorten the entry.');
+        setProgress(entries.length > 1 ? `Rewriting ${index + 1} of ${entries.length}: ${entry.label}` : 'Rewriting ' + entry.label);
         const entryFacts = target.entries || fromJobDescription ? '' : facts.trim();
-        const evidence = entryFacts ? [] : keyword
+        // A rewrite of existing wording uses that wording as its evidence. A new
+        // field or keyword suggestion can draw on the selected entry's other facts.
+        const rewriteExisting = entry.original.trim() && !keyword && (topic.targetId || target.entries);
+        const evidence = entryFacts || rewriteExisting ? [] : keyword
           ? [...entry.evidence.filter(line => containsJobKeyword(line, keyword, true)),
             ...entry.evidence.filter(line => !containsJobKeyword(line, keyword, true))]
           : entry.evidence;
@@ -201,12 +216,13 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
             : topic.hint?.slice(0, 500),
           keyword: target.entries ? undefined : keyword,
           jdText: fromJobDescription ? jdText?.trim().slice(0, 6000) : undefined,
-        });
+        }, controller.signal);
         texts.push(response.text);
         previousSuggestions[index] = [...previousSuggestions[index], response.text].slice(-3);
       }
       setResult({ texts, previousSuggestions, original: target.original, label: target.label });
     } catch (err) {
+      if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Could not draft wording.';
       if (result) {
         setError(message);
@@ -220,9 +236,22 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
         setManual(true);
       }
     } finally {
+      activeRequest.current = undefined;
+      setProgress('');
       setBusy(false);
     }
   };
+
+  // Direct actions start once after mount. A generic section picker waits for a selection.
+  const initialRewrite = useRef(topic.targetId && target?.id === topic.targetId
+    ? () => generate(Boolean(jdText?.trim())) : undefined);
+  useEffect(() => {
+    const timer = window.setTimeout(() => initialRewrite.current?.(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      activeRequest.current?.abort();
+    };
+  }, []);
 
   const applyWording = (texts: string[]) => {
     if (!target) return;
@@ -260,7 +289,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
   return (
     <section ref={panel} tabIndex={-1} aria-labelledby="resume-wording-title" className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
       <div className="flex items-start justify-between gap-2">
-        <h3 id="resume-wording-title" className="font-semibold">{topic.keyword ? `Draft wording for ${topic.keyword}` : 'Polish or add wording'}</h3>
+        <h3 id="resume-wording-title" className="font-semibold">{topic.keyword ? `Draft wording for ${topic.keyword}` : 'Review AI wording'}</h3>
         <button type="button" className="text-sm text-indigo-700 dark:text-indigo-300" onClick={onClose}>Close</button>
       </div>
       {topic.hint && <p className="text-sm text-slate-600 dark:text-slate-300">{topic.hint}</p>}
@@ -301,6 +330,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
         {target?.original.trim() && !target.entries && <button type="button" className="px-3 py-2 text-sm font-medium text-red-700 dark:text-red-300"
           disabled={busy || disabled} onClick={() => applyWording([''])}>Delete from draft</button>}
       </div>
+      {busy && <p role="status" className="text-sm text-indigo-700 dark:text-indigo-300">{progress}</p>}
       {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
       {manual && !result && (
         <div className="space-y-2">
@@ -318,7 +348,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
           {target?.kind === 'section' && <p className="text-sm text-slate-600 dark:text-slate-300">Start bullet lines with a dash. Other lines become the description.</p>}
           {result.texts.map((text, index) => (
             <label key={index} className="grid gap-1 text-sm font-medium">
-              {target?.entries?.[index].label ?? 'Suggested wording'}
+              {target?.entries?.[index] ? 'Suggested wording · ' + target.entries[index].label : 'Suggested wording'}
               <textarea className={control} rows={target?.kind === 'section' ? 6 : 3} value={text} disabled={busy || disabled}
                 onChange={event => setResult({ ...result, texts: result.texts.map((value, at) => at === index ? event.target.value : value) })} />
             </label>
@@ -328,7 +358,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
             {requestWording}
             <button type="button" className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
               disabled={busy || disabled || changed || result.texts.some(text => !text.trim())} onClick={() => applyWording(result.texts)}>
-              {target?.kind === 'section' ? 'Apply section to draft' : target?.original ? 'Apply wording to draft' : 'Add to draft'}
+              {target?.id === 'draft:all' ? 'Apply rewrites to draft' : target?.kind === 'section' ? 'Apply section to draft' : target?.original ? 'Apply wording to draft' : 'Add to draft'}
             </button>
           </div>
         </div>

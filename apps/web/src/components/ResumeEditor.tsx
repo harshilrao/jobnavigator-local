@@ -20,7 +20,7 @@ function PolishPoints({ prefix, highlights, description, onPolish }: {
   return (
     <div className="flex flex-wrap gap-2">
       {(description?.trim() || points.length > 0) && (
-        <button type="button" className={polish} onClick={() => onPolish(prefix + ':whole')}>Polish whole entry</button>
+        <button type="button" className={polish} onClick={() => onPolish(prefix + ':whole')}>Humanize entry</button>
       )}
       {description?.trim() && <button type="button" className={polish} onClick={() => onPolish(prefix + ':description')}>Humanize description</button>}
       {points.map(({ bullet, index }) => (
@@ -66,7 +66,7 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-4">
       <legend className="mb-3 text-base font-semibold">Resume content</legend>
-      <details open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+      <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
         <summary className="cursor-pointer font-medium">Contact details</summary>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {basicFields.map(([key, label]) => (
@@ -75,7 +75,7 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
         </div>
       </details>
       {resume.experience.some(role => role.description?.trim() || role.highlights.some(bullet => bullet.trim())) && (
-        <button type="button" className={polish} onClick={() => onPolish('experience:all')}>Polish Experience</button>
+        <button type="button" className={polish} onClick={() => onPolish('experience:all')}>Humanize experience</button>
       )}
       {resume.experience.map((role, index) => (
         <details key={index} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
@@ -105,7 +105,7 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 id="resume-projects" className="font-medium">Projects</h4>
           {resume.projects.some(project => project.description.trim() || project.highlights.some(bullet => bullet.trim())) && (
-            <button type="button" className={polish} onClick={() => onPolish('projects:all')}>Polish Projects</button>
+            <button type="button" className={polish} onClick={() => onPolish('projects:all')}>Humanize projects</button>
           )}
           <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
             onClick={() => onChange({
@@ -136,7 +136,7 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
           );
         })}
       </section>
-      <details id="resume-skills-editor" open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+      <details id="resume-skills-editor" className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
         <summary className="cursor-pointer font-medium">Skills</summary>
         <div className="mt-3">
           <Field label="Skills, one per line" value={resume.skills.map(skill => skill.name).join('\n')} rows={5}
@@ -156,7 +156,7 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
         <div className="flex items-center justify-between gap-2">
           <h4 id="resume-education" className="font-medium">Education</h4>
           {resume.education.some(entry => entry.highlights.some(bullet => bullet.trim())) && (
-            <button type="button" className={polish} onClick={() => onPolish('education:all')}>Polish Education</button>
+            <button type="button" className={polish} onClick={() => onPolish('education:all')}>Humanize education</button>
           )}
           <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
             onClick={() => onChange({ ...resume, education: [...resume.education, { institution: '', degree: '', highlights: [] }] })}>

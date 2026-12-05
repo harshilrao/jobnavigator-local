@@ -370,13 +370,16 @@ router.post('/cover-letter', (async (_req, res) => {
  */
 router.post('/generated/:id/approve', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
-  const parsed = z.object({ canonicalResume: CanonicalResumeSchema.optional() }).safeParse(req.body ?? {});
+  const parsed = z.object({
+    canonicalResume: CanonicalResumeSchema.optional(),
+    confirmedCorrections: z.array(z.object({ field: z.string().max(100), before: z.string(), after: z.string() })).optional(),
+  }).safeParse(req.body ?? {});
   if (!parsed.success || !objectId.safeParse(req.params.id).success) {
     res.status(400).json({ error: 'Invalid generated document or resume content' });
     return;
   }
   try {
-    const doc = await approveGeneratedDocument(req.user!.id, req.params.id, parsed.data.canonicalResume);
+    const doc = await approveGeneratedDocument(req.user!.id, req.params.id, parsed.data.canonicalResume, parsed.data.confirmedCorrections);
     if (!doc) {
       res.status(404).json({ error: 'Generated document not found' });
       return;
