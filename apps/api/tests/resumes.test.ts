@@ -12,6 +12,7 @@ import { createApp } from '../src/app';
 import { signAccessToken } from '../src/config/auth';
 import { connectDB, closeDB } from '../src/config/mongodb';
 import { MatchReport } from '../src/modules/ai/ai.model';
+import { extractText } from '../src/modules/documents/document.service';
 import { DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLATE, ResumeTemplate } from '../src/modules/resumes/resume.model';
 import { exportHtmlToPdf, shutdownBrowserPool } from '../src/modules/resumes/pdfExport';
 import { buildHtml, type TailoredResumeResponse } from '../src/modules/resumes/resume.service';
@@ -52,6 +53,42 @@ const sampleResume = {
 };
 
 describe('Resume templates', () => {
+  it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('cleans repeated resume wording and groups technical skills in $name', template => {
+    const html = buildHtml(template, {
+      ...sampleResume,
+      basics: { ...sampleResume.basics, summary: 'I bring Salesforce experience. I earned a diploma.' },
+      skills: ['LWC', 'lwc', 'Lightning Web Components', 'Agile', ' agile ', 'Git', 'Batch Apex',
+        'Profiles', 'permission sets', 'IAM', 'Kubernetes fundamentals', 'JavaScript', 'Salesforce APIs', 'Node.js'].map(name => ({ name, category: 'Imported skills' })),
+      experience: [{
+        ...sampleResume.experience[0], description: 'Built reports. Maintained existing integrations.',
+        highlights: ['Built&#x20;reports.', 'Built reports.'],
+      }],
+    });
+    expect(html.match(/Built reports\./g)).toHaveLength(1);
+    expect(html).toContain('Maintained existing integrations.');
+    const groups = [
+      'Salesforce Development:</strong> LWC, Batch Apex',
+      'Salesforce Security and Administration:</strong> Profiles, permission sets',
+      'AWS and Cloud:</strong> IAM, Kubernetes fundamentals',
+      'Frontend:</strong> JavaScript',
+      'Backend:</strong> Node.js',
+      'APIs and Web Technology:</strong> Salesforce APIs',
+      'Version Control and Collaboration:</strong> Agile, Git',
+    ];
+    groups.forEach((group, index) => expect(html.indexOf(group)).toBeGreaterThan(index ? html.indexOf(groups[index - 1]) : -1));
+    expect(html).toContain('Salesforce experience. Earned a diploma.');
+    expect(html).not.toContain('#x20;');
+  });
+
+  it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('prints the title and company once in $name', template => {
+    const title = 'Front-End Developer Intern';
+    const html = buildHtml(template, { ...sampleResume, experience: [{
+      ...sampleResume.experience[0], title, company: `${title}, Lucent Innovations`,
+    }] });
+    expect(html).toMatch(/<h3[^>]*>Front-End Developer Intern, Lucent Innovations<\/h3>/);
+    expect(html.match(/Front-End Developer Intern/g)).toHaveLength(1);
+  });
+
   it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('renders nested sections in $name', template => {
     const html = buildHtml(template, sampleResume);
     expect(html).toContain('Northline &amp; Co.');
@@ -61,7 +98,9 @@ describe('Resume templates', () => {
     expect(html).not.toContain('{{');
     expect(html).not.toContain('<h2>Certifications</h2>');
     expect([...html.matchAll(/<h2>(.*?)<\/h2>/g)].map(match => match[1]).filter(heading => !['Contact', 'Languages'].includes(heading)))
-      .toEqual(['Professional Summary', expect.stringMatching(/Experience$/), 'Projects', 'Skills', 'Education']);
+      .toEqual(template === DEFAULT_RESUME_TEMPLATE
+        ? ['Professional Summary', 'Technical Skills', 'Work Experience', 'Projects', 'Education']
+        : ['Professional Summary', expect.stringMatching(/Experience$/), 'Projects', 'Skills', 'Education']);
   });
 
   it('escapes document text and excludes unsafe link schemes', () => {
@@ -75,6 +114,35 @@ describe('Resume templates', () => {
   });
 
   const browser = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+  it.runIf(existsSync(browser))('exports one selectable Letter page and extracts annotation-only links in order', async () => {
+    const html = buildHtml(DEFAULT_RESUME_TEMPLATE, {
+      ...sampleResume,
+      basics: { ...sampleResume.basics, headline: 'Full Stack Developer', github: 'https://github.com/example' },
+      education: ['First College', 'Second College', 'Third College'].map(institution => ({
+        institution, degree: 'Diploma', highlights: [],
+      })),
+      projects: [{ ...sampleResume.projects[0], name: 'i-Bill', url: 'https://github.com/example/i-bill' }],
+      awards: [{ name: 'Smart India Hackathon recognition', issuer: '' }],
+    }).replace('>https://github.com/example/i-bill</a>', '>Repository</a>');
+    try {
+      const buffer = await exportHtmlToPdf(html);
+      const pages = (await PDFDocument.load(buffer)).getPages();
+      expect(pages).toHaveLength(1);
+      expect(pages[0].getSize()).toEqual({ width: 612, height: 792 });
+      const extracted = await extractText(Uint8Array.from(buffer), 'application/pdf');
+      const expectedOrder = ['Full Stack Developer', 'Professional Summary', 'Technical Skills', 'Work Experience',
+        'i-Bill', 'Repository https://github.com/example/i-bill', 'First College', 'Second College', 'Third College',
+        'Achievements and Recognition', 'Smart India Hackathon recognition'];
+      let cursor = -1;
+      for (const phrase of expectedOrder) {
+        const next = extracted.indexOf(phrase, cursor + 1);
+        expect(next, phrase).toBeGreaterThan(cursor);
+        cursor = next;
+      }
+    } finally {
+      await shutdownBrowserPool();
+    }
+  }, 20_000);
   it.runIf(existsSync(browser))('keeps long documents on multiple correctly sized pages', async () => {
     const resume = {
       ...sampleResume,
@@ -102,10 +170,13 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
   const otherToken = signAccessToken({ sub: new Types.ObjectId().toString(), email: 'other@example.invalid' });
   const replies: unknown[] = [];
   const prompts: string[] = [];
+  let nextModelStatus = 200;
   const model = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     prompts.push(Buffer.concat(chunks).toString());
+    res.statusCode = nextModelStatus;
+    nextModelStatus = 200;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ message: { content: JSON.stringify(replies.shift() ?? {}) } }));
   });
@@ -215,12 +286,13 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(result.originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
     expect(result.canonicalResume.experience[0].highlights).toEqual([corrected]);
     expect(result.canonicalResume.skills.map(skill => skill.name)).toEqual(['TypeScript', 'PostgreSQL']);
-    expect(result.canonicalResume.experience[0]).toMatchObject({ company: 'Northline & Co.', technologies: ['PostgreSQL', 'TypeScript'] });
+    expect(result.canonicalResume.experience[0]).toMatchObject({ company: 'Northline & Co.', technologies: ['TypeScript', 'PostgreSQL'] });
     expect(result.changes).toContainEqual(expect.objectContaining({ original: sampleResume.experience[0].highlights[0], proposed: corrected }));
-    expect(result.stages?.ats?.overallScore).toBe(83);
+    expect(result.stages?.ats?.keywordScore).toBe(50);
+    expect(result.stages?.ats?.overallScore).toBe(71);
     expect(result.stages?.keywordCoverage?.keywords).toEqual([
-      { keyword: 'Kubernetes', source: null, draft: null },
-      { keyword: 'TypeScript', source: { section: 'Skills', excerpt: 'TypeScript' }, draft: { section: 'Skills', excerpt: 'TypeScript' } },
+      { keyword: 'Kubernetes', priority: 'Medium', source: null, draft: null },
+      { keyword: 'TypeScript', priority: 'Medium', source: { section: 'Skills', excerpt: 'TypeScript' }, draft: { section: 'Skills', excerpt: 'TypeScript' } },
     ]);
     expect(result.canonicalResume.experience[0].description).toBe('');
     expect(result.warnings).toContain('Some proposed edits were left out to preserve job terms and claims supported by your resume.');
@@ -228,15 +300,89 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(result.htmlPreview).toContain('class="resume-grid"');
 
     const docPath = `/api/resumes/generated/${result.generatedDocumentId}`;
+    const sectionPath = `${docPath}/section-suggestion`;
+    const sectionInput = { kind: 'bullet', original: '', facts: 'used Docker run reporting service local', keyword: 'Docker' };
+    expect((await request(sectionPath, sectionInput, otherToken)).status).toBe(404);
+    replies.push({ text: 'Built dashboards with Kubernetes.' });
+    const unsupportedJdEdit = await request(sectionPath, {
+      kind: 'bullet', original: 'Built dashboards for the support team.', facts: '',
+      jdText: 'The role requires dashboards and Kubernetes experience.',
+    });
+    expect(unsupportedJdEdit.status).toBe(422);
+    expect(JSON.parse(JSON.parse(prompts.at(-1)!).messages[1].content)).toMatchObject({
+      jdText: 'The role requires dashboards and Kubernetes experience.',
+      facts: '',
+    });
+    replies.push({ text: 'Ran the reporting service locally using Docker.' });
+    expect(await (await request(sectionPath, sectionInput)).json()).toEqual({ text: 'Ran the reporting service locally using Docker.' });
+    expect((await request(sectionPath, { ...sectionInput, facts: '', evidence: 'Built reports.' })).status).toBe(422);
+    replies.push({ text: 'Ran the reporting service locally using Docker.' });
+    expect(await (await request(sectionPath, { ...sectionInput, facts: '', evidence: sectionInput.facts })).json())
+      .toEqual({ text: 'Ran the reporting service locally using Docker.' });
+    replies.push({ text: 'Used Docker to reduce hosting costs by 50%.' });
+    expect((await request(sectionPath, sectionInput)).status).toBe(422);
+    const notesForNewBullet = {
+      ...sectionInput, evidence: 'Built reports with SQL.', existingWording: '- Built reports with SQL.',
+    };
+    replies.push({ text: 'Built reports with SQL. Ran the reporting service locally using Docker.' });
+    const newBullet = await request(sectionPath, notesForNewBullet);
+    expect(await newBullet.json()).toEqual({ text: 'Ran the reporting service locally using Docker.' });
+    const submittedNotes = JSON.parse(JSON.parse(prompts.at(-1)!).messages[1].content);
+    expect(submittedNotes).toMatchObject({ evidence: '', existingWording: notesForNewBullet.existingWording });
+    const regenerate = { ...notesForNewBullet, previousSuggestions: ['Ran the reporting service locally using Docker.'] };
+    replies.push(
+      { text: 'Ran the reporting service locally using Docker!' },
+      { text: 'Used Docker to run the reporting service locally.' },
+    );
+    expect(await (await request(sectionPath, regenerate)).json())
+      .toEqual({ text: 'Used Docker to run the reporting service locally.' });
+    const retryPrompt = JSON.parse(prompts.at(-1)!).messages;
+    expect(retryPrompt[0].content).toContain('repeated a prior suggestion');
+    expect(JSON.parse(retryPrompt[1].content)).toMatchObject({
+      previousSuggestions: regenerate.previousSuggestions, facts: regenerate.facts, evidence: '',
+    });
+    replies.push(
+      { text: 'Built reports with SQL and ran the reporting service locally using Docker.' },
+      { text: 'Ran the reporting service locally using Docker.' },
+    );
+    expect(await (await request(sectionPath, notesForNewBullet)).json())
+      .toEqual({ text: 'Ran the reporting service locally using Docker.' });
+    replies.push({ text: 'Built reports with SQL.' });
+    const duplicateBullet = await request(sectionPath, notesForNewBullet);
+    expect(duplicateBullet.status).toBe(422);
+    expect((await duplicateBullet.json()).error).toContain('select the existing bullet to update it');
+    replies.push({ text: [] }, { text: [] });
+    const invalidWording = await request(sectionPath, sectionInput);
+    expect(invalidWording.status).toBe(422);
+    expect((await invalidWording.json()).error).toContain('unusable wording');
+    nextModelStatus = 404;
+    const unavailableModel = await request(sectionPath, sectionInput);
+    expect(unavailableModel.status).toBe(503);
+    expect((await unavailableModel.json()).error).toContain('model selected for resume tailoring is installed');
+    const wholeEntry = { kind: 'section', original: '- Built SQL reports for 20 users.\n- Built SQL reports for 20 users.', facts: '' };
+    replies.push({ text: '- Created SQL reports for 20 users.' });
+    expect(await (await request(sectionPath, wholeEntry)).json()).toEqual({ text: '- Created SQL reports for 20 users.' });
+    replies.push({ text: '- Created reports for 20 users.' });
+    expect((await request(sectionPath, wholeEntry)).status).toBe(422);
     expect((await request(`${docPath}/export`, { format: 'pdf' })).status).toBe(400);
     expect((await request(`${docPath}/approve`, {})).status).toBe(409);
     const unapproved = await (await request(`${docPath}/preview`)).json();
     expect(unapproved.html).toContain(sampleResume.experience[0].highlights[0]);
     expect(unapproved.html).not.toContain(corrected);
+    expect(unapproved.html).not.toContain('using Docker.');
     expect((await request(`${docPath}/preview`, undefined, otherToken)).status).toBe(404);
     expect((await request(`/api/resumes/revisions/${result.resumeId}`)).status).toBe(200);
+    const invalidApproval = await request(`${docPath}/approve`, { canonicalResume: {
+      ...result.canonicalResume, education: [],
+    } });
+    expect(invalidApproval.status).toBe(422);
+    expect((await invalidApproval.json()).error).toContain('Restore the documented institution');
     const approved = await request(`${docPath}/approve`, {
-      canonicalResume: { ...result.canonicalResume, experience: result.originalCanonicalResume.experience },
+      canonicalResume: {
+        ...result.canonicalResume,
+        experience: result.originalCanonicalResume.experience.map(role => ({ ...role, description: 'Built&#x20;dashboards for the support team.' })),
+        skills: [...result.canonicalResume.skills, { name: 'LWC' }, { name: 'lwc' }],
+      },
     });
     expect(approved.status).toBe(200);
     expect((await approved.json()).templateId).toBe(templateId);
@@ -250,8 +396,23 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const { value } = await mammoth.extractRawText({ buffer: Buffer.from(await docx.arrayBuffer()) });
     expect(value).toContain('Morgan Chen');
     expect(value).toContain(sampleResume.experience[0].highlights[0]);
+    expect(value.match(/Built dashboards for the support team\./g)).toHaveLength(1);
+    expect(value).toContain('Salesforce Development: LWC');
+    expect(value).not.toContain('#x20;');
     expect(value).not.toContain(corrected);
-  }, 15_000);
+    if (existsSync(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath())) {
+      try {
+        const pdf = await request(`${docPath}/export`, { format: 'pdf' });
+        expect(pdf.status).toBe(200);
+        const text = await extractText(new Uint8Array(await pdf.arrayBuffer()), 'application/pdf');
+        expect(text).toContain(sampleResume.experience[0].highlights[0]);
+        expect(text).toContain(sampleResume.education[0].institution);
+        expect(text).not.toContain(corrected);
+      } finally {
+        await shutdownBrowserPool();
+      }
+    }
+  }, 30_000);
 
   it('updates saved system templates and previews legacy documents without template IDs', async () => {
     expect((await request('/api/resumes/templates/resume')).status).toBe(200);

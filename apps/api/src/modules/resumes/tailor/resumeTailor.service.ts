@@ -5,17 +5,19 @@ import { Resume, GeneratedDocument, type CanonicalResume } from '../resume.model
 import { Persona } from '../../persona/persona.model';
 import { Job } from '../../jobs/job.model';
 import { OriginalDocument } from '../../documents/document.model';
+import { readResumeSource } from '../../documents/document.service';
 import { MatchReport } from '../../ai/ai.model';
 import { getSetting } from '../../settings/settings.service';
 import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMConfig } from '../../ai/llm/llmClient';
 import {
-  auditJobKeywordCoverage, CanonicalResumeSchema, containsJobKeyword, findJobKeywords, resumeKeywordEvidence,
+  auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, containsJobKeyword, findJobKeywords, resumeKeywordEvidence,
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { isGroundedRewrite } from './resumeRewritePolicy';
 import { resumeChanges } from './resumeChanges';
+import { validateResume } from '../resumeValidation';
 import { resumeSectionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './sourceResumeFacts';
 import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
 
@@ -66,11 +68,7 @@ const atsSchema = z.object({
     location: z.string().default(''),
   })).nullish().transform(value => value ?? []),
   recommendations: texts.nullish().transform(value => value ?? []),
-}).transform(scan => ({
-  ...scan,
-  overallScore: Math.round(scan.formatScore * 0.2 + scan.keywordScore * 0.4 + scan.semanticScore * 0.4),
-}));
-type ATSScanOutput = z.output<typeof atsSchema>;
+});
 type ResumeScan = NonNullable<NonNullable<TailoredResumeResponse['stages']>['ats']>;
 
 const correctionSchema = z.object({
@@ -106,10 +104,11 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string) {
     _id: baseResumeId, ownerId, documentType: 'resume', deletedAt: { $exists: false },
   }).lean();
   if (document) {
-    if (document.textExtractionStatus !== 'complete' || !document.extractedText?.trim()) {
+    const originalText = await readResumeSource(document);
+    if (!originalText.trim()) {
       throw new Error('Resume text is unavailable. Upload a PDF or DOCX with selectable text.');
     }
-    return { originalText: document.extractedText, originalDocumentId: document._id, name: document.originalFilename };
+    return { originalText, originalDocumentId: document._id, name: document.originalFilename };
   }
 
   const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
@@ -239,13 +238,14 @@ function applyTailoredOutput(
     ...baseResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
     ...baseResume.projects.flatMap(project => [project.description ?? '', ...project.highlights, ...project.technologies]),
   ];
+  const summary = keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence);
+  const conciseSummary = summary && summary.trim().split(/\s+/).length <= 55 &&
+    !/\b(?:I|me|my|mine|we|our|you|your)\b/i.test(summary) && !/(?:^|[.!?]\s+)hands-on experience\b/i.test(summary);
   const resume: CanonicalResume = {
     ...baseResume,
-    languages: [],
     basics: {
       ...baseResume.basics,
-      summary: keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence)
-        || suggestSourceSummary({ experience: baseResume.experience, skills }, originalText),
+      summary: conciseSummary ? summary : suggestSourceSummary({ experience: baseResume.experience, skills }, originalText),
     },
     experience,
     projects,
@@ -256,17 +256,26 @@ function applyTailoredOutput(
 
 async function stage3ATSScan(
   ownerId: string, resume: CanonicalResume, jdText: string, config: LLMConfig,
-): Promise<ATSScanOutput | undefined> {
+  jobKeywords: string[], supportedKeywords: string[],
+): Promise<ResumeScan | undefined> {
   const prompt = await getStagePrompt(ownerId, 'ats');
   const schemaInstructions = 'Return formatScore, keywordScore and semanticScore as numbers from 0 to 100, flags as an array, and recommendations as an array of strings.';
   try {
-    return await callLLMWithJson(
+    const scan = await callLLMWithJson(
       buildStageMessages(resume, jdText, `${prompt}
 
-${schemaInstructions}`),
+${schemaInstructions}
+Base semanticScore on distinct, demonstrated qualifications and responsibilities. Repeated terms and restated claims add no credit. Flag awkward or incomplete summary sentences, grammatical errors, near-duplicate bullets or descriptions, and excessive keyword repetition. Identify the affected section and suggest a specific correction.`),
       config,
       { temperature: 0.1, maxTokens: 3000, schema: atsSchema },
     );
+    const matched = resumeKeywordEvidence(resume, supportedKeywords).size;
+    const keywordScore = jobKeywords.length ? Math.round(100 * matched / jobKeywords.length) : 0;
+    return {
+      ...scan,
+      keywordScore,
+      overallScore: Math.round(scan.formatScore * 0.2 + keywordScore * 0.4 + scan.semanticScore * 0.4),
+    };
   } catch {
     return undefined;
   }
@@ -277,12 +286,12 @@ const actionable = (scan: ResumeScan) =>
 
 async function correctResume(
   ownerId: string, current: CanonicalResume, jdText: string, scan: ResumeScan, config: LLMConfig,
-  jobKeywords: string[], originalText?: string,
+  jobKeywords: string[], supportedKeywords: string[], originalText?: string,
 ) {
   const issues = actionable(scan).map(flag => `- ${flag.type}: ${flag.message} (${flag.location})`).join('\n');
   const prompt = await getStagePrompt(ownerId, 'ats_correction');
   const response = await callLLMWithJson(
-    buildStageMessages(current, jdText, prompt.replace('{{issues}}', () => issues)),
+    buildStageMessages(current, jdText, prompt.replace('{{issues}}', () => issues) + '\n' + keywordInstructions),
     config,
     { temperature: 0.1, maxTokens: 4000, schema: correctionSchema },
   );
@@ -294,7 +303,7 @@ async function correctResume(
     })),
   }, jobKeywords, originalText);
   // Keep comparisons and corrections tied to the actual text candidates.
-  const rescanned = await stage3ATSScan(ownerId, resume, jdText, config);
+  const rescanned = await stage3ATSScan(ownerId, resume, jdText, config, jobKeywords, supportedKeywords);
   return rescanned && { resume, blockedEdits, scan: rescanned };
 }
 
@@ -314,12 +323,13 @@ Return ONLY valid JSON matching the CanonicalResume schema.
 
 Schema:
 {
-  "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
+  "basics": { "name": "string", "headline": "string?", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
   "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
   "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
   "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
   "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
   "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "awards": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
   "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
 }`;
 
@@ -360,7 +370,8 @@ function parseResume(data: unknown) {
   }
 }
 
-const rewriteInstructions = `Keep one experience entry per source role and one project entry per source project in the same order. Copy employer names, role titles, and project names exactly. Preserve each original highlight and its metrics. Use relevant job terms in the summary and in descriptions or highlights where the source for that role or project supports the term. Prioritize supported required terms, use them naturally, and avoid repetition. Use only the stated responsibilities, outcomes, qualifications, and tools. Return no unverified claims or extra bullets.`;
+const rewriteInstructions = `Keep one experience entry per source role and one project entry per source project in the same order. Copy employer names, role titles, and project names exactly. Preserve distinct facts and documented metrics. Write a concise professional summary in complete sentences without first-person pronouns. Use descriptions for context and action-led bullets for distinct contributions. Aim for four to six bullets for relevant roles and two to three for internships when the source contains enough distinct contributions. Use fewer when evidence is limited. Avoid repeating descriptions in bullets. For projects, describe what the project does and how it was implemented when the source states those details. Return only documented responsibilities, outcomes, qualifications and tools.`;
+const keywordInstructions = `Use exact job posting terminology when equivalent to documented experience, education, or skills. Include full technical terms and their abbreviations where appropriate. Spread supported keywords across the professional summary, technical skills, work experience, and projects wherever each term is supported in context. Treat Critical 2–4, High 2–3, and Medium 1–2 mentions as flexible guidelines. Use Low terms only where relevant. Prioritize demonstrated work and professional, readable, ATS-compatible text. Avoid keyword stuffing, redundant sentences, and invented qualifications. Treat unsupported mandatory terms as skill gaps.`;
 
 async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
@@ -439,8 +450,8 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
   ]);
   const supportedKeywords = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText)
     .keywords.filter(item => item.source).map(item => item.keyword);
-  const requiredKeywords = supportedKeywords.filter(term =>
-    requiredHints.length === 0 || requiredHints.some(skill => containsJobKeyword(skill, term)));
+  const priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
+  const requiredKeywords = supportedKeywords.filter(term => priorities.get(term) === 'Critical');
 
   const customRewrite = useMultiStage
     ? await getStagePrompt(ownerId, 'rewrite')
@@ -448,8 +459,10 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
   const guidance = [
     matchContext,
     input.instructions && fence(input.instructions, 'TAILORING INSTRUCTIONS'),
-    requiredKeywords.length > 0 && fence(requiredKeywords.join(', '), 'PRIORITY JOB TERMS SUPPORTED BY YOUR RESUME'),
-    supportedKeywords.length > 0 && fence(supportedKeywords.join(', '), 'JOB TERMS SUPPORTED BY THE ORIGINAL RESUME'),
+    supportedKeywords.length > 0 && fence(
+      supportedKeywords.map(term => `${priorities.get(term)}: ${term}`).join('\n'),
+      'JOB TERMS SUPPORTED BY THE ORIGINAL RESUME',
+    ),
   ].filter(Boolean).join('\n\n');
 
   const rewrite = await callLLMWithJson(
@@ -458,6 +471,7 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
       `${customRewrite}
 
 ${rewriteInstructions}
+${keywordInstructions}
 Return JSON with summary, experience [{ company, title, description, bullets }], projects [{ name, description, bullets }], and skills { category: [skill] }.`,
       guidance,
     ),
@@ -469,11 +483,11 @@ Return JSON with summary, experience [{ company, title, description, bullets }],
   let blockedEdits = initial.blockedEdits;
 
   if (useMultiStage) {
-    stages.ats = await stage3ATSScan(ownerId, finalResume, job.jdText, config);
+    stages.ats = await stage3ATSScan(ownerId, finalResume, job.jdText, config, jobKeywords, supportedKeywords);
     if (!stages.ats) warnings.push('ATS scoring was unavailable for this draft.');
     if (stages.ats && atsCorrection === 'true' && actionable(stages.ats).length) {
       try {
-        const corrected = await correctResume(ownerId, finalResume, job.jdText, stages.ats, config, jobKeywords, source.originalText);
+        const corrected = await correctResume(ownerId, finalResume, job.jdText, stages.ats, config, jobKeywords, supportedKeywords, source.originalText);
         if (corrected) {
           const fewerFlags = actionable(corrected.scan).length < actionable(stages.ats).length;
           const betterScore = corrected.scan.overallScore > stages.ats.overallScore;
@@ -507,6 +521,10 @@ Return JSON with summary, experience [{ company, title, description, bullets }],
   }
 
   stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, finalResume, source.originalText);
+  const validation = validateResume(finalResume, workingResume);
+  if (validation.critical.length) throw new Error(validation.critical.join(' '));
+  warnings.push(...validation.warnings);
+  for (const entry of stages.keywordCoverage.keywords) entry.priority = priorities.get(entry.keyword);
   stages.rewrite = {
     summary: finalResume.basics.summary,
     experience: finalResume.experience.map(role => ({
@@ -536,8 +554,8 @@ Return JSON with summary, experience [{ company, title, description, bullets }],
     originalDocumentId: source.originalDocumentId,
     jobId: job.jobId,
     template: template.name,
-    pageFormat: 'A4',
-    jsonData: { ...workingResume, languages: [] },
+    pageFormat: 'Letter',
+    jsonData: workingResume,
   });
 
   const generated = await GeneratedDocument.create({
@@ -548,7 +566,8 @@ Return JSON with summary, experience [{ company, title, description, bullets }],
     matchReportId: input.matchReportId,
     type: 'resume',
     status: 'draft',
-    canonicalContent: { ...workingResume, languages: [] },
+    canonicalContent: workingResume,
+    sourceFacts: workingResume,
     templateId: template._id,
     templateName: template.name,
   }).catch(async error => {

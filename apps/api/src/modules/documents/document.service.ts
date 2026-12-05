@@ -17,13 +17,18 @@ function countWords(text: string): number {
  * the build plan calls out).
  */
 const pdfParseModule = require('pdf-parse');
-const pdfParse: (buffer: Buffer | Uint8Array) => Promise<{ text: string; info?: unknown; metadata?: unknown }> =
+type PdfPage = {
+  getTextContent(): Promise<{ items: Array<{ str: string; transform: number[]; width: number; height: number }> }>;
+  getAnnotations(): Promise<Array<{ subtype: string; url?: string; rect: number[] }>>;
+};
+const pdfParse: (buffer: Uint8Array, options: { pagerender: (page: PdfPage) => Promise<string> }) => Promise<{ text: string }> =
   typeof pdfParseModule === 'function'
     ? pdfParseModule
     : (pdfParseModule as { default?: unknown }).default ?? ((() => { throw new Error('pdf-parse did not export a function'); })());
 
 const mammothModule = require('mammoth');
 const mammoth = mammothModule as { extractRawText: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
+const extractionVersion = 2;
 
 function checksumBuffer(buffer: Buffer): string {
   return createHash('md5').update(buffer).digest('hex');
@@ -63,7 +68,7 @@ export async function uploadDocument(
   const checksum = checksumBuffer(file.buffer);
   const bucket = getBucket();
 
-  console.log(`[DOCUMENTS] Upload: owner=${ownerId} file="${file.originalname}" type=${documentType} size=${file.size} mime=${file.mimetype} checksum=${checksum}`);
+  console.log(`[DOCUMENTS] Upload: type=${documentType} size=${file.size}`);
 
   // Upload original bytes to GridFS.
   const uploadStream = bucket.openUploadStream(file.originalname, {
@@ -106,6 +111,7 @@ export async function uploadDocument(
     existing.size = file.size;
     existing.textExtractionStatus = 'pending';
     existing.extractedText = undefined;
+    existing.extractionVersion = undefined;
     existing.deletedAt = undefined;
     document = await existing.save();
     console.log(`[DOCUMENTS] Versioned: docId=${document._id} version=${document.version} (archived previous)`);
@@ -140,13 +146,14 @@ export async function uploadDocument(
       status = 'missing';
       console.log(`[DOCUMENTS] Extraction EMPTY: docId=${document._id} no text extracted`);
     }
-  } catch (err) {
+  } catch {
     status = 'failed';
-    console.error(`[DOCUMENTS] Extraction FAILED: docId=${document._id} error=${err instanceof Error ? err.message : String(err)}`);
+    console.error(`[DOCUMENTS] Extraction failed: docId=${document._id}`);
   }
 
   document.textExtractionStatus = status;
   document.extractedText = extractedText;
+  if (status === 'complete') document.extractionVersion = extractionVersion;
   await document.save();
 
   const words = extractedText ? countWords(extractedText) : 0;
@@ -158,7 +165,7 @@ export async function uploadDocument(
  * Extract text from PDF or DOCX. Returns empty string when nothing extractable.
  * Also detects type from filename extension as fallback for clients sending octet-stream.
  */
-async function extractText(buffer: Uint8Array, mimeType: string, filename?: string): Promise<string> {
+export async function extractText(buffer: Uint8Array, mimeType: string, filename?: string): Promise<string> {
   // Detect type from extension if mime is generic
   let effectiveMime = mimeType;
   if (mimeType === 'application/octet-stream' && filename) {
@@ -170,7 +177,27 @@ async function extractText(buffer: Uint8Array, mimeType: string, filename?: stri
 
   console.log(`[DOCUMENTS] extractText start: mime=${effectiveMime} bytes=${buffer.length}`);
   if (effectiveMime === 'application/pdf') {
-    const result = await pdfParse(buffer);
+    const result = await pdfParse(buffer, { pagerender: async page => {
+      const { items } = await page.getTextContent();
+      const annotations = await page.getAnnotations().catch(() => []);
+      const lines: Array<{ y: number; text: string; links: Set<string> }> = [];
+      const unplaced = new Set<string>();
+      for (const item of items) {
+        const y = item.transform[5];
+        const previous = lines[lines.length - 1];
+        if (previous?.y === y) previous.text += item.str;
+        else lines.push({ y, text: item.str, links: new Set() });
+      }
+      for (const annotation of annotations) {
+        const { url, rect } = annotation;
+        if (annotation.subtype !== 'Link' || !url || !/^(?:https?:\/\/|mailto:)/i.test(url) || !rect) continue;
+        const target = lines.find(line => line.y >= rect[1] - 2 && line.y <= rect[3] + 2);
+        if (target) target.links.add(url);
+        else unplaced.add(url);
+      }
+      return [...lines.map(line => [line.text, ...[...line.links].filter(url => !line.text.includes(url))].join(' ')),
+        ...unplaced].join('\n');
+    } });
     const text = result.text ?? '';
     console.log(`[DOCUMENTS] extractText PDF done: chars=${text.length}`);
     return text;
@@ -186,6 +213,25 @@ async function extractText(buffer: Uint8Array, mimeType: string, filename?: stri
   }
   console.log(`[DOCUMENTS] extractText unsupported mime: ${effectiveMime}`);
   return '';
+}
+
+/** Read legacy PDFs from their immutable original to recover annotations before tailoring. */
+export async function readResumeSource(document: Pick<OriginalDocumentDoc,
+  '_id' | 'gridFsFileId' | 'mimeType' | 'originalFilename' | 'extractedText' | 'extractionVersion'>): Promise<string> {
+  const saved = document.extractedText ?? '';
+  if (document.extractionVersion === extractionVersion ||
+    (document.mimeType !== 'application/pdf' && !document.originalFilename.toLowerCase().endsWith('.pdf'))) return saved;
+  try {
+    const chunks: Buffer[] = [];
+    for await (const chunk of getBucket().openDownloadStream(document.gridFsFileId)) chunks.push(chunk);
+    const text = await extractText(Uint8Array.from(Buffer.concat(chunks)), 'application/pdf');
+    if (!text.trim()) return saved;
+    await OriginalDocument.updateOne({ _id: document._id, gridFsFileId: document.gridFsFileId },
+      { $set: { extractedText: text, extractionVersion, textExtractionStatus: 'complete' } });
+    return text;
+  } catch {
+    return saved;
+  }
 }
 
 /**

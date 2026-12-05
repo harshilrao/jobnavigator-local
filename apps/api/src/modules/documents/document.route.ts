@@ -28,7 +28,6 @@ const upload = multer({
     const ext = file.originalname.toLowerCase().slice(file.originalname.lastIndexOf('.'));
     const mimeOk = allowedMimes.includes(file.mimetype);
     const extOk = allowedExts.includes(ext);
-    console.log(`[DOCUMENTS ROUTE] fileFilter: fieldname=${file.fieldname} originalname=${file.originalname} mimetype=${file.mimetype} ext=${ext} mimeOk=${mimeOk} extOk=${extOk}`);
     if (!mimeOk && !extOk) {
       return cb(new Error(`Only PDF and DOCX files are allowed (received: ${file.mimetype}, ext: ${ext})`));
     }
@@ -55,7 +54,6 @@ documentsRouter.post(
   requireAuth,
   upload.single('file'),
   async (req, res, next) => {
-    console.log(`[DOCUMENTS ROUTE] Upload request received: user=${(req as AuthenticatedRequest).user?.id} file=${req.file?.originalname} type=${req.query.type}`);
     try {
       if (!req.file) {
         const err: Error & { statusCode?: number } = new Error('No file uploaded');

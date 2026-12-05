@@ -1,12 +1,35 @@
 import type { CanonicalResume } from '@/lib/api';
+import { experienceHeading } from '@jobnavigator/shared';
+import { ResumeSkillGroups } from './ResumeSkillGroups';
 
 type Props = {
   resume: CanonicalResume;
+  original?: CanonicalResume;
   disabled: boolean;
   onChange: (resume: CanonicalResume) => void;
+  onPolish: (targetId: string) => void;
 };
 
 const control = 'w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-600';
+const polish = 'rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-indigo-700 dark:border-slate-600 dark:text-indigo-300';
+
+function PolishPoints({ prefix, highlights, description, onPolish }: {
+  prefix: string; highlights: string[]; description?: string; onPolish: Props['onPolish'];
+}) {
+  const points = highlights.flatMap((bullet, index) => bullet.trim() ? [{ bullet, index }] : []);
+  return (
+    <div className="flex flex-wrap gap-2">
+      {(description?.trim() || points.length > 0) && (
+        <button type="button" className={polish} onClick={() => onPolish(prefix + ':whole')}>Polish whole entry</button>
+      )}
+      {description?.trim() && <button type="button" className={polish} onClick={() => onPolish(prefix + ':description')}>Humanize description</button>}
+      {points.map(({ bullet, index }) => (
+        <button type="button" className={polish} key={index} title={bullet}
+          onClick={() => onPolish(prefix + ':' + index)}>Humanize bullet {index + 1}</button>
+      ))}
+    </div>
+  );
+}
 
 function Field({ label, value, onChange, rows }: {
   label: string;
@@ -25,7 +48,7 @@ function Field({ label, value, onChange, rows }: {
   );
 }
 
-export function ResumeEditor({ resume, disabled, onChange }: Props) {
+export function ResumeEditor({ resume, original, disabled, onChange, onPolish }: Props) {
   const setBasic = (key: keyof CanonicalResume['basics'], value: string) => {
     onChange({ ...resume, basics: { ...resume.basics, [key]: value } });
   };
@@ -37,7 +60,7 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
   };
   const basicFields = [
     ['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['location', 'Location'],
-    ['linkedin', 'LinkedIn URL'], ['github', 'GitHub URL'], ['website', 'Website URL'],
+    ['headline', 'Professional headline'], ['linkedin', 'LinkedIn URL'], ['github', 'GitHub URL'], ['website', 'Website URL'],
   ] as const;
 
   return (
@@ -51,9 +74,12 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
           ))}
         </div>
       </details>
+      {resume.experience.some(role => role.description?.trim() || role.highlights.some(bullet => bullet.trim())) && (
+        <button type="button" className={polish} onClick={() => onPolish('experience:all')}>Polish Experience</button>
+      )}
       {resume.experience.map((role, index) => (
         <details key={index} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-          <summary className="cursor-pointer font-medium">{role.title || 'Work experience'}{role.company && ' · ' + role.company}</summary>
+          <summary className="cursor-pointer font-medium">{Object.values(experienceHeading(role.title, role.company)).filter(Boolean).join(', ') || 'Work experience'}</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <Field label="Job title" value={role.title} onChange={title => setRole(index, { title })} />
             <Field label="Employer" value={role.company} onChange={company => setRole(index, { company })} />
@@ -71,12 +97,16 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
               onChange={value => setRole(index, { highlights: value.split('\n') })} />
             <Field label="Technologies, one per line" value={role.technologies.join('\n')} rows={3}
               onChange={value => setRole(index, { technologies: value.split('\n') })} />
+            <PolishPoints prefix={`experience:${index}`} description={role.description} highlights={role.highlights} onPolish={onPolish} />
           </div>
         </details>
       ))}
       <section className="space-y-3" aria-labelledby="resume-projects">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 id="resume-projects" className="font-medium">Projects</h4>
+          {resume.projects.some(project => project.description.trim() || project.highlights.some(bullet => bullet.trim())) && (
+            <button type="button" className={polish} onClick={() => onPolish('projects:all')}>Polish Projects</button>
+          )}
           <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
             onClick={() => onChange({
               ...resume, projects: [...resume.projects, { name: '', description: '', highlights: [], technologies: [] }],
@@ -100,12 +130,13 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
                 <Field label="Technologies, one per line" value={project.technologies.join('\n')} rows={3}
                   onChange={value => edit({ technologies: value.split('\n') })} />
                 <Field label="Project URL" value={project.url} onChange={url => edit({ url })} />
+                <PolishPoints prefix={`projects:${index}`} description={project.description} highlights={project.highlights} onPolish={onPolish} />
               </div>
             </details>
           );
         })}
       </section>
-      <details open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+      <details id="resume-skills-editor" open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
         <summary className="cursor-pointer font-medium">Skills</summary>
         <div className="mt-3">
           <Field label="Skills, one per line" value={resume.skills.map(skill => skill.name).join('\n')} rows={5}
@@ -113,24 +144,47 @@ export function ResumeEditor({ resume, disabled, onChange }: Props) {
               ...resume,
               skills: value.split('\n').map(name => resume.skills.find(skill => skill.name === name) ?? { name }),
             })} />
+          {original && (
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div><p className="mb-2 text-xs font-semibold uppercase">Original skills</p><ResumeSkillGroups skills={original.skills} /></div>
+              <div><p className="mb-2 text-xs font-semibold uppercase">Skills in draft</p><ResumeSkillGroups skills={resume.skills} baseline={original.skills} /></div>
+            </div>
+          )}
         </div>
       </details>
-      {resume.education.map((entry, index) => {
-        const edit = (patch: Partial<typeof entry>) => onChange({
-          ...resume, education: resume.education.map((item, position) => position === index ? { ...item, ...patch } : item),
-        });
-        return (
-          <details key={index} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-            <summary className="cursor-pointer font-medium">Education · {entry.institution}</summary>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <Field label="Institution" value={entry.institution} onChange={institution => edit({ institution })} />
-              <Field label="Degree" value={entry.degree} onChange={degree => edit({ degree })} />
-              <Field label="Field of study" value={entry.fieldOfStudy} onChange={fieldOfStudy => edit({ fieldOfStudy })} />
-              <Field label="Graduation date" value={entry.endDate} onChange={endDate => edit({ endDate })} />
-            </div>
-          </details>
-        );
-      })}
+      <section className="space-y-3" aria-labelledby="resume-education">
+        <div className="flex items-center justify-between gap-2">
+          <h4 id="resume-education" className="font-medium">Education</h4>
+          {resume.education.some(entry => entry.highlights.some(bullet => bullet.trim())) && (
+            <button type="button" className={polish} onClick={() => onPolish('education:all')}>Polish Education</button>
+          )}
+          <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
+            onClick={() => onChange({ ...resume, education: [...resume.education, { institution: '', degree: '', highlights: [] }] })}>
+            Add education
+          </button>
+        </div>
+        {resume.education.map((entry, index) => {
+          const edit = (patch: Partial<typeof entry>) => onChange({
+            ...resume, education: resume.education.map((item, position) => position === index ? { ...item, ...patch } : item),
+          });
+          return (
+            <details key={index} open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+              <summary className="cursor-pointer font-medium">{entry.institution || 'New education entry'}</summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <Field label="Institution" value={entry.institution} onChange={institution => edit({ institution })} />
+                <Field label="Degree" value={entry.degree} onChange={degree => edit({ degree })} />
+                <Field label="Field of study" value={entry.fieldOfStudy} onChange={fieldOfStudy => edit({ fieldOfStudy })} />
+                <Field label="Graduation date" value={entry.endDate} onChange={endDate => edit({ endDate })} />
+              </div>
+              <div className="mt-3 space-y-3">
+                <Field label="Education highlights, one per line" value={entry.highlights.join('\n')} rows={3}
+                  onChange={value => edit({ highlights: value.split('\n') })} />
+                <PolishPoints prefix={`education:${index}`} highlights={entry.highlights} onPolish={onPolish} />
+              </div>
+            </details>
+          );
+        })}
+      </section>
     </fieldset>
   );
 }

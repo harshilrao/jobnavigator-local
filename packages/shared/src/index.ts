@@ -106,7 +106,8 @@ export type {
   CoverLetterTemplateView,
 } from './resumes';
 
-export { renderDocumentTemplate } from './documentTemplate';
+export { renderDocumentTemplate, roleTitle, experienceHeading } from './documentTemplate';
+export { resumeText, resumeSummary, resumeEntry, resumeExperienceEntry, removeResumeHighlight, uniqueResumeSkills, groupResumeSkills } from './resumePresentation';
 export {
   ApplicationStatusSchema,
   ApplicationDraftSchema,
@@ -126,7 +127,9 @@ export {
 
 export {
   auditJobKeywordCoverage,
+  classifyJobKeywords,
   containsJobKeyword,
+  jobKeywordSpellings,
   findJobKeywords,
   resumeKeywordEvidence,
   type JobKeywordCoverage,

@@ -1,7 +1,70 @@
-import { auditJobKeywordCoverage, CanonicalResumeSchema, findJobKeywords, resumeKeywordEvidence } from '@jobnavigator/shared';
+import { auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, resumeEntry, resumeKeywordEvidence } from '@jobnavigator/shared';
 import { describe, expect, it } from 'vitest';
 import { isGroundedRewrite } from '../src/modules/resumes/tailor/resumeRewritePolicy';
 import { sourceResumeFacts, suggestSourceSummary } from '../src/modules/resumes/tailor/sourceResumeFacts';
+
+it('retains colleges documented in the education section when the model misses them', () => {
+  const parsed = CanonicalResumeSchema.parse({
+    basics: { name: 'Morgan Chen' }, education: [{ degree: 'Diploma', institution: 'Humber College' }],
+  });
+  const resume = sourceResumeFacts(parsed, 'Education\nHumber College\nConestoga College\nSAL College of Engineering\nSkills\nGit');
+  expect(resume.education).toMatchObject([
+    { institution: 'Humber College', degree: 'Diploma' },
+    { institution: 'Conestoga College', degree: '' },
+    { institution: 'SAL College of Engineering', degree: '' },
+  ]);
+});
+
+it('restores the institution when extraction copied the degree into both fields', () => {
+  const parsed = CanonicalResumeSchema.parse({
+    basics: { name: 'Sample Candidate' },
+    education: [{ degree: 'Diploma in Computing', institution: 'Diploma in Computing', endDate: '2024' }],
+  });
+  const resume = sourceResumeFacts(parsed, 'Education\nExample College\nDiploma in Computing\n2024');
+  expect(resume.education).toMatchObject([
+    { institution: 'Example College', degree: 'Diploma in Computing', endDate: '2024' },
+  ]);
+});
+
+it('recovers inline schools, the headline, the project URL, and recognition from the original layout', () => {
+  const parsed = CanonicalResumeSchema.parse({
+    basics: { name: 'Sample Candidate' },
+    projects: [{ name: 'i-Bill', description: 'Built a billing application.' }],
+    education: [{
+      degree: 'Postgraduate Diploma',
+      fieldOfStudy: 'Cloud Computing',
+      institution: 'Postgraduate Diploma in Cloud Computing',
+    }],
+  });
+  const resume = sourceResumeFacts(parsed, [
+    'Sample Candidate',
+    'Salesforce Developer',
+    'Project',
+    'i-Bill, Billing Application / https://github.com/example/i-bill',
+    'Education',
+    'Postgraduate Diploma in Cloud Computing, Humber College',
+    'Postgraduate Diploma in Computer Application Development, Conestoga College',
+    'Bachelor of Engineering in Information Technology, SAL College of Engineering',
+    'Recognition',
+    'Smart India Hackathon, Zonal-Level Selection',
+    'SAL College of Engineering / May 2020',
+  ].join('\n'));
+  expect(resume.basics.headline).toBe('Salesforce Developer');
+  expect(resume.education.map(entry => entry.institution)).toEqual(['Humber College', 'Conestoga College', 'SAL College of Engineering']);
+  expect(resume.projects[0].url).toBe('https://github.com/example/i-bill');
+  expect(resume.awards).toEqual([{ name: 'Smart India Hackathon, Zonal-Level Selection', issuer: 'SAL College of Engineering', date: 'May 2020' }]);
+});
+
+it('keeps distinct contributions and avoids repeating facts already stated in the description', () => {
+  const entry = resumeEntry({
+    description: 'Built a paperless billing application for internal users with TypeScript.',
+    highlights: ['Built a paperless billing application.', 'Built a billing application for 20 users.'],
+    technologies: ['TypeScript', 'LWC', 'Lightning Web Components (LWC)'],
+  });
+  expect(entry.highlights).toEqual(['Built a billing application for 20 users.']);
+  expect(entry.technologies).toEqual(['TypeScript', 'LWC']);
+  expect(entry.additionalTechnologies).toEqual(['LWC']);
+});
 
 it('recovers named entries under an uploaded Projects heading when extraction omits them', () => {
   const resume = CanonicalResumeSchema.parse({ basics: { name: 'Morgan Chen' } });
@@ -31,7 +94,7 @@ it('recovers an uploaded summary and uses documented facts for a fallback sugges
   expect(suggestSourceSummary(resume, 'Skills\nTypeScript')).toBe('Skills include TypeScript.');
 });
 
-it('keeps academic entries under education and moves source honors into certifications', () => {
+it('keeps academic entries under education and shows documented honors separately', () => {
   const resume = CanonicalResumeSchema.parse({
     basics: { name: 'Morgan Chen' },
     education: [{ degree: 'Dean’s List', institution: 'Sample University' }],
@@ -45,10 +108,22 @@ it('keeps academic entries under education and moves source honors into certific
     'Certifications', 'First Aid Certificate, Sample University',
   ].join('\n'));
   expect(facts.education.map(entry => entry.degree)).toEqual(['Bachelor of Science']);
-  expect(facts.certifications.map(entry => entry.name)).toEqual(['First Aid Certificate', 'Dean’s List']);
+  expect(facts.certifications.map(entry => entry.name)).toEqual(['First Aid Certificate']);
+  expect(facts.awards?.map(entry => entry.name)).toEqual(['Dean’s List']);
 });
 
 describe('Job keyword coverage', () => {
+  it('classifies distinct terms by posting priority and recognizes abbreviations', () => {
+    const posting = 'Required skills:\n- AWS (Amazon Web Services)\nPreferred qualifications:\n- Python\nResponsibilities:\n- Use SQL\nNice to have:\n- Docker';
+    const terms = findJobKeywords(posting);
+    expect(Object.fromEntries(classifyJobKeywords(posting, terms))).toEqual({
+      AWS: 'Critical',
+      Docker: 'Low',
+      Python: 'High',
+      SQL: 'Medium',
+    });
+  });
+
   it('uses complete terms and recognizes common equivalents', () => {
     const posting = 'Build in JavaScript and C++ with Amazon Web Services, Postgres, and .NET. Help our team go faster.';
     const keywords = findJobKeywords(posting, ['Java', 'C', 'Go', 'Python', 'aws']);

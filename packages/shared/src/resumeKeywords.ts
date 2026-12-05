@@ -21,14 +21,17 @@ export interface JobKeywordCoverage {
     keyword: string;
     source: KeywordEvidence | null;
     draft: KeywordEvidence | null;
+    priority?: JobKeywordPriority;
   }>;
 }
+
+export type JobKeywordPriority = 'Critical' | 'High' | 'Medium' | 'Low';
 
 const skillNames = [
   'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
   'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
   'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
-  'Data engineering', 'Data modeling', 'Data science', 'Django', 'Docker', 'Elasticsearch', 'ETL', 'Excel',
+  'Data engineering', 'Data modeling', 'Data science', 'Django', 'Docker', 'Elasticsearch', 'Excel',
   'Financial analysis', 'Financial reporting', 'Flask', 'Forecasting', 'GAAP', 'Git', 'GitHub', 'GitLab',
   'GraphQL', 'HIPAA', 'HubSpot', 'IFRS', 'Inventory management', 'Java', 'JavaScript', 'Jenkins', 'Jest', 'Jira',
   'Kafka', 'Kanban', 'Kotlin', 'Linux', 'Machine learning', 'MongoDB', 'MySQL',
@@ -41,6 +44,7 @@ const skillNames = [
 
 const equivalents = [
   ['AWS', 'Amazon Web Services'],
+  ['ETL', 'extract transform load'],
   ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
   ['CRM', 'customer relationship management'],
   ['Customer service', 'customer support'],
@@ -48,6 +52,7 @@ const equivalents = [
   ['Google Cloud', 'GCP', 'Google Cloud Platform'],
   ['Go', 'Golang', 'Go programming', 'Go language'],
   ['Kubernetes', 'K8s'],
+  ['Lightning Web Components', 'LWC'],
   ['Microservices', 'Microservice'],
   ['Microsoft Power BI', 'Power BI'],
   ['.NET', 'dotnet'],
@@ -70,6 +75,19 @@ const keywords = [...skillNames.map(name => [name]), ...equivalents].map(aliases
   aliases: aliases.map(key),
 }));
 const knownKeywords = new Map(keywords.flatMap(keyword => keyword.aliases.map(alias => [alias, keyword] as const)));
+
+export function jobKeywordSpellings(keyword: string): string[] {
+  const normalized = key(keyword);
+  const direct = knownKeywords.get(normalized)?.label;
+  if (direct) return equivalents.find(aliases => aliases[0] === direct) ?? [direct];
+  const pair = /^(.+?)\s*\(([^()]+)\)$/.exec(keyword.trim());
+  if (pair) {
+    const first = knownKeywords.get(key(pair[1]));
+    const second = knownKeywords.get(key(pair[2]));
+    if (first && first === second) return equivalents.find(aliases => aliases[0] === first.label) ?? [first.label];
+  }
+  return [keyword];
+}
 const ambiguousHints = new Set(['c', 'r', 'ai', 'go', 'rest', 'skills', 'experience', 'work', 'role', 'team']);
 
 function matchKey(textKey: string, keywordKey: string): boolean {
@@ -115,6 +133,37 @@ export function findJobKeywords(description: string, hints: string[] = []): stri
   }
   return [...new Map(detected.map(label => [key(label), label])).values()]
     .sort((left, right) => left.localeCompare(right));
+}
+
+const priorities: JobKeywordPriority[] = ['Critical', 'High', 'Medium', 'Low'];
+const priorityCues = [
+  /\b(?:required|mandatory|must have|must possess|minimum qualifications?|essential)\b/i,
+  /\b(?:preferred|strongly desired|highly desirable)\b/i,
+  /\b(?:responsibilities|duties|qualifications|requirements)\b/i,
+  /\b(?:nice to have|bonus|optional|a plus|an asset)\b/i,
+];
+
+export function classifyJobKeywords(description: string, terms: string[], required: string[] = []) {
+  let section = -1;
+  const passages = description.split(/\r?\n/).flatMap(line => {
+    const [heading, content] = line.trim().split(/:(.*)/s);
+    const headingPriority = priorityCues.findIndex(cue => cue.test(heading));
+    if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
+      /^(?:required skills|required qualifications|requirements|minimum qualifications|preferred skills|preferred qualifications|nice to have|responsibilities|duties)$/i.test(heading))) {
+      section = headingPriority;
+      line = content ?? '';
+    }
+    return line.split(/;|(?<=[.!?])\s+/).map(text => {
+      const cue = priorityCues.findIndex(pattern => pattern.test(text));
+      return { text, priority: cue === -1 ? (section === -1 ? 2 : section) : cue };
+    });
+  });
+  return new Map(terms.map(term => {
+    const matches = passages.filter(passage => containsJobKeyword(passage.text, term));
+    const priority = required.some(hint => containsJobKeyword(hint, term))
+      ? 0 : matches.reduce((best, passage) => Math.min(best, passage.priority), 3);
+    return [term, priorities[priority]] as const;
+  }));
 }
 
 function evidenceFields(resume: ResumeEvidenceFields): Array<{ section: string; value: string }> {

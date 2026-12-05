@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import type { CanonicalResume } from '../lib/api';
+import { ResumeSkillGroups } from './ResumeSkillGroups';
 
 interface ChangeItem {
   section: string;
@@ -15,12 +17,13 @@ interface DiffViewerProps {
   acceptedIndices: Set<number>;
   rejectedIndices: Set<number>;
   disabled?: boolean;
+  skillComparison?: { original: CanonicalResume['skills']; proposed: CanonicalResume['skills'] };
 }
 
 const buttonClass = 'rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium disabled:opacity-50 dark:border-slate-600';
 
 export function DiffViewer({
-  changes, onAcceptChange, onRejectChange, acceptedIndices, rejectedIndices, disabled,
+  changes, onAcceptChange, onRejectChange, acceptedIndices, rejectedIndices, disabled, skillComparison,
 }: DiffViewerProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const change = changes[selectedIndex];
@@ -34,6 +37,7 @@ export function DiffViewer({
   const heading = position
     ? `${section} ${Number(position[1]) + 1} · ${change.field.includes('highlights') ? 'Highlight' : 'Description'}`
     : section;
+  const skills = change.field === 'skills' ? skillComparison : undefined;
 
   return (
     <div className="space-y-4">
@@ -57,11 +61,11 @@ export function DiffViewer({
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-900">
             <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Original</h5>
-            <p className="whitespace-pre-wrap break-words text-sm">{change.original || '—'}</p>
+            {skills ? <ResumeSkillGroups skills={skills.original} /> : <p className="whitespace-pre-wrap break-words text-sm">{change.original || '—'}</p>}
           </div>
           <div className="min-w-0 rounded-lg bg-blue-50 p-3 dark:bg-blue-950/50">
             <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">Proposed</h5>
-            <p className="whitespace-pre-wrap break-words text-sm">{change.proposed || '—'}</p>
+            {skills ? <ResumeSkillGroups skills={skills.proposed} baseline={skills.original} /> : <p className="whitespace-pre-wrap break-words text-sm">{change.proposed || '—'}</p>}
           </div>
         </div>
         {change.reason && <p className="text-sm text-gray-600 dark:text-gray-300">{change.reason}</p>}

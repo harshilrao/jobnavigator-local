@@ -1,15 +1,16 @@
 import mongoose from 'mongoose';
-import { CanonicalResumeSchema, findJobKeywords, renderDocumentTemplate, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument } from '../documents/document.model';
 import { Job } from '../jobs/job.model';
 import { MatchReport } from '../ai/ai.model';
 import { getEnv } from '../../config/env';
 import { createProvider, type AIProvider, buildScoringMessages, sanitizeJDText, type MatchReportOutput } from '../ai/ai.provider';
-import { getBucket } from '../documents/document.service';
+import { getBucket, readResumeSource } from '../documents/document.service';
 import { getSetting, getAccountIdFromOwner } from '../settings/settings.service';
 import { SETTING_KEYS } from '../settings/settings.model';
 import { exportHtmlToPdf } from './pdfExport';
+import { ResumeIntegrityError, validateResume } from './resumeValidation';
 import { addTracerLinksToDocument } from './tracerLinks';
 import { resumeSectionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './tailor/sourceResumeFacts';
 import { isGroundedRewrite } from './tailor/resumeRewritePolicy';
@@ -384,12 +385,13 @@ export async function getDefaultCoverLetterTemplate(ownerId: string): Promise<Co
 
 /** Raw AI response type (all fields optional) */
 interface RawCanonicalResume {
-  basics?: { name?: string | null; email?: string | null; phone?: string | null; location?: string | null; linkedin?: string | null; github?: string | null; website?: string | null; summary?: string | null };
+  basics?: { name?: string | null; headline?: string | null; email?: string | null; phone?: string | null; location?: string | null; linkedin?: string | null; github?: string | null; website?: string | null; summary?: string | null };
   skills?: Array<{ name: string; category?: string | null; level?: string | null; evidence?: string | null }>;
   experience?: Array<{ company: string; title: string; location?: string | null; startDate?: string | null; endDate?: string | null; current?: boolean | null; description?: string | null; highlights?: string[] | null; technologies?: string[] | null }>;
   education?: Array<{ institution: string; degree: string; fieldOfStudy?: string | null; location?: string | null; startDate?: string | null; endDate?: string | null; gpa?: string | null; highlights?: string[] | null }>;
   projects?: Array<{ name: string; description?: string | null; highlights?: string[] | null; technologies?: string[] | null; url?: string | null }>;
   certifications?: Array<{ name: string; issuer: string; date?: string | null; url?: string | null }>;
+  awards?: CanonicalResume['awards'];
   languages?: Array<{ language: string; proficiency?: string | null }>;
 }
 
@@ -403,6 +405,7 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
   return {
     basics: {
       name: resume.basics?.name ?? '',
+      headline: nullableToUndefined(resume.basics?.headline),
       email: nullableToUndefined(resume.basics?.email),
       phone: nullableToUndefined(resume.basics?.phone),
       location: nullableToUndefined(resume.basics?.location),
@@ -446,6 +449,7 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
       date: nullableToUndefined(c.date),
       url: nullableToUndefined(c.url),
     })),
+    awards: resume.awards,
     languages: (resume.languages ?? []).map(l => ({
       language: l.language,
       proficiency: nullableToUndefined(l.proficiency) as any,
@@ -469,12 +473,13 @@ Return ONLY valid JSON matching the CanonicalResume schema.
 
 Schema:
 {
-  "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
+  "basics": { "name": "string", "headline": "string?", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
   "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
   "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
   "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
   "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
   "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "awards": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
   "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
 }`;
 
@@ -581,9 +586,11 @@ Propose a tailored resume. For each change, include: section, field, original (i
     ...canonicalResume.skills.map(skill => skill.name),
     ...canonicalResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
   ]) || suggestSourceSummary(canonicalResume, originalText);
-  const proposed = { ...canonicalResume, basics: { ...canonicalResume.basics, summary }, experience, languages: [] };
+  const proposed = { ...canonicalResume, basics: { ...canonicalResume.basics, summary }, experience };
   const changes = resumeChanges(canonicalResume, proposed);
-  const warnings = rawResult.warnings ?? [];
+  const validation = validateResume(proposed, canonicalResume);
+  if (validation.critical.length) throw new ResumeIntegrityError(validation.critical);
+  const warnings = [...(rawResult.warnings ?? []), ...validation.warnings];
   // Validate final result against strict schema
   const validated = TailoredResumeResponseSchema.parse({ canonicalResume: proposed, changes, warnings });
   return validated;
@@ -606,7 +613,7 @@ function getDocxPage(options: DocumentPageOptions) {
   const mmToTwips = (mm: number) => Math.round(mm * 1440 / 25.4);
   const margins = options.margins ?? { top: 20, right: 20, bottom: 20, left: 20 };
   return {
-    size: options.pageSize === 'Letter'
+    size: options.pageSize !== 'A4'
       ? { width: 12240, height: 15840 }
       : { width: mmToTwips(210), height: mmToTwips(297) },
     margin: {
@@ -618,7 +625,7 @@ function getDocxPage(options: DocumentPageOptions) {
 
 /** Export canonical resume to DOCX using the docx package */
 async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: DocumentPageOptions): Promise<Buffer> {
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } = await import('docx');
+  const { Document, Packer, Paragraph, TextRun, ExternalHyperlink, HeadingLevel, AlignmentType } = await import('docx');
 
   const children: import('docx').Paragraph[] = [];
 
@@ -635,7 +642,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
   // Helper to add a paragraph
   const addParagraph = (text: string, options?: { bold?: boolean; italics?: boolean; size?: number; spacingBefore?: number; spacingAfter?: number }) => {
     children.push(new Paragraph({
-      children: [new TextRun({ text, bold: options?.bold, italics: options?.italics, size: options?.size ?? 22 })],
+      children: [new TextRun({ text: resumeText(text), bold: options?.bold, italics: options?.italics, size: options?.size ?? 22 })],
       spacing: { before: options?.spacingBefore ?? 0, after: options?.spacingAfter ?? 120 },
     }));
   };
@@ -643,7 +650,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
   // Helper to add a bullet point
   const addBullet = (text: string, indentLevel = 0) => {
     children.push(new Paragraph({
-      children: [new TextRun({ text, size: 22 })],
+      children: [new TextRun({ text: resumeText(text), size: 22 })],
       bullet: { level: indentLevel },
       spacing: { before: 20, after: 35 },
       indent: { left: 720 + indentLevel * 360, hanging: 360 },
@@ -653,45 +660,58 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
   // Name
   if (canonical.basics.name) {
     children.push(new Paragraph({
-      children: [new TextRun({ text: canonical.basics.name, bold: true, size: 36 })],
+      children: [new TextRun({ text: resumeText(canonical.basics.name), bold: true, size: 36 })],
       alignment: AlignmentType.CENTER,
       spacing: { after: 60 },
     }));
   }
 
-  // Contact info
-  const contactParts: string[] = [];
-  if (canonical.basics.email) contactParts.push(canonical.basics.email);
-  if (canonical.basics.phone) contactParts.push(canonical.basics.phone);
-  if (canonical.basics.location) contactParts.push(canonical.basics.location);
-  if (canonical.basics.linkedin) contactParts.push(canonical.basics.linkedin);
-  if (canonical.basics.github) contactParts.push(canonical.basics.github);
-  if (canonical.basics.website) contactParts.push(canonical.basics.website);
-
-  if (contactParts.length > 0) {
+  const linkRun = (text: string, link: string) => new ExternalHyperlink({
+    link, children: [new TextRun({ text, style: 'Hyperlink' })],
+  });
+  if (canonical.basics.headline) {
+    children.push(new Paragraph({ text: resumeText(canonical.basics.headline), alignment: AlignmentType.CENTER }));
+  }
+  const { email, phone, location, linkedin, github, website } = canonical.basics;
+  const contactRuns = [
+    email && linkRun(email, `mailto:${email}`),
+    phone && new TextRun(resumeText(phone)),
+    location && new TextRun(resumeText(location)),
+    ...[linkedin, github, website].map(url => url && /^https?:\/\//i.test(url) && linkRun(url, url)),
+  ].filter((run): run is InstanceType<typeof TextRun> | InstanceType<typeof ExternalHyperlink> => Boolean(run));
+  if (contactRuns.length > 0) {
     children.push(new Paragraph({
-      children: [new TextRun({ text: contactParts.join('  |  '), size: 22, color: '666666' })],
+      children: contactRuns.flatMap((run, index) => index ? [new TextRun('  |  '), run] : [run]),
       alignment: AlignmentType.CENTER,
       spacing: { after: 120 },
     }));
   }
 
   // Summary
-  if (canonical.basics.summary) {
-    addHeading('Summary', HeadingLevel.HEADING_2);
-    addParagraph(canonical.basics.summary);
+  const summary = resumeSummary(canonical.basics.summary);
+  if (summary) {
+    addHeading('Professional Summary', HeadingLevel.HEADING_2);
+    addParagraph(summary);
+  }
+
+  if (canonical.skills.length) {
+    addHeading('Technical Skills', HeadingLevel.HEADING_2);
+    for (const { category, names } of groupResumeSkills(canonical.skills)) {
+      addParagraph(category ? `${category}: ${names.join(', ')}` : names.join(', '));
+    }
   }
 
   // Experience
   if (canonical.experience && canonical.experience.length > 0) {
     addHeading('Experience', HeadingLevel.HEADING_2);
 
-    for (const exp of canonical.experience) {
+    for (const exp of canonical.experience.map(resumeExperienceEntry)) {
       // Job title and company
+      const { title, company } = experienceHeading(resumeText(exp.title), resumeText(exp.company));
       children.push(new Paragraph({
         children: [
-          new TextRun({ text: exp.title, bold: true, size: 26 }),
-          new TextRun({ text: `  |  ${exp.company}`, size: 24, color: '333333' }),
+          new TextRun({ text: title || company, bold: true, size: 26 }),
+          ...(title && company ? [new TextRun({ text: `, ${company}`, size: 24, color: '333333' })] : []),
         ],
         spacing: { before: 120, after: 40 },
       }));
@@ -704,7 +724,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
       if (startDate || endDate) metaParts.push([startDate, endDate].filter(Boolean).join(' – '));
       if (metaParts.length > 0) {
         children.push(new Paragraph({
-          children: [new TextRun({ text: metaParts.join('  |  '), size: 22, color: '666666' })],
+          children: [new TextRun({ text: metaParts.map(resumeText).filter(Boolean).join('  |  '), size: 22, color: '666666' })],
           spacing: { before: 0, after: 40 },
         }));
       }
@@ -720,9 +740,9 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
       }
 
       // Technologies
-      if (exp.technologies && exp.technologies.length > 0) {
+      if (exp.additionalTechnologies?.length) {
         children.push(new Paragraph({
-          children: [new TextRun({ text: `Technologies: ${exp.technologies.join(', ')}`, italics: true, size: 22, color: '666666' })],
+          children: [new TextRun({ text: `Technologies: ${exp.additionalTechnologies.map(resumeText).filter(Boolean).join(', ')}`, italics: true, size: 22, color: '666666' })],
           spacing: { before: 60, after: 40 },
         }));
       }
@@ -733,9 +753,9 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
   if (canonical.projects && canonical.projects.length > 0) {
     addHeading('Projects', HeadingLevel.HEADING_2);
 
-    for (const proj of canonical.projects) {
+    for (const proj of canonical.projects.map(resumeEntry)) {
       children.push(new Paragraph({
-        children: [new TextRun({ text: proj.name, bold: true, size: 26 })],
+        children: [new TextRun({ text: resumeText(proj.name), bold: true, size: 26 })],
         spacing: { before: 120, after: 40 },
       }));
 
@@ -747,34 +767,19 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
         proj.highlights.forEach(bullet => addBullet(bullet));
       }
 
-      if (proj.technologies && proj.technologies.length > 0) {
+      if (proj.additionalTechnologies?.length) {
         children.push(new Paragraph({
-          children: [new TextRun({ text: `Technologies: ${proj.technologies.join(', ')}`, italics: true, size: 22, color: '666666' })],
+          children: [new TextRun({ text: `Technologies: ${proj.additionalTechnologies.map(resumeText).filter(Boolean).join(', ')}`, italics: true, size: 22, color: '666666' })],
           spacing: { before: 60, after: 40 },
         }));
       }
 
-      if (proj.url) {
+      if (proj.url && /^https?:\/\//i.test(proj.url)) {
         children.push(new Paragraph({
-          children: [new TextRun({ text: proj.url, size: 22, color: '2d2d2d' })],
+          children: [linkRun(proj.url, proj.url)],
           spacing: { before: 40, after: 40 },
         }));
       }
-    }
-  }
-
-  // Skills
-  if (canonical.skills && canonical.skills.length > 0) {
-    addHeading('Skills', HeadingLevel.HEADING_2);
-    const skillsByCategory = canonical.skills.reduce((acc, skill) => {
-      const cat = skill.category || 'General';
-      if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(skill.name);
-      return acc;
-    }, Object.create(null) as Record<string, string[]>);
-
-    for (const [category, skills] of Object.entries(skillsByCategory)) {
-      addParagraph(category === 'General' ? skills.join(', ') : `${category}: ${skills.join(', ')}`);
     }
   }
 
@@ -785,8 +790,8 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
     for (const edu of canonical.education) {
       children.push(new Paragraph({
         children: [
-          new TextRun({ text: edu.degree, bold: true, size: 26 }),
-          new TextRun({ text: `, ${edu.institution}`, size: 24 }),
+          new TextRun({ text: resumeText(edu.degree) || resumeText(edu.institution), bold: true, size: 26 }),
+          ...(resumeText(edu.degree) && resumeText(edu.institution) ? [new TextRun({ text: `, ${resumeText(edu.institution)}`, size: 24 })] : []),
         ],
         spacing: { before: 120, after: 40 },
       }));
@@ -798,7 +803,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
       if (edu.gpa) eduMeta.push(`GPA: ${edu.gpa}`);
       if (eduMeta.length > 0) {
         children.push(new Paragraph({
-          children: [new TextRun({ text: eduMeta.join('  |  '), size: 22, color: '666666' })],
+          children: [new TextRun({ text: eduMeta.map(resumeText).filter(Boolean).join('  |  '), size: 22, color: '666666' })],
           spacing: { before: 40, after: 40 },
         }));
       }
@@ -822,6 +827,13 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
           spacing: { before: 40, after: 40 },
         }));
       }
+    }
+  }
+
+  if (canonical.awards?.length) {
+    addHeading('Achievements and Recognition', HeadingLevel.HEADING_2);
+    for (const award of canonical.awards) {
+      addParagraph([award.name, award.issuer, award.date].filter(Boolean).join(' | '));
     }
   }
 
@@ -926,10 +938,11 @@ export async function tailorResume(
   console.log('[API] Fetching original resume...');
   const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, documentType: 'resume', deletedAt: { $exists: false } });
   if (!originalDoc) throw new Error('Original resume not found');
-  if (originalDoc.textExtractionStatus !== 'complete' || !originalDoc.extractedText) {
+  const originalText = await readResumeSource(originalDoc);
+  if (!originalText.trim()) {
     throw new Error('Resume text not extracted or incomplete');
   }
-  console.log('[API] Original resume found, text length:', originalDoc.extractedText.length);
+  console.log('[API] Original resume found, text length:', originalText.length);
 
   // Fetch job
   console.log('[API] Fetching job...');
@@ -953,7 +966,7 @@ export async function tailorResume(
   if (!matchReport) {
     console.log('[API] No match report provided, scoring job...');
     const scored = await provider.structuredChat(
-      buildScoringMessages(originalDoc.extractedText, job.description),
+      buildScoringMessages(originalText, job.description),
       (await import('../ai/ai.provider')).MatchReportSchema,
       { temperature: 0.1 }
     );
@@ -963,7 +976,7 @@ export async function tailorResume(
 
   // Extract canonical resume from original
   console.log('[API] Extracting canonical resume...');
-  const canonicalResume = await extractCanonicalResume(provider, originalDoc.extractedText, job.description, matchReport);
+  const canonicalResume = await extractCanonicalResume(provider, originalText, job.description, matchReport);
   console.log('[API] Canonical resume extracted');
 
   // Tailor it for the job
@@ -973,7 +986,7 @@ export async function tailorResume(
     canonicalResume,
     job.description,
     matchReport,
-    originalDoc.extractedText,
+    originalText,
     input.instructions
   );
   console.log('[API] Resume tailored, changes:', changes.length);
@@ -1004,7 +1017,8 @@ export async function tailorResume(
     matchReportId: input.matchReportId ? new mongoose.Types.ObjectId(input.matchReportId) : undefined,
     type: 'resume',
     status: 'draft',
-    canonicalContent: { ...canonicalResume, languages: [] },
+    canonicalContent: canonicalResume,
+    sourceFacts: canonicalResume,
     templateId: template._id,
     templateName: template.name,
   });
@@ -1060,6 +1074,11 @@ export async function tailorResume(
 export async function approveGeneratedDocument(
   ownerId: string, documentId: string, canonicalResume?: CanonicalResume,
 ): Promise<GeneratedDocumentView | null> {
+  if (canonicalResume) {
+    const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts');
+    const { critical } = validateResume(canonicalResume, draft?.sourceFacts);
+    if (critical.length) throw new ResumeIntegrityError(critical);
+  }
   const doc = await GeneratedDocument.findOneAndUpdate(
     { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
     { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume } : {}) } },
@@ -1098,9 +1117,16 @@ export async function exportGeneratedDocument(
   documentId: string,
   options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts');
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
+  if (doc.type === 'resume') {
+    const { critical } = validateResume(doc.canonicalContent, doc.sourceFacts);
+    if (critical.length) throw new ResumeIntegrityError(critical);
+  }
+  const pageOptions = doc.type === 'resume' && !options.margins
+    ? { ...options, margins: { top: 13, right: 13, bottom: 13, left: 13 } }
+    : options;
 
   let buffer: Buffer;
   let contentType: string;
@@ -1108,13 +1134,13 @@ export async function exportGeneratedDocument(
 
   if (options.format === 'docx') {
     buffer = doc.type === 'resume'
-      ? await exportCanonicalResumeToDocx(doc.canonicalContent as CanonicalResume, options)
+      ? await exportCanonicalResumeToDocx(doc.canonicalContent as CanonicalResume, pageOptions)
       : await exportCanonicalCoverLetterToDocx(doc.canonicalContent as CanonicalCoverLetter, options);
     contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     extension = 'docx';
   } else if (options.format === 'pdf') {
     const html = buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent);
-    buffer = await exportHtmlToPdf(html, { margins: options.margins, pageSize: options.pageSize });
+    buffer = await exportHtmlToPdf(html, { margins: pageOptions.margins, pageSize: pageOptions.pageSize });
     contentType = 'application/pdf';
     extension = 'pdf';
   } else {

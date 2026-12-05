@@ -37,12 +37,60 @@ import { cleanupOldJobs, getJobByRunId } from '../jobs/monitor';
 import { CanonicalResumeSchema } from '@jobnavigator/shared';
 import { getVoicePresets } from '../settings/settings.service';
 import { z } from 'zod';
+import { GeneratedDocument } from './resume.model';
+import { resumeSectionEditSchema, suggestResumeSectionEdit } from './tailor/resumeSectionEdit';
+import { LLMError, ModelReplyError } from '../ai/llm/llmClient';
+import { ResumeIntegrityError } from './resumeValidation';
 
 const router = Router();
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid ID');
 
 // All routes require authentication
 router.use(requireAuth);
+
+router.post('/generated/:id/section-suggestion', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const parsed = resumeSectionEditSchema.safeParse(req.body);
+  if (!objectId.safeParse(req.params.id).success || !parsed.success) {
+    res.status(400).json({ error: 'Choose a section and enter the facts you want included.' });
+    return;
+  }
+  const ownerId = req.user!.id;
+  try {
+    const draft = await GeneratedDocument.exists({ _id: req.params.id, ownerId, type: 'resume', status: 'draft' });
+    if (!draft) {
+      res.status(404).json({ error: 'Resume draft not found.' });
+      return;
+    }
+    const suggestion = await suggestResumeSectionEdit(ownerId, parsed.data);
+    if (suggestion && 'alreadyCovered' in suggestion) {
+      res.status(422).json({ error: 'The suggested wording repeats this entry. Add a distinct detail or select the existing bullet to update it.' });
+      return;
+    }
+    if (suggestion && 'repeatedSuggestion' in suggestion) {
+      res.status(422).json({ error: 'The AI repeated an earlier suggestion. Regenerate to try again, or edit the wording shown below.' });
+      return;
+    }
+    if (!suggestion) {
+      res.status(422).json({ error: 'There isn’t enough resume evidence for a reliable suggestion. Choose another section, add facts, or edit manually.' });
+      return;
+    }
+    res.json(suggestion);
+  } catch (error) {
+    if (error instanceof ModelReplyError) {
+      res.status(422).json({ error: 'The model returned unusable wording. Try a smaller section or edit the current wording directly.' });
+      return;
+    }
+    if (error instanceof LLMError) {
+      const message = error.provider === 'ollama'
+        ? 'Ollama could not draft the wording. Check that it is running and that the model selected for resume tailoring is installed.'
+        : 'Your resume-tailoring AI provider could not complete the request. Check its model and credentials in Settings.';
+      res.status(503).json({ error: message });
+      return;
+    }
+    res.status(502).json({ error: 'Could not draft the wording. You can edit the current wording directly.' });
+  }
+}) as RequestHandler);
 
 /**
  * GET /api/resumes/templates/resume
@@ -336,7 +384,9 @@ router.post('/generated/:id/approve', (async (_req, res) => {
     res.json(doc);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to approve document';
-    res.status(message.startsWith('Only a draft') || message.startsWith('Review the tailored resume') ? 409 : 500).json({ error: message });
+    const status = error instanceof ResumeIntegrityError ? 422
+      : message.startsWith('Only a draft') || message.startsWith('Review the tailored resume') ? 409 : 500;
+    res.status(status).json({ error: message });
   }
 }) as RequestHandler);
 
@@ -352,7 +402,7 @@ const exportSchema = z.object({
     bottom: z.number().min(0).max(70).default(20),
     left: z.number().min(0).max(70).default(20),
   }).optional(),
-  pageSize: z.enum(['A4', 'Letter']).default('A4'),
+  pageSize: z.enum(['A4', 'Letter']).default('Letter'),
 });
 
 router.post('/generated/:id/export', (async (_req, res) => {
@@ -369,7 +419,8 @@ router.post('/generated/:id/export', (async (_req, res) => {
     res.send(buffer);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to export document';
-    const statusCode = message.includes('not found') ? 404 : message.includes('must be approved') ? 400 : 500;
+    const statusCode = err instanceof ResumeIntegrityError ? 422
+      : message.includes('not found') ? 404 : message.includes('must be approved') ? 400 : 500;
     res.status(statusCode).json({ error: message });
   }
 }) as RequestHandler);

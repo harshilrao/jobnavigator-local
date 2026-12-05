@@ -74,6 +74,7 @@ export type GeneratedDocumentStatus = 'draft' | 'approved' | 'exported';
 export interface CanonicalResume {
   basics: {
     name: string;
+    headline?: string | null;
     email?: string | null;
     phone?: string | null;
     location?: string | null;
@@ -117,6 +118,7 @@ export interface CanonicalResume {
     technologies: string[];
     url?: string | null;
   }>;
+  awards?: CanonicalResume['certifications'];
   certifications: Array<{
     name: string;
     issuer: string;
@@ -160,6 +162,7 @@ export interface GeneratedDocumentDoc extends Document {
   type: GeneratedDocumentType;
   status: GeneratedDocumentStatus;
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
+  sourceFacts?: CanonicalResume;
   templateId?: mongoose.Types.ObjectId;
   templateName?: string;
   gridFsFileId?: mongoose.Types.ObjectId; // For exported PDF/DOCX
@@ -232,6 +235,7 @@ const GeneratedDocumentSchema = new mongoose.Schema<GeneratedDocumentDoc>({
   type: { type: String, enum: ['resume', 'cover-letter'], required: true },
   status: { type: String, enum: ['draft', 'approved', 'exported'], default: 'draft' },
   canonicalContent: { type: mongoose.Schema.Types.Mixed, required: true },
+  sourceFacts: { type: mongoose.Schema.Types.Mixed, select: false },
   templateId: { type: mongoose.Schema.Types.ObjectId, ref: 'ResumeTemplate' },
   templateName: { type: String },
   gridFsFileId: { type: mongoose.Schema.Types.ObjectId },
@@ -285,13 +289,14 @@ export const DEFAULT_RESUME_TEMPLATE = {
   <main class="resume">
     <header class="resume-header">
       <h1>{{basics.name}}</h1>
+      {{#if basics.headline}}<p class="headline">{{basics.headline}}</p>{{/if}}
       <ul class="contact" aria-label="Contact details">
-        {{#if basics.email}}<li>{{basics.email}}</li>{{/if}}
+        {{#if basics.email}}<li><a href="mailto:{{basics.email}}">{{basics.email}}</a></li>{{/if}}
         {{#if basics.phone}}<li>{{basics.phone}}</li>{{/if}}
         {{#if basics.location}}<li>{{basics.location}}</li>{{/if}}
-        {{#if basics.linkedin}}<li><a href="{{basics.linkedin}}">{{basics.linkedin}}</a></li>{{/if}}
-        {{#if basics.github}}<li><a href="{{basics.github}}">{{basics.github}}</a></li>{{/if}}
-        {{#if basics.website}}<li><a href="{{basics.website}}">{{basics.website}}</a></li>{{/if}}
+        {{#if basics.linkedin}}<li><a href="{{basics.linkedin}}">LinkedIn</a></li>{{/if}}
+        {{#if basics.github}}<li><a href="{{basics.github}}">GitHub</a></li>{{/if}}
+        {{#if basics.website}}<li><a href="{{basics.website}}">Portfolio</a></li>{{/if}}
       </ul>
     </header>
 
@@ -302,20 +307,27 @@ export const DEFAULT_RESUME_TEMPLATE = {
     </section>
     {{/if}}
 
+    {{#if skills}}
+    <section>
+      <h2>Technical Skills</h2>
+      {{#each skillGroups}}<p>{{#if category}}<strong>{{category}}:</strong> {{/if}}{{join names ", "}}</p>{{/each}}
+    </section>
+    {{/if}}
+
     {{#if experience}}
     <section>
       <h2>Work Experience</h2>
       {{#each experience}}
       <article>
         <header>
-          <h3>{{title}}{{#if company}}{{#if title}} · {{/if}}{{company}}{{/if}}</h3>
+          <h3>{{experienceHeading title company}}</h3>
           {{#if (or location (or startDate (or endDate current)))}}
           <p class="meta">{{location}}{{#if location}}{{#if (or startDate (or endDate current))}} · {{/if}}{{/if}}{{dateRange startDate endDate current}}</p>
           {{/if}}
         </header>
         {{#if description}}<p>{{description}}</p>{{/if}}
         {{#if highlights}}<ul class="bullets">{{#each highlights}}<li>{{this}}</li>{{/each}}</ul>{{/if}}
-        {{#if technologies}}<p class="detail"><strong>Technologies:</strong> {{join technologies ", "}}</p>{{/if}}
+        {{#if additionalTechnologies}}<p class="detail"><strong>Technologies:</strong> {{join additionalTechnologies ", "}}</p>{{/if}}
       </article>
       {{/each}}
     </section>
@@ -329,19 +341,10 @@ export const DEFAULT_RESUME_TEMPLATE = {
         <h3>{{name}}</h3>
         {{#if description}}<p>{{description}}</p>{{/if}}
         {{#if highlights}}<ul class="bullets">{{#each highlights}}<li>{{this}}</li>{{/each}}</ul>{{/if}}
-        {{#if technologies}}<p class="detail"><strong>Technologies:</strong> {{join technologies ", "}}</p>{{/if}}
+        {{#if additionalTechnologies}}<p class="detail"><strong>Technologies:</strong> {{join additionalTechnologies ", "}}</p>{{/if}}
         {{#if url}}<p class="detail"><a href="{{url}}">{{url}}</a></p>{{/if}}
       </article>
       {{/each}}
-    </section>
-    {{/if}}
-
-    {{#if skills}}
-    <section>
-      <h2>Skills</h2>
-      <ul class="skills">
-        {{#each skills}}<li>{{name}}{{#unless @last}}, {{/unless}}</li>{{/each}}
-      </ul>
     </section>
     {{/if}}
 
@@ -351,8 +354,8 @@ export const DEFAULT_RESUME_TEMPLATE = {
       {{#each education}}
       <article>
         <header>
-          <h3>{{degree}}{{#if fieldOfStudy}}{{#if degree}}, {{/if}}{{fieldOfStudy}}{{/if}}</h3>
-          <p class="meta">{{institution}}{{#if location}} · {{location}}{{/if}}{{#if (or startDate endDate)}} · {{dateRange startDate endDate}}{{/if}}</p>
+          <h3>{{#if (or degree fieldOfStudy)}}{{degree}}{{#if fieldOfStudy}}{{#if degree}}, {{/if}}{{fieldOfStudy}}{{/if}}{{else}}{{institution}}{{/if}}</h3>
+          <p class="meta">{{#if (or degree fieldOfStudy)}}{{institution}}{{#if institution}}{{#if (or location (or startDate endDate))}} · {{/if}}{{/if}}{{/if}}{{location}}{{#if (or startDate endDate)}}{{#if location}} · {{/if}}{{dateRange startDate endDate}}{{/if}}</p>
         </header>
         {{#if gpa}}<p class="detail">GPA: {{gpa}}</p>{{/if}}
         {{#if highlights}}<ul class="bullets">{{#each highlights}}<li>{{this}}</li>{{/each}}</ul>{{/if}}
@@ -373,6 +376,18 @@ export const DEFAULT_RESUME_TEMPLATE = {
     </section>
     {{/if}}
 
+    {{#if awards}}
+    <section>
+      <h2>Achievements and Recognition</h2>
+      {{#each awards}}
+      <article>
+        <h3>{{#if url}}<a href="{{url}}">{{name}}</a>{{else}}{{name}}{{/if}}</h3>
+        {{#if (or issuer date)}}<p class="meta">{{issuer}}{{#if issuer}}{{#if date}} · {{/if}}{{/if}}{{date}}</p>{{/if}}
+      </article>
+      {{/each}}
+    </section>
+    {{/if}}
+
     {{#if languages}}
     <section>
       <h2>Languages</h2>
@@ -385,20 +400,21 @@ export const DEFAULT_RESUME_TEMPLATE = {
 </body>
 </html>`,
   cssTemplate: `* { box-sizing: border-box; }
-body { margin: 0; background: #fff; color: #182235; font: 10.5pt/1.43 Arial, Helvetica, sans-serif; overflow-wrap: anywhere; }
+body { margin: 0; background: #fff; color: #182235; font: 10.5pt/1.24 Arial, Helvetica, sans-serif; overflow-wrap: anywhere; }
 .resume { max-width: 8.5in; margin: 0 auto; padding: clamp(14px, 4vw, 36px); }
-.resume-header { border-bottom: 2px solid #244465; padding-bottom: 10pt; margin-bottom: 12pt; break-inside: avoid; }
+.resume-header { border-bottom: 2px solid #244465; padding-bottom: 5pt; margin-bottom: 7pt; break-inside: avoid; }
+.headline { font-weight: 600; margin-bottom: 3pt; }
 h1, h2, h3, p, ul { margin: 0; }
-h1 { font-size: 28pt; line-height: 1.1; margin-bottom: 6pt; letter-spacing: -0.03em; }
+h1 { font-size: 25pt; line-height: 1.1; margin-bottom: 4pt; letter-spacing: -0.03em; }
 .contact { padding: 0; list-style: none; color: #384b5d; font-size: 9.5pt; }
 .contact li { display: inline; }
 .contact li + li::before { content: "  |  "; white-space: pre; color: #64748b; }
-section + section { margin-top: 11pt; }
-h2 { font-size: 11pt; color: #244465; border-bottom: 1px solid #bac6d2; padding-bottom: 2pt; margin-bottom: 5pt; }
+section + section { margin-top: 7pt; }
+h2 { font-size: 11pt; color: #244465; border-bottom: 1px solid #bac6d2; padding-bottom: 2pt; margin-bottom: 4pt; }
 h3 { font-size: 10.5pt; }
-h2, h3, article > header { break-after: avoid; }
+h2, h3:not(:last-child), article > header:not(:last-child) { break-after: avoid; }
 article > header, .bullets li { break-inside: avoid; }
-article + article { margin-top: 7pt; }
+article + article { margin-top: 5pt; }
 article p:not(.meta), .bullets { margin-top: 3pt; }
 .meta, .detail { font-size: 9.5pt; color: #384b5d; }
 .bullets { padding-left: 16pt; }
@@ -407,7 +423,10 @@ article p:not(.meta), .bullets { margin-top: 3pt; }
 .skills li { display: inline; }
 a { color: inherit; text-underline-offset: 2px; }
 p, li { orphans: 2; widows: 2; }
-@media print { .resume { max-width: none; padding: 0; } }`,
+@media print {
+  .resume { max-width: none; padding: 0; }
+  article { break-inside: avoid; }
+}`,
   isDefault: true,
   isSystem: true,
 };
@@ -429,12 +448,13 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
     <aside class="sidebar">
       <header class="sidebar-header">
         <h1 class="name">{{basics.name}}</h1>
+        {{#if basics.headline}}<p>{{basics.headline}}</p>{{/if}}
       </header>
 
       <section class="sidebar-section">
         <h2>Contact</h2>
         <ul class="contact-list">
-          {{#if basics.email}}<li><span class="icon">✉</span>{{basics.email}}</li>{{/if}}
+          {{#if basics.email}}<li><span class="icon">✉</span><a href="mailto:{{basics.email}}">{{basics.email}}</a></li>{{/if}}
           {{#if basics.phone}}<li><span class="icon">📞</span>{{basics.phone}}</li>{{/if}}
           {{#if basics.location}}<li><span class="icon">📍</span>{{basics.location}}</li>{{/if}}
           {{#if basics.linkedin}}<li><span class="icon">🔗</span><a href="{{basics.linkedin}}">LinkedIn</a></li>{{/if}}
@@ -461,8 +481,8 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         <article class="entry">
           <header class="entry-header">
             <div>
-              <h3 class="title">{{title}}</h3>
-              <p class="company">{{company}}{{#if location}} · {{location}}{{/if}}</p>
+              <h3 class="title">{{experienceHeading title company}}</h3>
+              {{#if location}}<p class="company">{{location}}</p>{{/if}}
             </div>
             {{#if (or startDate (or endDate current))}}<span class="dates">{{dateRange startDate endDate current}}</span>{{/if}}
           </header>
@@ -507,14 +527,7 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
       <section class="main-section">
         <h2>Skills</h2>
         <div class="skills-grouped">
-          {{#each skills}}
-          <div class="skill-category">
-            {{#if category}}<h3>{{category}}</h3>{{/if}}
-            <ul class="skill-tags">
-              <li>{{name}}</li>
-            </ul>
-          </div>
-          {{/each}}
+          {{#each skillGroups}}<p>{{#if category}}<strong>{{category}}:</strong> {{/if}}{{join names ", "}}</p>{{/each}}
         </div>
       </section>
       {{/if}}
@@ -526,8 +539,9 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         <article class="entry">
           <header class="entry-header">
             <div>
-              <h3 class="degree">{{degree}}</h3>
-              <p class="institution">{{institution}}{{#if fieldOfStudy}}, {{fieldOfStudy}}{{/if}}</p>
+              <h3 class="degree">{{#if degree}}{{degree}}{{else}}{{institution}}{{/if}}</h3>
+              {{#if degree}}<p class="institution">{{institution}}{{#if fieldOfStudy}}, {{fieldOfStudy}}{{/if}}</p>
+              {{else}}{{#if fieldOfStudy}}<p class="institution">{{fieldOfStudy}}</p>{{/if}}{{/if}}
             </div>
             {{#if (or startDate endDate)}}<span class="dates">{{dateRange startDate endDate}}</span>{{/if}}
           </header>
@@ -555,13 +569,19 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         </ul>
       </section>
       {{/if}}
+      {{#if awards}}
+      <section class="main-section">
+        <h2>Achievements and Recognition</h2>
+        <ul>{{#each awards}}<li>{{name}}{{#if issuer}}, {{issuer}}{{/if}}{{#if date}}, {{date}}{{/if}}</li>{{/each}}</ul>
+      </section>
+      {{/if}}
     </main>
   </div>
 </body>
 </html>`,
   cssTemplate: `@media print {
-  .resume-grid { grid-template-columns: minmax(0, 32%) minmax(0, 1fr); min-height: 0; box-shadow: none; }
-  .sidebar, .main-content { padding: 16px; }
+  body .resume-grid { grid-template-columns: minmax(0, 32%) minmax(0, 1fr); min-height: 0; box-shadow: none; }
+  .resume-grid .sidebar, .resume-grid .main-content { padding: 16px; }
   .sidebar { border-right: 2px solid #2d2d2d !important; }
 }
 * { box-sizing: border-box; }

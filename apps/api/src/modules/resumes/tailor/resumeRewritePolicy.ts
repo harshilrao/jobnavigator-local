@@ -71,3 +71,16 @@ export function isGroundedRewrite(
   if (!original.trim() && evidence.length) vocabulary.add('experience');
   return claimWords(proposed).every(word => vocabulary.has(word));
 }
+
+/** User-reviewed prose may change vocabulary, while concrete claims still need supplied evidence. */
+export function isFaithfulResumeEdit(original: string, facts: string, proposed: string, keyword?: string): boolean {
+  const evidence = original + '\n' + facts;
+  const claims = numericClaims(proposed);
+  const allowed = numericClaims(evidence);
+  if (claims.some(claim => !allowed.includes(claim)) || numericClaims(original).some(claim => !claims.includes(claim))) return false;
+  if (negation.test(evidence) && !negation.test(proposed)) return false;
+  if (keyword && containsJobKeyword(evidence, keyword, true) && !containsJobKeyword(proposed, keyword, true)) return false;
+  return findJobKeywords(proposed, keyword ? [keyword] : []).every(term =>
+    !containsJobKeyword(proposed, term, true) || containsJobKeyword(evidence, term, true),
+  );
+}

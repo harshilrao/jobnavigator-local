@@ -829,6 +829,7 @@ export interface CoverLetterTemplateDetail extends CoverLetterTemplateView {
 export interface CanonicalResume {
   basics: {
     name: string;
+    headline?: string | null;
     email?: string;
     phone?: string;
     location?: string;
@@ -871,6 +872,7 @@ export interface CanonicalResume {
     technologies: string[];
     url?: string;
   }>;
+  awards?: CanonicalResume['certifications'];
   certifications: Array<{
     name: string;
     issuer: string;
@@ -1243,6 +1245,21 @@ export async function approveGeneratedDocument(id: string, canonicalResume?: Can
     method: 'POST',
     body: canonicalResume ? JSON.stringify({ canonicalResume }) : undefined,
   }, getAuthToken());
+}
+
+export async function suggestResumeSectionEdit(id: string, input: {
+  kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
+  previousSuggestions?: string[];
+  jdText?: string;
+}): Promise<{ text: string }> {
+  const response = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/section-suggestion`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || typeof data?.text !== 'string') {
+    throw new Error(typeof data?.error === 'string' ? data.error : 'The AI wording request failed. You can edit the current wording directly.');
+  }
+  return { text: data.text };
 }
 
 export async function exportGeneratedDocument(

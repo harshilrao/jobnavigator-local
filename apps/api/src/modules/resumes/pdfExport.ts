@@ -122,7 +122,7 @@ class BrowserPool {
       await page.waitForTimeout(100);
 
       const margins = options?.margins ?? { top: 20, right: 20, bottom: 20, left: 20 };
-      const pageSize = options?.pageSize ?? 'A4';
+      const pageSize = options?.pageSize ?? 'Letter';
 
       const pdfBuffer = await page.pdf({
         format: pageSize,

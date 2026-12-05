@@ -24,6 +24,7 @@ export interface OriginalDocumentDoc extends Document {
   previousVersions: PreviousVersion[];
   textExtractionStatus: TextExtractionStatus;
   extractedText?: string; // nullable; may be missing
+  extractionVersion?: number;
   deletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -51,6 +52,7 @@ const originalDocumentSchema = new Schema<OriginalDocumentDoc>(
     ],
     textExtractionStatus: { type: String, required: true, default: 'missing', enum: ['missing', 'pending', 'complete', 'partial', 'failed'] },
     extractedText: { type: String, default: undefined },
+    extractionVersion: { type: Number },
     deletedAt: { type: Date, default: undefined },
   },
   { timestamps: true }

@@ -104,8 +104,7 @@ export function GeneratedDocuments() {
     try {
       const { blob, fileName } = await exportGeneratedDocument(id, {
         format,
-        margins: { top: 20, right: 20, bottom: 20, left: 20 },
-        pageSize: 'A4',
+        pageSize: 'Letter',
       });
 
       const url = URL.createObjectURL(blob);

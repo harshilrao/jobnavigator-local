@@ -82,6 +82,7 @@ CRITICAL RULES:
 - "requirement" = from JD ("required" or "preferred"). "status" = resume vs JD comparison ("met", "partial", "missing", "unknown").
 - If a skill is not mentioned in resume, use "missing" for resumeEvidence and "missing" for status.
 - matchScore must be a number between 0 and 100.
+- Base matchScore on distinct, demonstrated qualifications. Give no additional credit for repeated keywords, aliases, or restated experience.
 - If JD has no clear required skills, use empty array for requiredSkills.
 
 EXAMPLE OUTPUT:

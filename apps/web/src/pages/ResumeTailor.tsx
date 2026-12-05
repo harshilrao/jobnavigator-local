@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
-import { renderDocumentTemplate } from '@jobnavigator/shared';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { findJobKeywords, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
@@ -27,6 +27,9 @@ import { DocumentPreview, TemplatePreviewSideBySide } from '../components/Templa
 import { RevisionHistory } from '../components/RevisionHistory';
 import { StageDetails } from '../components/StageDetails';
 import { ResumeEditor } from '../components/ResumeEditor';
+import { ResumeSectionSuggestions, type ResumeWordingTopic } from '../components/ResumeSectionSuggestions';
+import { ResumeKeywordGuide } from '../components/ResumeKeywordGuide';
+import { annotateResumePreview } from '../components/resumePreviewAnnotations';
 
 interface TailorState {
   step: 'select' | 'preview' | 'approved' | 'polling';
@@ -83,6 +86,21 @@ export function ResumeTailorPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const [searchParams] = useSearchParams();
   const [job, setJob] = useState<JobView | null>(null);
+  const [pageSize, setPageSize] = useState<'Letter' | 'A4'>('Letter');
+  const [wording, setWording] = useState<{ topic: ResumeWordingTopic; revision: number }>();
+  const editor = useRef<HTMLDetailsElement>(null);
+  const editSkills = useRef(false);
+  const [editRequest, setEditRequest] = useState(0);
+  useEffect(() => {
+    if (!editRequest || !editor.current) return;
+    editor.current.open = true;
+    const section = editSkills.current ? editor.current.querySelector<HTMLDetailsElement>('#resume-skills-editor') ?? editor.current : editor.current;
+    section.open = true;
+    section.scrollIntoView?.({ block: 'start' });
+    section.querySelector('summary')?.focus({ preventScroll: true });
+  }, [editRequest]);
+  const openWording = (topic: ResumeWordingTopic) =>
+    setWording(previous => ({ topic, revision: (previous?.revision ?? 0) + 1 }));
   const [documents, setDocuments] = useState<DocumentView[]>([]);
   const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
@@ -94,6 +112,11 @@ export function ResumeTailorPage() {
     error: null,
     activeTab: 'changes',
   });
+  const openEditor = (skills = false) => {
+    editSkills.current = skills;
+    setState(previous => ({ ...previous, activeTab: 'changes' }));
+    setEditRequest(request => request + 1);
+  };
 
   // Load initial data
   useEffect(() => {
@@ -164,23 +187,35 @@ export function ResumeTailorPage() {
 
   const reviewedResume = useMemo(() => {
     if (!state.draft) return undefined;
-    const cleanLines = (lines: string[]) => lines.map(text => text.trim()).filter(Boolean);
-    const { basics, experience, projects, skills } = state.draft;
+    const cleanLines = (lines: string[]) => lines.map(resumeText).filter(Boolean);
+    const { basics, experience, projects, skills, education } = state.draft;
     return {
       ...state.draft,
-      basics: { ...basics, email: basics.email?.trim() || undefined, summary: basics.summary?.trim() || undefined },
-      skills: skills.filter(skill => skill.name.trim()).map(skill => ({ ...skill, name: skill.name.trim() })),
+      basics: { ...basics, email: basics.email?.trim() || undefined, summary: resumeSummary(basics.summary) || undefined },
+      skills: uniqueResumeSkills(skills),
       experience: experience.map(role => ({
-        ...role, highlights: cleanLines(role.highlights), technologies: cleanLines(role.technologies),
+        ...resumeEntry(role), technologies: cleanLines(role.technologies),
       })),
-      projects: projects.filter(project => project.name.trim()).map(project => ({
-        ...project, name: project.name.trim(), highlights: cleanLines(project.highlights), technologies: cleanLines(project.technologies),
+      projects: projects.filter(project => resumeText(project.name)).map(project => ({
+        ...resumeEntry(project), name: resumeText(project.name), technologies: cleanLines(project.technologies),
+      })),
+      education: education.filter(entry => resumeText(entry.institution) || resumeText(entry.degree)).map(entry => ({
+        ...entry, institution: resumeText(entry.institution), degree: resumeText(entry.degree), highlights: cleanLines(entry.highlights),
       })),
     };
   }, [state.draft]);
-  const renderedHtml = useMemo(() => reviewedResume && state.templateHtml
-    ? renderDocumentTemplate(state.templateHtml, state.templateCss ?? '', { ...reviewedResume })
-    : state.tailoredResponse?.htmlPreview, [reviewedResume, state.templateHtml, state.templateCss, state.tailoredResponse]);
+  const postingKeywords = useMemo(() => findJobKeywords(job?.description ?? '', job?.derivedSkills ?? []), [job]);
+  const reviewKeywords = useMemo(() => [...new Set([
+    ...postingKeywords, ...(state.stages?.keywordCoverage?.keywords.map(item => item.keyword) ?? []),
+  ])], [postingKeywords, state.stages]);
+  const originalHtml = useMemo(() => state.originalResume && state.templateHtml
+    ? renderDocumentTemplate(state.templateHtml, state.templateCss ?? '', { ...state.originalResume }) : undefined,
+  [state.originalResume, state.templateHtml, state.templateCss]);
+  const renderedHtml = useMemo(() => {
+    if (!reviewedResume || !state.templateHtml || state.step !== 'preview' || state.activeTab !== 'changes') return undefined;
+    const html = renderDocumentTemplate(state.templateHtml, state.templateCss ?? '', { ...reviewedResume });
+    return annotateResumePreview(html, originalHtml, reviewKeywords);
+  }, [reviewedResume, state.templateHtml, state.templateCss, state.step, state.activeTab, originalHtml, reviewKeywords]);
 
   const handleGenerate = async () => {
     if (!state.resumeId || !state.templateId || !jobId) {
@@ -188,6 +223,7 @@ export function ResumeTailorPage() {
       return;
     }
     const uploadedResume = documents.find(doc => doc.id === state.resumeId);
+    setWording(undefined);
 
     setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting…' }));
 
@@ -310,8 +346,7 @@ export function ResumeTailorPage() {
     try {
       const { blob, fileName } = await exportGeneratedDocument(state.generatedDocId, {
         format,
-        margins: { top: 20, right: 20, bottom: 20, left: 20 },
-        pageSize: 'A4',
+        pageSize,
       });
 
       // Download the file
@@ -371,6 +406,11 @@ export function ResumeTailorPage() {
         </div>
         {state.step === 'approved' && state.generatedDocId && (
           <div className="flex gap-2">
+            <select aria-label="Export page size" value={pageSize} onChange={event => setPageSize(event.target.value as 'Letter' | 'A4')}
+              className="rounded-lg border px-2 py-1 text-sm dark:bg-slate-900">
+              <option value="Letter">US Letter</option>
+              <option value="A4">A4</option>
+            </select>
             <button
               type="button"
               onClick={() => handleExport('pdf')}
@@ -430,6 +470,7 @@ export function ResumeTailorPage() {
       )}
 
       {/* Step 1: Select Resume, Match Report, Template */}
+      {state.step === 'select' && job && <ResumeKeywordGuide keywords={postingKeywords} education={job.derivedEducation} />}
       {state.step === 'select' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Resume Selection */}
@@ -579,6 +620,10 @@ export function ResumeTailorPage() {
               </p>
             </div>
             <div className="flex items-center gap-3">
+              <button type="button" disabled={state.loading} onClick={() => openEditor()}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-600">
+                Edit draft
+              </button>
               <button
                 type="button"
                 onClick={handleBack}
@@ -611,7 +656,7 @@ export function ResumeTailorPage() {
                 {state.tailoredResponse.warnings.map((w, i) => (
                   <li key={i} className="flex items-start gap-2">
                     <span>•</span>
-                    <span>{w}</span>
+                    <span>{w}{w.startsWith('Some proposed edits were left out') && ' You can still make changes with Edit draft.'}</span>
                   </li>
                 ))}
               </ul>
@@ -664,8 +709,35 @@ export function ResumeTailorPage() {
               {/* Changes Tab */}
               {state.activeTab === 'changes' && (
                 <div className="space-y-6">
+                  <ResumeKeywordGuide keywords={reviewKeywords} education={job?.derivedEducation} source={state.originalResume}
+                    draft={reviewedResume} onWording={openWording} onSkills={() => openEditor(true)} />
                   <div className="grid items-start gap-5 lg:grid-cols-2">
                     <section className="min-w-0 space-y-4">
+                      {state.draft && state.generatedDocId && (
+                        wording ? <ResumeSectionSuggestions key={wording.revision} draft={state.draft} source={state.originalResume} documentId={state.generatedDocId}
+                          topic={wording.topic} jdText={job?.description} disabled={state.loading}
+                          onApply={update => setState(previous => {
+                            if (!previous.draft || previous.loading) return previous;
+                            const { draft, replaces } = update(previous.draft);
+                            if (draft === previous.draft) return previous;
+                            if (!replaces?.length || !previous.tailoredResponse) return { ...previous, draft };
+                            const acceptedChanges = new Set<number>();
+                            const rejectedChanges = new Set<number>();
+                            const changes: TailoredResumeResponse['changes'] = [];
+                            previous.tailoredResponse.changes.forEach((change, oldIndex) => {
+                              if (replaces.some(prefix => change.field.startsWith(prefix))) return;
+                              if (previous.acceptedChanges.has(oldIndex)) acceptedChanges.add(changes.length);
+                              if (previous.rejectedChanges.has(oldIndex)) rejectedChanges.add(changes.length);
+                              changes.push(change);
+                            });
+                            return { ...previous, draft, acceptedChanges, rejectedChanges, tailoredResponse: { ...previous.tailoredResponse, changes } };
+                          })}
+                          onClose={() => setWording(undefined)} />
+                          : <button type="button" disabled={state.loading} onClick={() => openWording({})}
+                            className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold dark:border-slate-600">
+                            Polish a section
+                          </button>
+                      )}
                       {state.draft && (
                         <div className="space-y-2">
                           <label htmlFor="resume-summary" className="block font-semibold">Professional summary</label>
@@ -677,6 +749,8 @@ export function ResumeTailorPage() {
                                 ? { ...previous, draft: { ...previous.draft, basics: { ...previous.draft.basics, summary } } }
                                 : previous);
                             }} />
+                          <button type="button" disabled={state.loading} onClick={() => openWording({ targetId: 'summary' })}
+                            className="text-sm font-semibold text-indigo-700 underline dark:text-indigo-300">Humanize summary</button>
                           {!reviewedResume?.basics.summary && (
                             <p className="text-sm text-gray-600 dark:text-gray-300">
                               {state.tailoredResponse.changes.some(change => change.field === 'summary')
@@ -688,18 +762,21 @@ export function ResumeTailorPage() {
                       )}
                       <h3 className="font-semibold">Proposed changes</h3>
                       <DiffViewer
+                        key={state.tailoredResponse.changes.length}
                         changes={state.tailoredResponse.changes}
                         onAcceptChange={index => decideChange(index, true)}
                         onRejectChange={index => decideChange(index, false)}
                         acceptedIndices={state.acceptedChanges}
                         rejectedIndices={state.rejectedChanges}
                         disabled={state.loading}
+                        skillComparison={{ original: state.tailoredResponse.originalCanonicalResume.skills, proposed: state.tailoredResponse.canonicalResume.skills }}
                       />
                       {state.draft && (
-                        <details className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+                        <details ref={editor} className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
                           <summary className="cursor-pointer font-medium">Edit resume{!reviewedResume?.projects.length && ' · Add a project'}</summary>
                           <div className="mt-4">
-                            <ResumeEditor resume={state.draft} disabled={state.loading}
+                            <ResumeEditor resume={state.draft} original={state.originalResume} disabled={state.loading}
+                              onPolish={targetId => openWording({ targetId })}
                               onChange={draft => setState(previous => ({ ...previous, draft }))} />
                           </div>
                         </details>
@@ -707,10 +784,14 @@ export function ResumeTailorPage() {
                     </section>
                     {renderedHtml && <section className="min-w-0 lg:sticky lg:top-4">
                       <h3 className="mb-2 font-semibold">Live resume preview</h3>
+                      <p className="mb-2 flex flex-wrap gap-3 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="rounded bg-yellow-200 px-1 text-slate-900">Job keyword</span>
+                        <span className="font-semibold text-blue-700 dark:text-blue-300">Edited wording</span>
+                      </p>
                       <DocumentPreview html={renderedHtml} title="Live resume preview" />
                     </section>}
                   </div>
-                  {state.stages && <StageDetails stages={state.stages} reviewedResume={reviewedResume} />}
+                  {state.stages && <StageDetails stages={state.stages} reviewedResume={reviewedResume} onDraftWording={openWording} />}
                 </div>
               )}
 

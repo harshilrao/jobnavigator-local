@@ -56,6 +56,10 @@ coverage/
 # MongoDB data (local dev)
 data/
 
+# Generated resume exports
+/output/pdf/
+/output/docx/
+
 #test
 test-export.docx
 test-export.html
