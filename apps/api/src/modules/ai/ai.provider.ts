@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { getEnv } from '../../config/env';
+import { callLLMWithJson } from './llm/llmClient';
 
 export type AIProviderId = 'ollama' | 'fcc-proxy';
 
@@ -81,6 +82,7 @@ CRITICAL RULES:
 - "requirement" = from JD ("required" or "preferred"). "status" = resume vs JD comparison ("met", "partial", "missing", "unknown").
 - If a skill is not mentioned in resume, use "missing" for resumeEvidence and "missing" for status.
 - matchScore must be a number between 0 and 100.
+- Base matchScore on distinct, demonstrated qualifications. Give no additional credit for repeated keywords, aliases, or restated experience.
 - If JD has no clear required skills, use empty array for requiredSkills.
 
 EXAMPLE OUTPUT:
@@ -174,198 +176,15 @@ export class OllamaProvider implements AIProvider {
     schema: z.ZodSchema<T>,
     options?: { temperature?: number; maxTokens?: number }
   ): Promise<T> {
-    const lastUser = messages[messages.length - 1]?.content ?? '';
-    const systemMsg = messages.find((m) => m.role === 'system')?.content ?? '';
-
-    const payload: Record<string, unknown> = {
-      model: this.model,
-      messages: [
-        { role: 'system', content: systemMsg },
-        { role: 'user', content: lastUser },
-      ],
-      stream: false,
-      format: 'json',
-      repeat_penalty: 1.1,
-      ...(options?.temperature !== undefined && { temperature: options.temperature }),
-      ...(options?.maxTokens !== undefined && { num_predict: options.maxTokens }),
-    };
-
-    // Detailed logging for debugging
-    console.log('[Ollama] ===== structuredChat REQUEST =====');
-    console.log('[Ollama] model:', this.model);
-    console.log('[Ollama] format: json (structured output mode)');
-    console.log('[Ollama] temperature:', options?.temperature ?? 'default');
-    console.log('[Ollama] maxTokens (num_predict):', options?.maxTokens ?? 'default');
-    console.log('[Ollama] system prompt length:', systemMsg.length);
-    console.log('[Ollama] user prompt length:', lastUser.length);
-    console.log('[Ollama] user prompt preview (first 500 chars):', lastUser.slice(0, 500));
-    console.log('[Ollama] full payload:', JSON.stringify(payload, null, 2));
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 300000);
-    try {
-      const res = await fetch(`${this.baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      console.log('[Ollama] structuredChat response status:', res.status);
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`Ollama chat returned HTTP ${res.status}: ${text}`);
-      }
-      const data = await res.json();
-      const content = data.message?.content ?? '';
-
-      // Detailed response logging
-      console.log('[Ollama] ===== structuredChat RESPONSE =====');
-      console.log('[Ollama] response content length:', content.length);
-      console.log('[Ollama] raw response content (first 1000 chars):', content.slice(0, 1000));
-      console.log('[Ollama] raw response content (last 500 chars):', content.slice(-500));
-
-      // Try immediate extraction and validation (handles wrapped responses)
-      function tryExtractAndValidate(jsonStr: string): T | null {
-        try {
-          const parsed = JSON.parse(jsonStr);
-          console.log('[Ollama] JSON parsed, keys:', Object.keys(parsed));
-
-          // Check if it's a wrapped response (single key with object value containing our fields)
-          const keys = Object.keys(parsed);
-          if (keys.length === 1 && typeof parsed[keys[0]] === 'object' && parsed[keys[0]] !== null) {
-            const inner = parsed[keys[0]];
-            console.log('[Ollama] Detected wrapped response, trying inner object:', Object.keys(inner));
-            try {
-              return schema.parse(inner);
-            } catch {
-              // Inner didn't match, try the outer
-            }
-          }
-
-          // Try direct validation
-          return schema.parse(parsed);
-        } catch {
-          return null;
-        }
-      }
-
-      const immediate = tryExtractAndValidate(content);
-      if (immediate) {
-        console.log('[Ollama] Schema validation PASSED immediately');
-        return immediate;
-      }
-
-      console.log('[Ollama] Direct validation failed, attempting repair...');
-      return this.parseAndRepair(content, schema);
-    } catch (err) {
-      clearTimeout(timeout);
-      console.error('[Ollama] structuredChat error:', err);
-      throw err;
-    }
-  }
-
-  private async parseAndRepair<T>(content: string, schema: z.ZodSchema<T>): Promise<T> {
-    console.log('[Ollama] ===== parseAndRepair ATTEMPT 1: Direct parse =====');
-    console.log('[Ollama] content length:', content.length);
-    console.log('[Ollama] content preview (first 500):', content.slice(0, 500));
-
-    // Helper to try extracting valid object from various wrapped formats
-    function tryExtractAndValidate(jsonStr: string): T | null {
-      try {
-        const parsed = JSON.parse(jsonStr);
-        console.log('[Ollama] JSON parsed, keys:', Object.keys(parsed));
-
-        // Check if it's a wrapped response (single key with object value containing our fields)
-        const keys = Object.keys(parsed);
-        if (keys.length === 1 && typeof parsed[keys[0]] === 'object' && parsed[keys[0]] !== null) {
-          const inner = parsed[keys[0]];
-          console.log('[Ollama] Detected wrapped response, trying inner object:', Object.keys(inner));
-          try {
-            return schema.parse(inner);
-          } catch {
-            // Inner didn't match, try the outer
-          }
-        }
-
-        // Try direct validation
-        return schema.parse(parsed);
-      } catch {
-        return null;
-      }
-    }
-
-    // Attempt 1: parse directly with extraction
-    const attempt1 = tryExtractAndValidate(content);
-    if (attempt1) {
-      console.log('[Ollama] Schema validation PASSED on attempt 1');
-      return attempt1;
-    }
-
-    console.log('[Ollama] Direct parse/validation FAILED');
-    console.log('[Ollama] ===== parseAndRepair ATTEMPT 2: Bounded repair =====');
-
-    // Attempt 2: bounded repair — ask model to re-emit clean JSON using direct fetch
-    // (avoids infinite recursion through structuredChat -> parseAndRepair)
-    const repairPrompt = `The previous response was not in the expected format. Return ONLY a JSON object with exactly these keys: fitSummary, requiredSkills, relevantKeywords, cautions, suggestedImprovements, matchScore, rubric. No wrapper keys, no markdown, no prose.`;
-
-    const payload: Record<string, unknown> = {
-      model: this.model,
-      messages: [
-        { role: 'system', content: 'Return only valid JSON matching the schema. No prose. No wrapper keys.' },
-        { role: 'user', content: repairPrompt },
-      ],
-      stream: false,
-      format: 'json',
-      repeat_penalty: 1.1,
-    };
-
-    console.log('[Ollama] Repair payload:', JSON.stringify(payload, null, 2));
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 180000);
-    try {
-      const res = await fetch(`${this.baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) {
-        throw new Error(`Ollama repair returned HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      const repairContent = data.message?.content ?? '';
-
-      console.log('[Ollama] Repair response status:', res.status);
-      console.log('[Ollama] Repair response content length:', repairContent.length);
-      console.log('[Ollama] Repair response content (first 1000):', repairContent.slice(0, 1000));
-
-      const attempt2 = tryExtractAndValidate(repairContent);
-      if (attempt2) {
-        console.log('[Ollama] Schema validation PASSED on repair attempt');
-        return attempt2;
-      }
-
-      console.log('[Ollama] Repair response also failed validation');
-      throw new Error('Both direct parse and repair failed to produce valid schema');
-    } catch (repairErr) {
-      clearTimeout(timeout);
-      console.error('[Ollama] parseAndRepair failed:', repairErr);
-      // Try one more time: attempt to manually construct a minimal valid response from the content
-      try {
-        const parsed = JSON.parse(content);
-        const keys = Object.keys(parsed);
-        if (keys.length === 1 && typeof parsed[keys[0]] === 'object') {
-          console.log('[Ollama] Last resort: attempting to use inner object despite validation errors');
-          // This will throw if still invalid, but at least we tried
-          return schema.parse(parsed[keys[0]]);
-        }
-      } catch {
-        // Ignore
-      }
-      throw repairErr;
-    }
+    // Some local models wrap a valid result under a single key.
+    const normalizedSchema = z.preprocess(value => {
+      if (schema.safeParse(value).success || !value || typeof value !== 'object') return value;
+      const entries = Object.values(value);
+      return entries.length === 1 ? entries[0] : value;
+    }, schema);
+    return callLLMWithJson(messages, {
+      primary: { provider: 'ollama', baseUrl: this.baseUrl, model: this.model },
+    }, { ...options, schema: normalizedSchema });
   }
 
   capabilityInfo(): { structuredOutput: boolean; jsonMode: boolean } {

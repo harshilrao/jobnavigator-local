@@ -14,7 +14,6 @@ build/
 typecheck-api.txt
 
 # Environment and secrets
-.env
 .env.local
 .env.*.local
 npm-debug.log*
@@ -56,3 +55,14 @@ coverage/
 
 # MongoDB data (local dev)
 data/
+
+# Generated resume exports
+/output/pdf/
+/output/docx/
+
+#test
+test-export.docx
+test-export.html
+test-export.pdf
+test-resume.docx
+test-resume.txt

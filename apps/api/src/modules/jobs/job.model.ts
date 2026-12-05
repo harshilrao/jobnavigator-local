@@ -13,6 +13,7 @@ export type JobSource =
   | 'indeed'
   | 'glassdoor'
   | 'zip_recruiter'
+  | 'google'
   | 'other';
 
 export type RemoteType = 'remote' | 'hybrid' | 'onsite' | 'unspecified';
@@ -75,6 +76,7 @@ export interface JobDoc extends Document {
   normalizedTitle?: string;
   description?: string;
   descriptionStatus: DescriptionStatus;
+  descriptionRetryAt?: Date;
   location: JobLocation;
   salary?: JobSalary;
   remoteType: RemoteType;
@@ -147,6 +149,7 @@ const jobProvenanceSchema = new Schema<JobProvenance>({
       'indeed',
       'glassdoor',
       'zip_recruiter',
+      'google',
       'other',
     ],
     required: true,
@@ -175,6 +178,7 @@ const jobSchema = new Schema<JobDoc>(
       default: 'missing',
       required: true,
     },
+    descriptionRetryAt: Date,
     location: { type: jobLocationSchema, required: true },
     salary: { type: jobSalarySchema },
     remoteType: {

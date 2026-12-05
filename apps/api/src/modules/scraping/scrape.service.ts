@@ -21,31 +21,24 @@ import {
   createAdapter,
   isSourceSupported,
   listAdapters,
-  type ScrapeSource,
   type ScrapeSourceDescriptor,
 } from './adapters';
 import { type JobFilter } from '@jobnavigator/shared';
-import { fetchJobsViaJobSpy, terminateJobSpyWorker } from './jobspy-bridge';
+import { extractDerivedFields } from '../jobs/job-description';
+
 
 /**
  * Maximum jobs to save per source per session. Prevents runaway imports.
  */
 const MAX_JOBS_PER_SOURCE = 50;
 
-/** Track per-source timing for ETA calculation */
-interface SourceTiming {
-  source: JobSource;
-  jobCount: number;
-  elapsedMs: number;
-  startedAt: number;
-}
+const activeBatches = new Map<string, AbortController>();
 
 /** Calculate ETA based on observed throughput */
 function calculateETA(
   processed: number,
   totalExpected: number,
   elapsedMs: number,
-  sourceTimings: SourceTiming[]
 ): string {
   if (processed === 0 || totalExpected === 0) return 'Calculating…';
 
@@ -65,121 +58,33 @@ function calculateETA(
   return 'Calculating…';
 }
 
-/** Format elapsed time for display */
-function formatElapsed(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  if (minutes < 60) return `${minutes}m ${remainingSeconds}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
-}
-
 /** Resolve company name to Company document (create if needed). */
 async function resolveCompany(
   name?: string,
 ): Promise<Types.ObjectId | undefined> {
-  if (!name) return undefined;
-  const normalized = name.trim().toLowerCase();
-  let company = await Company.findOne({ normalizedName: normalized }).exec();
-  if (!company) {
-    company = await Company.create({
-      name: name.trim(),
-      normalizedName: normalized,
-      domains: [],
-      atsIds: [],
-    });
-  }
-  return company._id;
+  const companyName = name?.trim();
+  if (!companyName) return undefined;
+  const normalizedName = companyName.toLowerCase();
+  const company = await Company.findOneAndUpdate(
+    { normalizedName },
+    { $setOnInsert: { name: companyName, domains: [], atsIds: [] } },
+    { upsert: true, new: true },
+  ).exec();
+  return company?._id;
 }
 
-/**
- * Extract derived fields from job description text.
- * These are clearly labelled as DERIVED and not employer-verified.
- */
-function extractDerivedFields(description?: string): {
-  derivedSkills: string[];
-  derivedExperienceYears?: string;
-  derivedEducation?: string;
-  derivedBenefits: string[];
-  derivedRequirements: string[];
-} {
-  const result = {
-    derivedSkills: [] as string[],
-    derivedExperienceYears: undefined as string | undefined,
-    derivedEducation: undefined as string | undefined,
-    derivedBenefits: [] as string[],
-    derivedRequirements: [] as string[],
-  };
-
-  if (!description) return result;
-
-  const text = description.toLowerCase();
-
-  // Common skill keywords to look for
-  const skillKeywords = [
-    'javascript', 'typescript', 'python', 'java', 'c++', 'c#', 'go', 'rust', 'ruby', 'php',
-    'react', 'angular', 'vue', 'svelte', 'next.js', 'nuxt', 'node.js', 'express', 'django',
-    'flask', 'spring', 'rails', 'laravel', 'aws', 'azure', 'gcp', 'docker', 'kubernetes',
-    'terraform', 'ansible', 'jenkins', 'gitlab', 'github', 'ci/cd', 'sql', 'nosql', 'mongodb',
-    'postgresql', 'mysql', 'redis', 'elasticsearch', 'kafka', 'rabbitmq', 'graphql', 'rest',
-    'microservices', 'agile', 'scrum', 'kanban', 'jira', 'confluence', 'testing', 'jest',
-    'cypress', 'playwright', 'selenium', 'tdd', 'bdd', 'machine learning', 'ai', 'data science',
-    'pandas', 'numpy', 'tensorflow', 'pytorch', 'spark', 'hadoop', 'airflow', 'dbt',
-  ];
-
-  // Extract skills mentioned in description
-  for (const skill of skillKeywords) {
-    if (text.includes(skill)) {
-      result.derivedSkills.push(skill);
+function webUrl(value?: string): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) {
+      url.hash = '';
+      return url.href;
     }
+  } catch {
+    return undefined;
   }
-
-  // Extract experience years (e.g., "5 years", "3+ years", "2-5 years")
-  const experienceMatch = text.match(/(\d+\+?\s*(?:-|to)\s*\d+\s*years?|\d+\+?\s*years?)/i);
-  if (experienceMatch) {
-    result.derivedExperienceYears = experienceMatch[1].trim();
-  }
-
-  // Extract education requirements
-  const educationKeywords = [
-    'bachelor', 'master', 'phd', 'doctorate', 'degree', 'diploma', 'certification',
-    'associate', 'bs', 'ms', 'ba', 'ma',
-  ];
-  for (const edu of educationKeywords) {
-    if (text.includes(edu)) {
-      result.derivedEducation = edu;
-      break;
-    }
-  }
-
-  // Extract benefits
-  const benefitKeywords = [
-    'health insurance', 'dental', 'vision', '401k', '401(k)', 'pension', 'rrsp',
-    'paid time off', 'pto', 'vacation', 'sick leave', 'parental leave',
-    'remote work', 'flexible hours', 'work from home', 'wfh', 'hybrid',
-    'learning budget', 'education stipend', 'conference', 'training',
-    'stock options', 'equity', 'bonus', 'profit sharing',
-    'gym', 'wellness', 'mental health', 'therapy',
-  ];
-  for (const benefit of benefitKeywords) {
-    if (text.includes(benefit)) {
-      result.derivedBenefits.push(benefit);
-    }
-  }
-
-  // Extract requirements (look for "requirements", "qualifications", "must have" sections)
-  const reqSection = text.match(/(?:requirements?|qualifications?|must have|should have|we need)[:\s]*([^.]*(?:\.[^.]*){0,10})/i);
-  if (reqSection && reqSection[1]) {
-    const reqText = reqSection[1].trim();
-    // Split by bullet points or semicolons
-    const items = reqText.split(/[•\-\*;\n]/).map(s => s.trim()).filter(s => s.length > 10 && s.length < 200);
-    result.derivedRequirements = items.slice(0, 10); // Limit to 10
-  }
-
-  return result;
+  return undefined;
 }
 
 /**
@@ -193,9 +98,11 @@ async function upsertJobFromRawImpl(
     title?: string;
     description?: string;
     descriptionStatus?: string;
+    descriptionRetryAt?: Date;
     location?: JobLocation;
     salary?: { min?: number; max?: number; currency?: string; period?: string };
     url?: string;
+    directJobUrl?: string;
     company?: string;
     postedAt?: Date;
     // Phase 6A: Additional JobSpy fields
@@ -207,28 +114,50 @@ async function upsertJobFromRawImpl(
   source: JobSource,
   _sessionId: string,
 ): Promise<{ saved: boolean; jobId?: string; skippedReason?: string }> {
-  if (!raw.title) {
-    return { saved: false, skippedReason: 'no title' };
+  const url = webUrl(raw.url);
+  if (!raw.title?.trim() || !url) {
+    return { saved: false, skippedReason: 'missing title or listing link' };
   }
 
-  // Dedup: same source + sourceJobId already exists for this owner.
-  if (raw.sourceJobId) {
-    const existing = await Job.findOne({
-      'provenance.source': source,
-      'provenance.sourceJobId': raw.sourceJobId,
-      ownerId: new Types.ObjectId(ownerId),
-    }).exec();
-    if (existing) {
-      return { saved: false, skippedReason: 'duplicate' };
+  const directJobUrl = webUrl(raw.directJobUrl);
+  const existing = await Job.findOne({
+    'provenance.source': source,
+    $or: [
+      { 'provenance.originalUrl': url },
+      ...(raw.sourceJobId ? [{ 'provenance.sourceJobId': raw.sourceJobId }] : []),
+    ],
+    ownerId: new Types.ObjectId(ownerId),
+  }).exec();
+  if (existing) {
+    if (directJobUrl && (!existing.provenance.canonicalUrl || existing.provenance.canonicalUrl === existing.provenance.originalUrl)) {
+      await Job.updateOne({ _id: existing.id, 'provenance.canonicalUrl': existing.provenance.canonicalUrl }, {
+        $set: { 'provenance.canonicalUrl': directJobUrl },
+      });
     }
+    if (raw.description?.trim() && existing.descriptionStatus !== 'complete') {
+      await Job.updateOne({ _id: existing.id, descriptionStatus: { $ne: 'complete' } }, {
+        $set: {
+          description: raw.description,
+          descriptionStatus: raw.descriptionStatus === 'partial' ? 'partial' : 'complete',
+          ...extractDerivedFields(raw.description),
+        },
+        $unset: { descriptionRetryAt: '' },
+      });
+    } else if (raw.descriptionRetryAt && existing.descriptionStatus !== 'complete') {
+      await Job.updateOne({ _id: existing.id, descriptionStatus: { $ne: 'complete' } }, {
+        $set: { descriptionStatus: existing.description ? 'partial' : 'blocked' },
+        $max: { descriptionRetryAt: raw.descriptionRetryAt },
+      });
+    }
+    return { saved: false, skippedReason: 'duplicate' };
   }
 
   const now = new Date();
   const provenance: JobProvenance = {
     source,
     sourceJobId: raw.sourceJobId,
-    canonicalUrl: raw.url,
-    originalUrl: raw.url,
+    canonicalUrl: directJobUrl ?? url,
+    originalUrl: url,
     retrievedAt: now,
     retrievalMethod: 'scrape',
   };
@@ -246,6 +175,7 @@ async function upsertJobFromRawImpl(
       title: raw.title.trim(),
       normalizedTitle: (raw.title ?? '').trim().toLowerCase(),
       description: raw.description,
+      descriptionRetryAt: raw.descriptionRetryAt,
       descriptionStatus: (raw.descriptionStatus ?? 'missing') as
         | 'complete'
         | 'partial'
@@ -256,19 +186,10 @@ async function upsertJobFromRawImpl(
       salary: raw.salary,
       remoteType: raw.location?.remoteType ?? 'unspecified',
       departments: [],
-      sources: raw.url
-        ? [
-            {
-              source,
-              url: raw.url,
-              sourceJobId: raw.sourceJobId,
-              retrievedAt: now,
-            },
-          ]
-        : [],
+      sources: [{ source, url, sourceJobId: raw.sourceJobId, retrievedAt: now }],
       provenance,
       qualityStatus: 'limited',
-      isClosed: false,
+      isClosed: raw.descriptionStatus === 'closed',
       savedState: 'none',
 
       // Phase 6A: JobSpy-specific fields
@@ -423,13 +344,13 @@ export async function createScrapeSession(
   sources: JobSource[],
   locations: string[],
 ): Promise<ScrapeSessionDoc> {
-  const validSources = sources.filter((s) => isSourceSupported(s));
+  const validSources = [...new Set(sources.filter((s) => isSourceSupported(s)))];
   if (validSources.length === 0) {
     throw new Error('No supported sources selected');
   }
 
   // Use filter.limit as batch size (default 10), capped at 50 per source
-  const batchLimit = Math.min(filter.limit ?? 10, 50);
+  const batchLimit = Math.min(filter.limit ?? 10, MAX_JOBS_PER_SOURCE);
 
   const session = await ScrapeSession.create({
     ownerId: new Types.ObjectId(ownerId),
@@ -471,35 +392,28 @@ export async function getScrapeSession(
   }).exec();
 }
 
-/**
- * Cancel a running scrape session. Sets cancelRequested so the service loop
- * stops on the next check. Also terminates the JobSpy worker if running.
- */
+/** Cancel only the requested session and its in-flight provider request. */
 export async function cancelScrapeSession(
   ownerId: string,
   sessionId: string,
 ): Promise<ScrapeSessionDoc | null> {
   const session = await getScrapeSession(ownerId, sessionId);
-  if (!session) return null;
-  if (session.status === 'completed' || session.status === 'failed' || session.status === 'cancelled') {
-    return session;
-  }
+  if (!session || !['queued', 'paused', 'running'].includes(session.status)) return session;
+
   session.cancelRequested = true;
-  if (session.status === 'running') {
-    session.status = 'cancelled';
-    session.completedAt = new Date();
-    // Terminate the JobSpy worker process tree
-    await terminateJobSpyWorker();
-  } else if (session.status === 'queued' || session.status === 'paused') {
-    session.status = 'cancelled';
-    session.completedAt = new Date();
-  }
+  session.status = 'cancelled';
+  session.cancelledAt = new Date();
+  session.completedAt = session.cancelledAt;
   await session.save();
 
-  await emitEvent(session.id, ownerId, 'cancelled', {
-    message: 'Scrape session cancelled',
-    progress: 100,
-  });
+  const batch = activeBatches.get(sessionId);
+  if (batch) batch.abort();
+  else {
+    await emitEvent(session.id, ownerId, 'cancelled', {
+      message: 'Scrape session cancelled',
+      progress: 100,
+    });
+  }
 
   return session;
 }
@@ -558,9 +472,9 @@ export async function getScrapeEvents(
 export async function runScrapeSession(
   sessionId: string,
   ownerId: string,
-  userConfiguredSources: Record<JobSource, { identifier: string; baseUrl?: string }>,
+  getAdapter = createAdapter,
 ): Promise<void> {
-  console.log('[Scrape Service] runScrapeSession started:', { sessionId, ownerId, userConfiguredSources });
+  console.log('[Scrape Service] runScrapeSession started:', { sessionId, ownerId });
 
   // Atomically transition status from 'queued' OR 'paused' to 'running'.
   // This allows resuming a paused session.
@@ -595,7 +509,6 @@ export async function runScrapeSession(
 
   const currentOffset = session.nextOffset ?? 0;
   const batchLimit = session.batchLimit ?? 10;
-  const sessionStartedAt = session.startedAt?.getTime() ?? Date.now();
   const batchStartedAt = Date.now();
 
   console.log('[Scrape Service] Resuming session at offset:', { currentOffset, batchLimit });
@@ -605,20 +518,20 @@ export async function runScrapeSession(
   let totalSkipped = 0;
   let totalFailed = 0;
   let anySourceHasMore = false;
+  let successfulSources = 0;
 
-  // Track timing for ETA
-  const sourceTimings: SourceTiming[] = [];
   let jobsProcessedInBatch = 0;
   let jobsExpectedInBatch = batchLimit * session.sources.length; // rough estimate
 
   // Create abort controller for this batch
   const batchAbortController = new AbortController();
   const abortSignal = batchAbortController.signal;
+  activeBatches.set(sessionId, batchAbortController);
 
   // Helper to emit progress with ETA
   const emitProgress = async (source?: JobSource, message?: string) => {
     const elapsedMs = Date.now() - batchStartedAt;
-    const eta = calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, elapsedMs, sourceTimings);
+    const eta = calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, elapsedMs);
     await emitEvent(session.id, ownerId, 'progress', {
       source,
       message: message ?? `Processing… ${jobsProcessedInBatch}/${jobsExpectedInBatch}`,
@@ -650,23 +563,23 @@ export async function runScrapeSession(
       console.log('[Scrape Service] Processing source:', { source, sessionId: session.id, offset: currentOffset, limit: batchLimit });
 
       const sourceCount = findSourceCount(session.counts, source)!;
-      const sourceStartedAt = Date.now();
 
       await emitEvent(session.id, ownerId, 'source_started', {
         source,
         message: `Starting ${source} (offset ${currentOffset}, limit ${batchLimit})`,
         progress: jobsExpectedInBatch > 0 ? Math.min(99, Math.round((jobsProcessedInBatch / jobsExpectedInBatch) * 100)) : 0,
         elapsedMs: Date.now() - batchStartedAt,
-        eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt, sourceTimings),
+        eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt),
         counts: session.counts,
       });
 
-      const cfg = userConfiguredSources[source];
-      const adapter = createAdapter(source as ScrapeSource, cfg?.identifier ?? 'configure-in-settings', cfg?.baseUrl);
+      const adapter = getAdapter(source);
       if (!adapter) {
+        sourceCount.failed += 1;
+        totalFailed += 1;
         await emitEvent(session.id, ownerId, 'error', {
           source,
-          message: `No adapter available for ${source}`,
+          message: `${source} is no longer available for new searches.`,
         });
         continue;
       }
@@ -684,7 +597,7 @@ export async function runScrapeSession(
         const result = await adapter.fetchJobs({
           query: filter.q,
           company: undefined,
-          location: filter.locations?.[0],
+          location: (filter.locations?.length ? filter.locations : session.locations).join(', ') || undefined,
           limit: batchLimit,
           offset: currentOffset,
           signal: abortSignal,
@@ -696,8 +609,10 @@ export async function runScrapeSession(
           hasMore: result.hasMore,
         });
 
-        if (result.hasMore) {
-          anySourceHasMore = true;
+        successfulSources += 1;
+        anySourceHasMore ||= result.hasMore;
+        if (result.warning) {
+          await emitEvent(session.id, ownerId, 'warning', { source, message: result.warning });
         }
 
         // Cancellation check after fetch
@@ -716,7 +631,7 @@ export async function runScrapeSession(
             message: `Found: ${rawJob.title} at ${rawJob.company}`,
             progress: jobsExpectedInBatch > 0 ? Math.min(99, Math.round((jobsProcessedInBatch / jobsExpectedInBatch) * 100)) : 0,
             elapsedMs: Date.now() - batchStartedAt,
-            eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt, sourceTimings),
+            eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt),
             counts: session.counts,
           });
         }
@@ -726,35 +641,31 @@ export async function runScrapeSession(
           if (await isCancelled(session.id, ownerId)) break;
           if (abortSignal.aborted) break;
 
-          // Apply shared filter client-side (title/company/location matching).
-          if (filter.q) {
-            const q = filter.q.toLowerCase();
-            if (
-              !rawJob.title.toLowerCase().includes(q) &&
-              !(rawJob.company ?? '').toLowerCase().includes(q) &&
-              !(rawJob.location ?? '').toLowerCase().includes(q)
-            ) {
-              continue;
-            }
-          }
-
           sourceCount.valid += 1;
-          sourceCount.matchedFilters += 1;
           jobsProcessedInBatch += 1;
+          const searchable = [rawJob.title, rawJob.company, rawJob.location, rawJob.description]
+            .filter(Boolean).join(' ').toLowerCase();
+          const excluded = (terms: string | undefined, value: string) => terms?.toLowerCase()
+            .split(',').map((term) => term.trim()).some((term) => term && value.includes(term));
+          if (excluded(filter.excludeKeywords, searchable) ||
+              excluded(filter.excludeCompanies, rawJob.company?.toLowerCase() ?? '')) {
+            sourceCount.skipped += 1;
+            totalSkipped += 1;
+            continue;
+          }
+          sourceCount.matchedFilters += 1;
 
           // Check description status.
-          if (
-            rawJob.descriptionStatus === 'missing' ||
-            rawJob.descriptionStatus === 'blocked'
-          ) {
+          if (rawJob.descriptionStatus !== 'complete') {
             sourceCount.missingDescriptions += 1;
           }
 
           const saved = await upsertJobFromRawImpl(ownerId, {
             ...rawJob,
-            location: rawJob.location
-              ? { city: rawJob.location, remoteType: 'unspecified' }
-              : undefined,
+            location: {
+              ...(rawJob.location ? { city: rawJob.location } : {}),
+              remoteType: rawJob.workArrangement ?? (rawJob.isRemote === true ? 'remote' : 'unspecified'),
+            },
           }, source, session.id);
 
           if (saved.saved) {
@@ -767,7 +678,7 @@ export async function runScrapeSession(
               message: `Saved: ${rawJob.title}`,
               progress: jobsExpectedInBatch > 0 ? Math.min(99, Math.round((jobsProcessedInBatch / jobsExpectedInBatch) * 100)) : 0,
               elapsedMs: Date.now() - batchStartedAt,
-              eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt, sourceTimings),
+              eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt),
               counts: session.counts,
             });
           } else if (saved.skippedReason === 'duplicate') {
@@ -779,7 +690,7 @@ export async function runScrapeSession(
               message: `Skipped (duplicate): ${rawJob.title}`,
               progress: jobsExpectedInBatch > 0 ? Math.min(99, Math.round((jobsProcessedInBatch / jobsExpectedInBatch) * 100)) : 0,
               elapsedMs: Date.now() - batchStartedAt,
-              eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt, sourceTimings),
+              eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt),
               counts: session.counts,
             });
           } else {
@@ -793,17 +704,9 @@ export async function runScrapeSession(
           }
         }
 
-        // Record timing for this source
-        sourceTimings.push({
-          source,
-          jobCount: result.jobs.length,
-          elapsedMs: Date.now() - sourceStartedAt,
-          startedAt: sourceStartedAt,
-        });
-
       } catch (err) {
         // Check if it's an abort error
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        if (abortSignal.aborted) {
           console.log('[Scrape Service] Adapter fetch aborted for source:', source);
           break;
         }
@@ -820,12 +723,13 @@ export async function runScrapeSession(
     const wasCancelled = await isCancelled(session.id, ownerId) || abortSignal.aborted;
 
     if (wasCancelled) {
-      console.log('[Scrape Service] Session was cancelled, terminating worker');
-      // Ensure JobSpy worker is terminated on cancellation
-      await terminateJobSpyWorker();
       session.status = 'cancelled';
       session.completedAt = new Date();
       session.cancelledAt = new Date();
+    } else if (successfulSources === 0 && totalFailed > 0) {
+      session.status = 'failed';
+      session.errorMessage = 'The selected sources did not finish. See the search activity for details.';
+      session.completedAt = new Date();
     } else if (anySourceHasMore) {
       // More jobs available - pause and advance offset for next batch
       session.status = 'paused';
@@ -845,22 +749,19 @@ export async function runScrapeSession(
     await session.save();
 
     const finalElapsedMs = Date.now() - batchStartedAt;
-    const finalEta = wasCancelled ? 'N/A' : calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, finalElapsedMs, sourceTimings);
+    const finalEta = wasCancelled ? 'N/A' : calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, finalElapsedMs);
 
     const finalEventType = wasCancelled ? 'cancelled' : (session.status === 'paused' ? 'progress' : 'complete');
     await emitEvent(session.id, ownerId, finalEventType, {
       message: wasCancelled
         ? `Cancelled: ${totalSaved} saved, ${totalSkipped} skipped, ${totalFailed} failed`
         : `Batch ${session.status}: ${totalSaved} saved, ${totalSkipped} skipped, ${totalFailed} failed${session.status === 'paused' ? `, next offset: ${session.nextOffset}` : ''}`,
-      progress: wasCancelled || session.status === 'completed' ? 100 : 50,
+      progress: session.status === 'paused' ? 50 : 100,
       elapsedMs: finalElapsedMs,
       eta: finalEta,
       counts: session.counts,
     });
   } catch (err) {
-    // On any unexpected error, ensure worker is terminated
-    await terminateJobSpyWorker();
-
     session.status = 'failed';
     session.errorMessage = err instanceof Error ? err.message : String(err);
     session.completedAt = new Date();
@@ -871,6 +772,8 @@ export async function runScrapeSession(
     });
 
     throw err;
+  } finally {
+    activeBatches.delete(sessionId);
   }
 }
 

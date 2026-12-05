@@ -1,16 +1,17 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { sign, verify, type Secret, type SignOptions, type VerifyOptions } from 'jsonwebtoken';
+import type { Secret, SignOptions } from 'jsonwebtoken';
 
 const require = createRequire(import.meta.url);
 
 // jsonwebtoken is CommonJS; use createRequire so ESM typecheck/runtime resolve it.
 const jwt = require('jsonwebtoken');
 
-const ACCESS_SECRET: Secret = process.env.JWT_ACCESS_SECRET ?? 'dev-access-secret-change-me';
-const REFRESH_SECRET: Secret = process.env.JWT_REFRESH_SECRET ?? 'dev-refresh-secret-change-me';
+const accessSecret = (): Secret => process.env.JWT_ACCESS_SECRET ?? 'dev-access-secret-change-me';
+const refreshSecret = (): Secret => process.env.JWT_REFRESH_SECRET ?? 'dev-refresh-secret-change-me';
 
 export const ACCESS_TTL = '7h';
-export const REFRESH_TTL = '7d';
+export const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export interface TokenPayload {
   sub: string; // userId
@@ -19,25 +20,23 @@ export interface TokenPayload {
 }
 
 export function signAccessToken(payload: TokenPayload): string {
-  return jwt.sign(payload, ACCESS_SECRET, { expiresIn: ACCESS_TTL } as SignOptions);
+  return jwt.sign(payload, accessSecret(), { expiresIn: ACCESS_TTL } as SignOptions);
 }
 
 export function signRefreshToken(payload: TokenPayload): string {
-  return jwt.sign(payload, REFRESH_SECRET, { expiresIn: REFRESH_TTL } as SignOptions);
+  return jwt.sign(payload, refreshSecret(), { expiresIn: REFRESH_TTL_SECONDS, jwtid: randomUUID() } as SignOptions);
 }
 
 export function verifyAccessToken(token: string): TokenPayload {
-  return jwt.verify(token, ACCESS_SECRET, {}) as TokenPayload;
+  return jwt.verify(token, accessSecret(), { algorithms: ['HS256'] }) as TokenPayload;
 }
 
 export function verifyRefreshToken(token: string): TokenPayload {
-  return jwt.verify(token, REFRESH_SECRET, {}) as TokenPayload;
+  return jwt.verify(token, refreshSecret(), { algorithms: ['HS256'] }) as TokenPayload;
 }
 
 export function hashToken(token: string): string {
-  // Deterministic hash so we can look up / revoke a refresh token without storing plaintext.
-  const crypto = require('node:crypto');
-  return crypto.createHash('sha256').update(token).digest('hex');
+  return createHash('sha256').update(token).digest('hex');
 }
 
 export function isDev(): boolean {

@@ -37,6 +37,7 @@ export type CoverLetterTemplate = z.infer<typeof CoverLetterTemplateSchema>;
 export const CanonicalResumeSchema = z.object({
   basics: z.object({
     name: z.string(),
+    headline: z.string().nullable().optional(),
     email: z.string().email().nullable().optional(),
     phone: z.string().nullable().optional(),
     location: z.string().nullable().optional(),
@@ -104,6 +105,12 @@ export const CanonicalResumeSchema = z.object({
     language: z.string(),
     proficiency: z.enum(['native', 'fluent', 'conversational', 'basic']).nullable().optional(),
   })).default([]),
+  awards: z.array(z.object({
+    name: z.string(),
+    issuer: z.string(),
+    date: z.string().nullable().optional(),
+    url: z.string().nullable().optional(),
+  })).optional(),
 });
 export type CanonicalResume = z.infer<typeof CanonicalResumeSchema>;
 
@@ -111,21 +118,21 @@ export type CanonicalResume = z.infer<typeof CanonicalResumeSchema>;
 export const CanonicalCoverLetterSchema = z.object({
   header: z.object({
     senderName: z.string(),
-    senderEmail: z.string().email(),
+    senderEmail: z.union([z.string().email(), z.literal('')]),
     senderPhone: z.string().nullable().optional(),
     senderLocation: z.string().nullable().optional(),
     recipientName: z.string().nullable().optional(),
     recipientTitle: z.string().nullable().optional(),
     companyName: z.string(),
     companyAddress: z.string().nullable().optional(),
-    date: z.string(), // ISO date string
+    date: z.string(),
   }),
   salutation: z.string().nullable().optional(),
   body: z.array(z.string()).default([]),
   closing: z.string().nullable().optional(),
   signature: z.string().nullable().optional(),
   tone: z.enum(['professional', 'enthusiastic', 'confident', 'conversational']).nullable().optional().default('professional'),
-  length: z.enum(['short', 'medium', 'long']).nullable().optional().default('medium'),
+  length: z.enum(['concise', 'standard', 'detailed', 'short', 'medium', 'long']).nullable().optional().default('standard'),
 });
 export type CanonicalCoverLetter = z.infer<typeof CanonicalCoverLetterSchema>;
 
@@ -228,7 +235,7 @@ export const ExportOptionsSchema = z.object({
     bottom: z.number().default(20),
     left: z.number().default(20),
   }).optional(),
-  pageSize: z.enum(['A4', 'Letter']).default('A4'),
+  pageSize: z.enum(['A4', 'Letter']).default('Letter'),
 });
 export type ExportOptions = z.infer<typeof ExportOptionsSchema>;
 

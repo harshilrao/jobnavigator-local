@@ -11,6 +11,9 @@ import jobsRouter from './modules/jobs/job.route';
 import scrapeRouter from './modules/scraping/scrape.route';
 import aiRouter from './modules/ai/ai.route';
 import { resumeRouter } from './modules/resumes/resume.route';
+import settingsRouter from './modules/settings/settings.route';
+import { applicationRouter } from './modules/applications/application.route';
+import { monitorRouter } from './modules/jobs/monitor';
 import { getEnv } from './config/env';
 
 export function createApp(): Application {
@@ -24,6 +27,7 @@ export function createApp(): Application {
     cors({
       origin: env.WEB_ORIGIN ?? 'http://localhost:5173',
       credentials: true,
+      exposedHeaders: ['Content-Disposition'],
     })
   );
 
@@ -46,6 +50,7 @@ export function createApp(): Application {
   app.use('/api/persona', personaRouter);
   app.use('/api/documents', documentsRouter);
   app.use('/api/jobs', jobsRouter);
+  app.use('/api/applications', applicationRouter);
 
 // Protected scraping routes (require valid access token).
 app.use('/api/scrape', scrapeRouter);
@@ -55,6 +60,12 @@ app.use('/api/ai', aiRouter);
 
 // Protected resume routes (require valid access token).
 app.use('/api/resumes', resumeRouter);
+
+// Protected settings routes (require valid access token).
+app.use('/api/settings', settingsRouter);
+
+// Protected monitor routes (require valid access token).
+app.use('/api/monitor', monitorRouter);
 
   // Development-only demo endpoint (harmless deterministic fixtures).
   if (env.NODE_ENV === 'development') {

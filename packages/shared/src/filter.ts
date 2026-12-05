@@ -45,7 +45,7 @@ export const JobFilterSchema = z.object({
   seniority: z.enum(['intern', 'entry', 'mid', 'senior', 'lead', 'unspecified']).optional(),
   // Employment type (for ATS sources, separate from JobSpy jobType)
   employmentType: z.enum(['full-time', 'part-time', 'contract', 'temporary', 'freelance', 'unspecified']).optional(),
-  // Fetch full job descriptions (slower, default false)
+  // Fetch full job descriptions (slower, enabled by default)
   fetchDescription: z.boolean().optional(),
 });
 
@@ -53,19 +53,13 @@ export type JobFilter = z.infer<typeof JobFilterSchema>;
 
 export type ParsedJobFilter = z.infer<typeof JobFilterSchema>;
 
-/** Provider adapter contract used by Phase 4 scraping + Phase 6A JobSpy sources. */
+/** Provider adapter contract used by public job-board searches. */
 export const ScrapeSourceSchema = z.enum([
-  // Phase 4 ATS adapters
-  'greenhouse',
-  'lever',
-  'ashby',
-  'smartrecruiters',
-  'other',
-  // Phase 6A JobSpy aggregator sources
   'linkedin',
   'indeed',
   'glassdoor',
   'zip_recruiter',
+  'google',
 ]);
 
 export type ScrapeSource = z.infer<typeof ScrapeSourceSchema>;
@@ -90,7 +84,7 @@ export const JobSpyFilterSchema = z.object({
   easyApply: z.boolean().optional(),
   // Radius (km) - only if reliable
   radiusKm: z.number().int().positive().optional(),
-  // Fetch full job descriptions (slower, default false)
+  // Fetch full job descriptions (slower, enabled by default)
   fetchDescription: z.boolean().optional(),
 });
 export type JobSpyFilter = z.infer<typeof JobSpyFilterSchema>;
@@ -158,8 +152,10 @@ export interface RawJob {
   company?: string;
   location?: string;
   url: string;
+  directJobUrl?: string;
   description?: string;
   descriptionStatus?: 'complete' | 'partial' | 'missing' | 'blocked' | 'closed';
+  descriptionRetryAt?: Date;
   salary?: { min?: number; max?: number; currency?: string; period?: 'hour' | 'month' | 'year' };
   postedAt?: Date;
 
@@ -184,4 +180,5 @@ export interface JobDetail {
 export interface FetchJobsResult {
   jobs: RawJob[];
   hasMore: boolean;
+  warning?: string;
 }

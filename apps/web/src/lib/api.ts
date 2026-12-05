@@ -1,118 +1,141 @@
-import type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
+import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://localhost:3000';
 
-/** Bearer token held in memory; persisted to localStorage so sessions survive reloads. */
+type SessionUser = { id: string; email: string };
+type Session = { accessToken: string; user: SessionUser };
+
 let authToken: string | null = null;
-let currentUser: { id: string; email: string } | null = null;
+let currentUser: SessionUser | null = null;
+let sessionVersion = 0;
+let refreshInFlight: Promise<string | null> | undefined;
+let authQueue = Promise.resolve();
+const sessionListeners = new Set<() => void>();
 
 function loadStoredSession(): void {
   if (typeof localStorage === 'undefined') return;
-  const stored = localStorage.getItem('jn_token');
-  if (stored) authToken = stored;
-  const userRaw = localStorage.getItem('jn_user');
-  if (userRaw) {
-    try {
-      currentUser = JSON.parse(userRaw);
-    } catch {
-      /* ignore corrupt stored user */
-    }
+  const token = localStorage.getItem('jn_token');
+  const user = localStorage.getItem('jn_user');
+  if (!token || !user) return;
+  try {
+    currentUser = JSON.parse(user);
+    if (currentUser) authToken = token;
+  } catch {
+    // A corrupt stored profile will be replaced at sign-in.
   }
 }
 loadStoredSession();
 
-export function setAuthToken(token: string | null) {
-  authToken = token;
+function saveSession(session: Session | null) {
+  authToken = session?.accessToken ?? null;
+  const user = session?.user ?? null;
+  const changed = currentUser?.id !== user?.id || currentUser?.email !== user?.email;
   if (typeof localStorage !== 'undefined') {
-    if (token) localStorage.setItem('jn_token', token);
-    else localStorage.removeItem('jn_token');
+    if (session) {
+      localStorage.setItem('jn_token', session.accessToken);
+      if (changed) localStorage.setItem('jn_user', JSON.stringify(user));
+    } else {
+      localStorage.removeItem('jn_token');
+      localStorage.removeItem('jn_user');
+    }
   }
+  if (changed) {
+    currentUser = user;
+    sessionListeners.forEach(listener => listener());
+  }
+}
+
+export function setSession(session: Session | null): void {
+  sessionVersion++;
+  saveSession(session);
 }
 
 export function getAuthToken(): string | null {
   return authToken;
 }
 
-export function setCurrentUser(user: { id: string; email: string } | null) {
-  currentUser = user;
-  if (typeof localStorage !== 'undefined') {
-    if (user) localStorage.setItem('jn_user', JSON.stringify(user));
-    else localStorage.removeItem('jn_user');
-  }
-}
-
-export function getCurrentUser(): { id: string; email: string } | null {
+export function getCurrentUser(): SessionUser | null {
   return currentUser;
 }
 
-async function fetchJson<T>(
-  path: string,
-  init?: RequestInit,
-  token?: string | null,
-): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (init?.headers) {
-    if (init.headers instanceof Headers) {
-      init.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-    } else if (Array.isArray(init.headers)) {
-      for (const [key, value] of init.headers) {
-        headers[key] = value;
-      }
-    } else {
-      Object.assign(headers, init.headers);
+export function subscribeToSession(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+// Refresh tokens rotate on the API. The lock also serializes auth calls across tabs
+// in browsers that support Web Locks.
+function withAuthLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (globalThis.navigator?.locks) return navigator.locks.request('jobnavigator-auth', operation);
+  const result = authQueue.then(operation);
+  authQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function refreshSession(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+
+  const version = sessionVersion;
+  const userId = currentUser?.id;
+  refreshInFlight = withAuthLock(async () => {
+    if (version !== sessionVersion) return null;
+    const response = await fetch(`${API_BASE}/api/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    if (version !== sessionVersion) return null;
+    if (!response.ok) {
+      if ([400, 401, 403].includes(response.status)) setSession(null);
+      return null;
     }
-  }
-  const effectiveToken = token ?? authToken;
-  if (effectiveToken) {
-    headers.Authorization = `Bearer ${effectiveToken}`;
-  }
-  console.log('[API] fetchJson', { path, method: init?.method || 'GET', hasToken: !!effectiveToken });
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    console.error('[API] fetchJson error', { path, status: res.status, statusText: res.statusText, response: text });
-    throw new Error(
-      `API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`,
-    );
-  }
-  const data = (await res.json()) as T;
-  console.log('[API] fetchJson success', { path, data });
-  return data;
+
+    const session: Session = await response.json();
+    if (version !== sessionVersion) return null;
+    if (session.user.id !== userId) {
+      setSession(null);
+      return null;
+    }
+    saveSession(session);
+    return session.accessToken;
+  }).catch(() => null).finally(() => { refreshInFlight = undefined; });
+  return refreshInFlight;
 }
 
-export interface HealthResponse {
-  status: string;
-  version: string;
-  uptime: number;
-  database: { connected: boolean; status: string; name?: string };
-  ollama: { reachable: boolean; url: string; model?: string };
-  timestamp: string;
-}
-
-export async function getHealth(): Promise<HealthResponse> {
-  return fetchJson<HealthResponse>('/api/health');
-}
-
-export interface DemoResponse {
-  message: string;
-  env?: string;
-  version?: string;
-  fixtures: {
-    stats: { savedJobs: number; searches: number; applications: number };
-    sources: string[];
+async function fetchWithSession(path: string, init?: RequestInit, token?: string | null): Promise<Response> {
+  const originalToken = token ?? authToken;
+  const version = sessionVersion;
+  const send = (bearer: string | null) => {
+    const headers = new Headers(init?.headers);
+    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+    return fetch(`${API_BASE}${path}`, { ...init, headers });
   };
-  timestamp: string;
+
+  const response = await send(originalToken);
+  if (response.status !== 401 || !originalToken || init?.signal?.aborted || version !== sessionVersion) return response;
+
+  // Another request may already have renewed the access token by the time this 401 arrives.
+  const replacement = originalToken === authToken ? await refreshSession() : authToken;
+  if (!replacement || version !== sessionVersion || init?.signal?.aborted) return response;
+
+  const retry = await send(replacement);
+  if (retry.status === 401 && version === sessionVersion && replacement === authToken) setSession(null);
+  return retry;
 }
 
-export async function getDemo(): Promise<DemoResponse> {
-  return fetchJson<DemoResponse>('/api/demo');
+async function requireOk(response: Response): Promise<void> {
+  if (response.ok) return;
+  const text = await response.text().catch(() => '');
+  throw new Error(`API ${response.status} ${response.statusText}${text ? ': ' + text : ''}`);
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit, token?: string | null): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const response = await fetchWithSession(path, { ...init, headers }, token);
+  await requireOk(response);
+  return response.json() as Promise<T>;
 }
 
 // ----- Jobs -----
@@ -161,6 +184,7 @@ export interface JobView {
     | 'missing'
     | 'blocked'
     | 'closed';
+  descriptionRetryAt?: string;
   location: JobLocation;
   salary?: JobSalary;
   remoteType: 'remote' | 'hybrid' | 'onsite' | 'unspecified';
@@ -305,6 +329,17 @@ export interface UserJobUpdate {
     | 'withdrawn';
 }
 
+export function saveJobDescription(jobId: string, description: string): Promise<JobView> {
+  return fetchJson(`/api/jobs/${encodeURIComponent(jobId)}/description`, {
+    method: 'PATCH',
+    body: JSON.stringify({ description }),
+  }, getAuthToken());
+}
+
+export function retryLinkedInDescription(jobId: string): Promise<JobView> {
+  return fetchJson(`/api/jobs/${encodeURIComponent(jobId)}/description/refresh`, { method: 'POST' });
+}
+
 export async function updateUserJob(
   id: string,
   update: UserJobUpdate,
@@ -391,18 +426,11 @@ export async function uploadDocument(
 ): Promise<UploadDocumentResponse> {
   const form = new FormData();
   form.append('file', file);
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/documents/upload?type=${documentType}`, {
+  const res = await fetchWithSession(`/api/documents/upload?type=${documentType}`, {
     method: 'POST',
-    headers,
     body: form,
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`);
-  }
+  await requireOk(res);
   return (await res.json()) as UploadDocumentResponse;
 }
 
@@ -412,16 +440,18 @@ export async function deleteDocument(id: string): Promise<{ ok: boolean }> {
   }, getAuthToken());
 }
 
-export function getDocumentPreviewUrl(id: string): string {
-  const token = getAuthToken();
-  const base = `${API_BASE}/api/documents/${encodeURIComponent(id)}/preview`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
-}
-
-export function getDocumentDownloadUrl(id: string): string {
-  const token = getAuthToken();
-  const base = `${API_BASE}/api/documents/${encodeURIComponent(id)}/download`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+export async function getOriginalDocumentFile(id: string, mode: 'download' | 'preview'): Promise<Blob> {
+  const response = await fetchWithSession(`/api/documents/${encodeURIComponent(id)}/${mode}`);
+  await requireOk(response);
+  const file = await response.blob();
+  // A preview blob has the web app's origin. Only allow supported document types.
+  if (mode === 'preview' && ![
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ].includes(file.type)) {
+    return file.slice(0, file.size, 'application/octet-stream');
+  }
+  return file;
 }
 
 // ----- Auth -----
@@ -433,7 +463,7 @@ export interface Credentials {
 
 export interface AuthResponse {
   accessToken: string;
-  refreshToken: string;
+  refreshToken?: string;
   user: {
     id: string;
     email: string;
@@ -443,34 +473,34 @@ export interface AuthResponse {
   };
 }
 
-export async function login(credentials: Credentials): Promise<AuthResponse> {
-  return fetchJson<AuthResponse>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(credentials),
+async function requestAuth<T>(operation: 'login' | 'register' | 'logout', body: object): Promise<T> {
+  return withAuthLock(async () => {
+    const response = await fetch(`${API_BASE}/api/auth/${operation}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    await requireOk(response);
+    return response.json() as Promise<T>;
   });
 }
 
+export async function login(credentials: Credentials): Promise<AuthResponse> {
+  return requestAuth('login', credentials);
+}
+
 export async function register(credentials: Credentials): Promise<AuthResponse> {
-  return fetchJson<AuthResponse>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(credentials),
-  });
+  return requestAuth('register', credentials);
 }
 
 export async function getMe(): Promise<AuthResponse['user']> {
   return fetchJson<AuthResponse['user']>('/api/auth/me', undefined, getAuthToken());
 }
 
-export async function logout(refreshToken?: string): Promise<{ ok: boolean }> {
-  try {
-    return fetchJson<{ ok: boolean }>('/api/auth/logout', {
-      method: 'POST',
-      body: JSON.stringify({ refreshToken }),
-    }, getAuthToken());
-  } finally {
-    setAuthToken(null);
-    setCurrentUser(null);
-  }
+export async function logout(): Promise<{ ok: boolean }> {
+  setSession(null);
+  return requestAuth('logout', {});
 }
 
 // ----- Scrape (Phase 4) -----
@@ -490,6 +520,7 @@ export type ScrapeEventType =
   | 'job_saved'
   | 'job_skipped'
   | 'progress'
+  | 'warning'
   | 'error'
   | 'cancelled'
   | 'complete';
@@ -563,13 +594,6 @@ export interface CreateSessionRequest {
   locations?: string[];
 }
 
-function authHeaders(): Record<string, string> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
 export async function getAdapters(): Promise<{ adapters: AdapterDescriptor[] }> {
   return fetchJson<{ adapters: AdapterDescriptor[] }>('/api/scrape/adapters', undefined, getAuthToken());
 }
@@ -606,11 +630,9 @@ export async function cancelScrapeSession(id: string): Promise<{
 
 export async function runScrapeSession(
   id: string,
-  sources?: Record<string, { identifier?: string; baseUrl?: string }>
 ): Promise<{ id: string; status: ScrapeSessionStatus }> {
   return fetchJson(`/api/scrape/sessions/${encodeURIComponent(id)}/run`, {
     method: 'POST',
-    body: JSON.stringify({ sources: sources ?? {} }),
   }, getAuthToken());
 }
 
@@ -626,9 +648,8 @@ export function scrapeEventStream(
   const controller = new AbortController();
   let closed = false;
 
-  const promise = fetch(`${API_BASE}/api/scrape/sessions/${encodeURIComponent(sessionId)}/events`, {
+  const promise = fetchWithSession(`/api/scrape/sessions/${encodeURIComponent(sessionId)}/events`, {
     headers: {
-      ...authHeaders(),
       Accept: 'text/event-stream',
       'Cache-Control': 'no-cache',
     },
@@ -730,6 +751,23 @@ export interface MatchReportView {
   errorMessage?: string;
 }
 
+/** Match report output (from AI scoring) */
+export interface MatchReportOutput {
+  fitSummary: string;
+  requiredSkills: Array<{
+    skill: string;
+    requirement: 'required' | 'preferred';
+    jdEvidence: string;
+    resumeEvidence: string;
+    status: 'met' | 'partial' | 'missing' | 'unknown';
+  }>;
+  relevantKeywords: string[];
+  cautions: string[];
+  suggestedImprovements: string[];
+  matchScore: number;
+  rubric: string;
+}
+
 export async function scoreJob(
   jobId: string,
   body: ScoreJobRequest,
@@ -767,6 +805,11 @@ export interface ResumeTemplateView {
   updatedAt: string;
 }
 
+export interface ResumeTemplateDetail extends ResumeTemplateView {
+  htmlTemplate: string;
+  cssTemplate: string;
+}
+
 export interface CoverLetterTemplateView {
   id: string;
   ownerId: string;
@@ -778,9 +821,15 @@ export interface CoverLetterTemplateView {
   updatedAt: string;
 }
 
+export interface CoverLetterTemplateDetail extends CoverLetterTemplateView {
+  htmlTemplate: string;
+  cssTemplate: string;
+}
+
 export interface CanonicalResume {
   basics: {
     name: string;
+    headline?: string | null;
     email?: string;
     phone?: string;
     location?: string;
@@ -823,6 +872,7 @@ export interface CanonicalResume {
     technologies: string[];
     url?: string;
   }>;
+  awards?: CanonicalResume['certifications'];
   certifications: Array<{
     name: string;
     issuer: string;
@@ -852,11 +902,12 @@ export interface CanonicalCoverLetter {
   closing: string;
   signature: string;
   tone: 'professional' | 'enthusiastic' | 'confident' | 'conversational';
-  length: 'short' | 'medium' | 'long';
+  length: 'concise' | 'standard' | 'detailed' | 'short' | 'medium' | 'long';
 }
 
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
+  originalCanonicalResume: CanonicalResume;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -868,6 +919,56 @@ export interface TailoredResumeResponse {
   }>;
   warnings: string[];
   generatedDocumentId: string;
+  resumeId?: string;
+  autoScore?: MatchReportOutput;
+  tracerLinks?: Record<string, string>;
+  stages?: {
+    keywordCoverage?: JobKeywordCoverage;
+    analyze?: {
+      fitScore: number;
+      missingKeywords: Array<{ keyword: string; reason: string }>;
+      analysis: string;
+    };
+    rewrite?: {
+      summary?: string | null;
+      experience: Array<{
+        bullets: string[];
+        suggested_bullets: string[];
+        description: string;
+      }>;
+      skills: Record<string, string[]>;
+    };
+    ats?: {
+      formatScore: number;
+      keywordScore: number;
+      semanticScore: number;
+      overallScore: number;
+      flags: Array<{
+        type: string;
+        severity: string;
+        message: string;
+        location: string;
+      }>;
+      recommendations: string[];
+    };
+    corrections?: Array<{
+      pass: number;
+      atsResult: {
+        formatScore: number;
+        keywordScore: number;
+        semanticScore: number;
+        overallScore: number;
+        flags: Array<{
+          type: string;
+          severity: string;
+          message: string;
+          location: string;
+        }>;
+        recommendations: string[];
+      };
+      changesMade: string[];
+    }>;
+  };
 }
 
 export interface GeneratedCoverLetterResponse {
@@ -875,6 +976,7 @@ export interface GeneratedCoverLetterResponse {
   htmlPreview: string;
   warnings: string[];
   generatedDocumentId: string;
+  tracerLinks?: Record<string, string>;
 }
 
 export interface TailorResumeInput {
@@ -907,6 +1009,7 @@ export interface GeneratedDocumentView {
   jobId: string;
   originalResumeId: string;
   matchReportId?: string;
+  resumeId?: string;
   type: GeneratedDocumentType;
   status: GeneratedDocumentStatus;
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
@@ -917,6 +1020,19 @@ export interface GeneratedDocumentView {
   createdAt: string;
   updatedAt: string;
   exportedAt?: string;
+}
+
+export interface ResumeRevisionView {
+  id: string;
+  name: string;
+  jobId?: string;
+  jobTitle?: string;
+  template: string;
+  createdAt: string;
+  isCurrent: boolean;
+  changesCount?: number;
+  atsScore?: number;
+  canonicalResume?: CanonicalResume;
 }
 
 export interface ExportOptions {
@@ -991,6 +1107,14 @@ export async function deleteCoverLetterTemplate(id: string): Promise<{ ok: boole
   }, getAuthToken());
 }
 
+export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetail | null> {
+  return fetchJson<ResumeTemplateDetail>(`/api/resumes/templates/resume/${encodeURIComponent(id)}`, undefined, getAuthToken());
+}
+
+export async function getCoverLetterTemplate(id: string): Promise<CoverLetterTemplateDetail | null> {
+  return fetchJson<CoverLetterTemplateDetail>(`/api/resumes/templates/cover-letter/${encodeURIComponent(id)}`, undefined, getAuthToken());
+}
+
 export async function tailorResume(input: TailorResumeInput): Promise<TailoredResumeResponse> {
   console.log('[API] tailorResume called', { input, token: getAuthToken() ? 'present' : 'MISSING' });
   return fetchJson<TailoredResumeResponse>('/api/resumes/tailor', {
@@ -1000,35 +1124,154 @@ export async function tailorResume(input: TailorResumeInput): Promise<TailoredRe
 }
 
 export async function generateCoverLetter(input: GenerateCoverLetterInput): Promise<GeneratedCoverLetterResponse> {
-  console.log('[API] generateCoverLetter called', { input, token: getAuthToken() ? 'present' : 'MISSING' });
   return fetchJson<GeneratedCoverLetterResponse>('/api/resumes/cover-letter', {
     method: 'POST',
     body: JSON.stringify(input),
   }, getAuthToken());
 }
 
-export async function approveGeneratedDocument(id: string): Promise<GeneratedDocumentView> {
+// ===== Async / Background Job API (Phase 6R.2) =====
+
+export interface TailorResumeAsyncInput {
+  baseResumeId: string; // Resume ID or "persona"
+  jobId?: string;
+  jdText?: string;
+  templateId?: string;
+  matchReportId?: string;
+  instructions?: string;
+}
+
+export interface TailorResumeAsyncResponse {
+  runId: string;
+  deduplicated: boolean;
+}
+
+export interface CoverLetterAsyncInput {
+  resumeId: string; // Resume ID or "persona"
+  jobId?: string;
+  jdText?: string;
+  voiceId?: string;
+  length?: 'concise' | 'standard' | 'detailed';
+  templateId?: string;
+  recipientName?: string;
+  recipientTitle?: string;
+  companyAddress?: string;
+  instructions?: string;
+  matchReportId?: string;
+}
+
+export interface CoverLetterAsyncResponse {
+  runId: string;
+  deduplicated: boolean;
+}
+
+export interface JobStatusResponse {
+  inFlight: boolean;
+}
+
+export interface JobResultResponse<T> {
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  runId: string;
+  result?: T;
+  error?: string;
+}
+
+/** Launch background resume tailoring (returns runId immediately) */
+export async function tailorResumeAsync(input: TailorResumeAsyncInput): Promise<TailorResumeAsyncResponse> {
+  return fetchJson<TailorResumeAsyncResponse>('/api/resumes/tailor/async', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }, getAuthToken());
+}
+
+/** Check if resume tailoring is in-flight for a scope */
+export async function checkTailorStatus(baseResumeId: string, jobId?: string): Promise<JobStatusResponse> {
+  const params = new URLSearchParams();
+  params.set('baseResumeId', baseResumeId);
+  if (jobId) params.set('jobId', jobId);
+  return fetchJson<JobStatusResponse>(`/api/resumes/tailor/status?${params.toString()}`, undefined, getAuthToken());
+}
+
+/** Get the result of a background tailoring job by runId */
+export async function getTailorResult(runId: string): Promise<JobResultResponse<TailoredResumeResponse>> {
+  return fetchJson<JobResultResponse<TailoredResumeResponse>>(`/api/resumes/tailor/result/${encodeURIComponent(runId)}`, undefined, getAuthToken());
+}
+
+/** Launch background cover letter generation (returns runId immediately) */
+export async function generateCoverLetterAsync(input: CoverLetterAsyncInput): Promise<CoverLetterAsyncResponse> {
+  return fetchJson<CoverLetterAsyncResponse>('/api/resumes/cover-letter/async', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }, getAuthToken());
+}
+
+/** Check if cover letter generation is in-flight for a scope */
+export async function checkCoverLetterStatus(resumeId: string, jobId?: string, voiceId?: string, length?: string): Promise<JobStatusResponse> {
+  const params = new URLSearchParams();
+  params.set('resumeId', resumeId);
+  if (jobId) params.set('jobId', jobId);
+  if (voiceId) params.set('voiceId', voiceId);
+  if (length) params.set('length', length);
+  return fetchJson<JobStatusResponse>(`/api/resumes/cover-letter/status?${params.toString()}`, undefined, getAuthToken());
+}
+
+/** Get the result of a background cover letter job by runId */
+export async function getCoverLetterResult(runId: string): Promise<JobResultResponse<GeneratedCoverLetterResponse>> {
+  return fetchJson<JobResultResponse<GeneratedCoverLetterResponse>>(`/api/resumes/cover-letter/result/${encodeURIComponent(runId)}`, undefined, getAuthToken());
+}
+
+/** Poll a background job until completion (with timeout and interval) */
+export async function pollJobResult<T>(
+  getResult: (runId: string) => Promise<JobResultResponse<T>>,
+  runId: string,
+  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string) => void }
+): Promise<JobResultResponse<T>> {
+  const intervalMs = options?.intervalMs ?? 2000;
+  const timeoutMs = options?.timeoutMs ?? 600000; // 10 minutes default (Ollama multi-stage pipeline can take longer)
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() <= deadline) {
+    const response = await getResult(runId);
+    options?.onProgress?.(response.status);
+    if (response.status === 'completed' || response.status === 'failed') return response;
+
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+  }
+  throw new Error(`Job polling timed out after ${timeoutMs}ms`);
+}
+
+export async function approveGeneratedDocument(id: string, canonicalResume?: CanonicalResume): Promise<GeneratedDocumentView> {
   return fetchJson<GeneratedDocumentView>(`/api/resumes/generated/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
+    body: canonicalResume ? JSON.stringify({ canonicalResume }) : undefined,
   }, getAuthToken());
+}
+
+export async function suggestResumeSectionEdit(id: string, input: {
+  kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
+  previousSuggestions?: string[];
+  jdText?: string;
+}): Promise<{ text: string }> {
+  const response = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/section-suggestion`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || typeof data?.text !== 'string') {
+    throw new Error(typeof data?.error === 'string' ? data.error : 'The AI wording request failed. You can edit the current wording directly.');
+  }
+  return { text: data.text };
 }
 
 export async function exportGeneratedDocument(
   id: string,
   options: ExportOptions,
 ): Promise<{ blob: Blob; fileName: string; contentType: string }> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/resumes/generated/${encodeURIComponent(id)}/export`, {
+  const res = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/export`, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`API ${res.status} ${res.statusText}${text ? ': ' + text : ''}`);
-  }
+  await requireOk(res);
   const blob = await res.blob();
   const contentType = res.headers.get('Content-Type') ?? 'application/octet-stream';
   const disposition = res.headers.get('Content-Disposition') ?? '';
@@ -1042,6 +1285,10 @@ export async function listGeneratedDocuments(jobId?: string): Promise<GeneratedD
   return fetchJson<GeneratedDocumentView[]>(`/api/resumes/generated${params}`, undefined, getAuthToken());
 }
 
+export async function getResumeRevisions(resumeId: string): Promise<{ revisions: ResumeRevisionView[] }> {
+  return fetchJson<{ revisions: ResumeRevisionView[] }>(`/api/resumes/revisions/${encodeURIComponent(resumeId)}`, undefined, getAuthToken());
+}
+
 export async function getGeneratedDocument(id: string): Promise<GeneratedDocumentView> {
   return fetchJson<GeneratedDocumentView>(`/api/resumes/generated/${encodeURIComponent(id)}`, undefined, getAuthToken());
 }
@@ -1053,3 +1300,105 @@ export async function deleteGeneratedDocument(id: string): Promise<{ ok: boolean
 }
 
 export { API_BASE };
+
+export async function getGeneratedDocumentPreview(id: string): Promise<{ html: string }> {
+  return fetchJson<{ html: string }>(`/api/resumes/generated/${encodeURIComponent(id)}/preview`, undefined, getAuthToken());
+}
+
+export type { ApplicationView, ApplicationWorkspace, ApplicationStatus } from '@jobnavigator/shared';
+
+export interface GmailApplicationReply {
+  id: string;
+  subject?: string;
+  receivedAt: string;
+  jobId?: string;
+  outcome: 'receipt' | 'assessment' | 'interview' | 'offer' | 'rejected' | 'unclear';
+  url: string;
+}
+
+export interface GmailApplicationStatus {
+  configured: boolean;
+  connected: boolean;
+  label: string;
+  autoCheck: boolean;
+  lastCheckedAt?: string;
+  nextCheckAt?: string;
+  checkError?: string;
+  limited: boolean;
+  replies: GmailApplicationReply[];
+}
+
+export const getGmailApplicationStatus = () => fetchJson<GmailApplicationStatus>('/api/applications/gmail');
+export const connectApplicationGmail = () => fetchJson<{ url: string }>('/api/applications/gmail/connect', {
+  method: 'POST', credentials: 'include',
+});
+export const checkApplicationGmail = () => fetchJson<GmailApplicationStatus>(
+  '/api/applications/gmail/check', { method: 'POST' },
+);
+export const setApplicationGmailSchedule = (enabled: boolean) => fetchJson<GmailApplicationStatus>(
+  '/api/applications/gmail/schedule', { method: 'PUT', body: JSON.stringify({ enabled }) },
+);
+export const disconnectApplicationGmail = () => fetchJson<GmailApplicationStatus & { revoked: boolean }>(
+  '/api/applications/gmail', { method: 'DELETE' },
+);
+export const confirmApplicationGmailReply = (replyId: string, jobId: string) => fetchJson<import('@jobnavigator/shared').ApplicationView>(
+  `/api/applications/gmail/replies/${encodeURIComponent(replyId)}/confirm`, { method: 'POST', body: JSON.stringify({ jobId }) },
+);
+export const dismissApplicationGmailReply = (replyId: string) => fetchJson<GmailApplicationStatus>(
+  `/api/applications/gmail/replies/${encodeURIComponent(replyId)}`, { method: 'DELETE' },
+);
+
+export function listApplications(): Promise<import('@jobnavigator/shared').ApplicationView[]> {
+  return fetchJson('/api/applications', undefined, getAuthToken());
+}
+
+export function getApplicationWorkspace(jobId: string): Promise<import('@jobnavigator/shared').ApplicationWorkspace> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}`, undefined, getAuthToken());
+}
+
+export function recordApplicationStatus(
+  jobId: string, status: import('@jobnavigator/shared').RecordedApplicationStatus,
+  confirmedSubmission?: true,
+): Promise<import('@jobnavigator/shared').ApplicationView> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status, confirmedSubmission }),
+  }, getAuthToken());
+}
+
+export function saveApplicationDraft(
+  jobId: string, draft: import('@jobnavigator/shared').ApplicationDraft,
+): Promise<import('@jobnavigator/shared').ApplicationView> {
+  return fetchJson(`/api/applications/jobs/${encodeURIComponent(jobId)}/draft`, {
+    method: 'PUT',
+    body: JSON.stringify(draft),
+  }, getAuthToken());
+}
+
+export function applicationAssist(
+  jobId: string, action: 'get' | 'start' | 'continue' | 'stop', contact?: import('@jobnavigator/shared').ApplicationContact,
+): Promise<import('@jobnavigator/shared').ApplicationAssistView> {
+  const route = `/api/applications/jobs/${encodeURIComponent(jobId)}/assist`;
+  const options: Record<typeof action, RequestInit> = {
+    get: { method: 'GET' },
+    start: { method: 'POST', body: JSON.stringify(contact) },
+    continue: { method: 'POST', body: JSON.stringify({ confirmedReview: true }) },
+    stop: { method: 'DELETE' },
+  };
+  return fetchJson(action === 'continue' ? `${route}/continue` : route, options[action], getAuthToken());
+}
+
+export interface ApplicantProfile {
+  fullName?: string;
+  email?: string;
+  phone?: string;
+  qaBank?: Array<{ question: string; answer: string }>;
+}
+
+export function getApplicantProfile(): Promise<ApplicantProfile | null> {
+  return fetchJson('/api/persona', undefined, getAuthToken());
+}
+
+export function saveApplicantProfile(profile: ApplicantProfile): Promise<ApplicantProfile> {
+  return fetchJson('/api/persona', { method: 'PUT', body: JSON.stringify(profile) }, getAuthToken());
+}

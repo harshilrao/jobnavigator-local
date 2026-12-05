@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "Shared types and Zod schemas for JobNavigator Local",
+  "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -18,7 +19,10 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "~5.7.2",
-    "vitest": "^2.1.4",
+    "vitest": "^2.1.4"
+  },
+  "dependencies": {
+    "handlebars": "^4.7.10",
     "zod": "^3.23.8"
   }
 }

@@ -10,25 +10,87 @@ import {
   updateCoverLetterTemplate,
   deleteResumeTemplate,
   deleteCoverLetterTemplate,
+  getResumeTemplate,
+  getCoverLetterTemplate,
   tailorResume,
-  generateCoverLetterService,
   approveGeneratedDocument,
   exportGeneratedDocument,
   listGeneratedDocuments,
   getGeneratedDocument,
+  previewGeneratedDocument,
   deleteGeneratedDocument,
+  getResumeRevisions,
   type ResumeTemplateView,
   type CoverLetterTemplateView,
   type GeneratedDocumentView,
   type TailoredResumeResponse,
-  type GeneratedCoverLetterResponse,
+  type ResumeRevisionView,
 } from './resume.service';
+import {
+  launchTailorResume,
+  isTailoringInFlight,
+  generateCoverLetterDraft,
+  launchGenerateCoverLetter,
+  isGeneratingInFlight,
+} from './tailor';
+import { cleanupOldJobs, getJobByRunId } from '../jobs/monitor';
+import { CanonicalResumeSchema } from '@jobnavigator/shared';
+import { getVoicePresets } from '../settings/settings.service';
 import { z } from 'zod';
+import { GeneratedDocument } from './resume.model';
+import { resumeSectionEditSchema, suggestResumeSectionEdit } from './tailor/resumeSectionEdit';
+import { LLMError, ModelReplyError } from '../ai/llm/llmClient';
+import { ResumeIntegrityError } from './resumeValidation';
 
 const router = Router();
+const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid ID');
 
 // All routes require authentication
 router.use(requireAuth);
+
+router.post('/generated/:id/section-suggestion', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const parsed = resumeSectionEditSchema.safeParse(req.body);
+  if (!objectId.safeParse(req.params.id).success || !parsed.success) {
+    res.status(400).json({ error: 'Choose a section and enter the facts you want included.' });
+    return;
+  }
+  const ownerId = req.user!.id;
+  try {
+    const draft = await GeneratedDocument.exists({ _id: req.params.id, ownerId, type: 'resume', status: 'draft' });
+    if (!draft) {
+      res.status(404).json({ error: 'Resume draft not found.' });
+      return;
+    }
+    const suggestion = await suggestResumeSectionEdit(ownerId, parsed.data);
+    if (suggestion && 'alreadyCovered' in suggestion) {
+      res.status(422).json({ error: 'The suggested wording repeats this entry. Add a distinct detail or select the existing bullet to update it.' });
+      return;
+    }
+    if (suggestion && 'repeatedSuggestion' in suggestion) {
+      res.status(422).json({ error: 'The AI repeated an earlier suggestion. Regenerate to try again, or edit the wording shown below.' });
+      return;
+    }
+    if (!suggestion) {
+      res.status(422).json({ error: 'There isn’t enough resume evidence for a reliable suggestion. Choose another section, add facts, or edit manually.' });
+      return;
+    }
+    res.json(suggestion);
+  } catch (error) {
+    if (error instanceof ModelReplyError) {
+      res.status(422).json({ error: 'The model returned unusable wording. Try a smaller section or edit the current wording directly.' });
+      return;
+    }
+    if (error instanceof LLMError) {
+      const message = error.provider === 'ollama'
+        ? 'Ollama could not draft the wording. Check that it is running and that the model selected for resume tailoring is installed.'
+        : 'Your resume-tailoring AI provider could not complete the request. Check its model and credentials in Settings.';
+      res.status(503).json({ error: message });
+      return;
+    }
+    res.status(502).json({ error: 'Could not draft the wording. You can edit the current wording directly.' });
+  }
+}) as RequestHandler);
 
 /**
  * GET /api/resumes/templates/resume
@@ -151,6 +213,56 @@ router.patch('/templates/cover-letter/:id', (async (_req, res) => {
 }) as RequestHandler);
 
 /**
+ * GET /api/resumes/templates/resume/:id
+ * Get a single resume template with full content
+ */
+router.get('/templates/resume/:id', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const template = await getResumeTemplate(req.user!.id, req.params.id);
+  if (!template) {
+    res.status(404).json({ error: 'Template not found' });
+    return;
+  }
+  res.json({
+    id: template._id.toString(),
+    ownerId: template.ownerId.toString(),
+    name: template.name,
+    description: template.description,
+    htmlTemplate: template.htmlTemplate,
+    cssTemplate: template.cssTemplate,
+    isDefault: template.isDefault,
+    isSystem: template.isSystem,
+    createdAt: template.createdAt.toISOString(),
+    updatedAt: template.updatedAt.toISOString(),
+  });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/templates/cover-letter/:id
+ * Get a single cover letter template with full content
+ */
+router.get('/templates/cover-letter/:id', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const template = await getCoverLetterTemplate(req.user!.id, req.params.id);
+  if (!template) {
+    res.status(404).json({ error: 'Template not found' });
+    return;
+  }
+  res.json({
+    id: template._id.toString(),
+    ownerId: template.ownerId.toString(),
+    name: template.name,
+    description: template.description,
+    htmlTemplate: template.htmlTemplate,
+    cssTemplate: template.cssTemplate,
+    isDefault: template.isDefault,
+    isSystem: template.isSystem,
+    createdAt: template.createdAt.toISOString(),
+    updatedAt: template.updatedAt.toISOString(),
+  });
+}) as RequestHandler);
+
+/**
  * DELETE /api/resumes/templates/resume/:id
  * Delete a custom resume template
  */
@@ -211,17 +323,20 @@ router.post('/tailor', (async (_req, res) => {
  * POST /api/resumes/cover-letter
  * Generate a cover letter for a specific job
  */
-const generateCoverLetterSchema = z.object({
-  originalResumeId: z.string().min(1),
-  jobId: z.string().min(1),
-  matchReportId: z.string().optional(),
-  templateId: z.string().optional(),
+const coverLetterOptions = z.object({
+  matchReportId: objectId.optional(),
+  templateId: objectId.optional(),
+  recipientName: z.string().trim().max(150).optional(),
+  recipientTitle: z.string().trim().max(150).optional(),
+  companyAddress: z.string().trim().max(300).optional(),
+  instructions: z.string().trim().max(4000).optional(),
+});
+
+const generateCoverLetterSchema = coverLetterOptions.extend({
+  originalResumeId: objectId,
+  jobId: objectId,
   tone: z.enum(['professional', 'enthusiastic', 'confident', 'conversational']).default('professional'),
   length: z.enum(['short', 'medium', 'long']).default('medium'),
-  recipientName: z.string().optional(),
-  recipientTitle: z.string().optional(),
-  companyAddress: z.string().optional(),
-  instructions: z.string().optional(),
 });
 
 router.post('/cover-letter', (async (_req, res) => {
@@ -232,7 +347,15 @@ router.post('/cover-letter', (async (_req, res) => {
     return;
   }
   try {
-    const result = await generateCoverLetterService(req.user!.id, parsed.data);
+    const { originalResumeId, tone, length, ...options } = parsed.data;
+    const lengths = { short: 'concise', medium: 'standard', long: 'detailed' } as const;
+    const result = await generateCoverLetterDraft({
+      ...options,
+      ownerId: req.user!.id,
+      resumeId: originalResumeId,
+      voiceId: tone,
+      length: lengths[length],
+    });
     res.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate cover letter';
@@ -247,12 +370,24 @@ router.post('/cover-letter', (async (_req, res) => {
  */
 router.post('/generated/:id/approve', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
-  const doc = await approveGeneratedDocument(req.user!.id, req.params.id);
-  if (!doc) {
-    res.status(404).json({ error: 'Generated document not found' });
+  const parsed = z.object({ canonicalResume: CanonicalResumeSchema.optional() }).safeParse(req.body ?? {});
+  if (!parsed.success || !objectId.safeParse(req.params.id).success) {
+    res.status(400).json({ error: 'Invalid generated document or resume content' });
     return;
   }
-  res.json(doc);
+  try {
+    const doc = await approveGeneratedDocument(req.user!.id, req.params.id, parsed.data.canonicalResume);
+    if (!doc) {
+      res.status(404).json({ error: 'Generated document not found' });
+      return;
+    }
+    res.json(doc);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to approve document';
+    const status = error instanceof ResumeIntegrityError ? 422
+      : message.startsWith('Only a draft') || message.startsWith('Review the tailored resume') ? 409 : 500;
+    res.status(status).json({ error: message });
+  }
 }) as RequestHandler);
 
 /**
@@ -262,12 +397,12 @@ router.post('/generated/:id/approve', (async (_req, res) => {
 const exportSchema = z.object({
   format: z.enum(['pdf', 'docx', 'html']).default('pdf'),
   margins: z.object({
-    top: z.number().default(20),
-    right: z.number().default(20),
-    bottom: z.number().default(20),
-    left: z.number().default(20),
+    top: z.number().min(0).max(70).default(20),
+    right: z.number().min(0).max(70).default(20),
+    bottom: z.number().min(0).max(70).default(20),
+    left: z.number().min(0).max(70).default(20),
   }).optional(),
-  pageSize: z.enum(['A4', 'Letter']).default('A4'),
+  pageSize: z.enum(['A4', 'Letter']).default('Letter'),
 });
 
 router.post('/generated/:id/export', (async (_req, res) => {
@@ -284,7 +419,8 @@ router.post('/generated/:id/export', (async (_req, res) => {
     res.send(buffer);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to export document';
-    const statusCode = message.includes('not found') ? 404 : message.includes('must be approved') ? 400 : 500;
+    const statusCode = err instanceof ResumeIntegrityError ? 422
+      : message.includes('not found') ? 404 : message.includes('must be approved') ? 400 : 500;
     res.status(statusCode).json({ error: message });
   }
 }) as RequestHandler);
@@ -314,6 +450,25 @@ router.get('/generated/:id', (async (_req, res) => {
   res.json(doc);
 }) as RequestHandler);
 
+/** Render the saved document with its selected template for preview. */
+router.get('/generated/:id/preview', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  if (!objectId.safeParse(req.params.id).success) {
+    res.status(400).json({ error: 'Invalid document ID' });
+    return;
+  }
+  try {
+    const html = await previewGeneratedDocument(req.user!.id, req.params.id);
+    if (html === null) {
+      res.status(404).json({ error: 'Generated document not found' });
+      return;
+    }
+    res.json({ html });
+  } catch {
+    res.status(500).json({ error: 'Could not render the saved document template' });
+  }
+}) as RequestHandler);
+
 /**
  * DELETE /api/resumes/generated/:id
  * Delete a generated document
@@ -325,7 +480,157 @@ router.delete('/generated/:id', (async (_req, res) => {
     res.status(404).json({ error: 'Generated document not found' });
     return;
   }
-  res.status(204).send();
+  res.json({ ok: true });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/revisions/:resumeId
+ * Get revision history for a tailored resume
+ */
+router.get('/revisions/:resumeId', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { resumeId } = req.params;
+  try {
+    const revisions = await getResumeRevisions(req.user!.id, resumeId);
+    res.json({ revisions });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to fetch revisions';
+    res.status(500).json({ error: message });
+  }
+}) as RequestHandler);
+
+/**
+ * POST /api/resumes/tailor/async
+ * Launch background resume tailoring (returns runId immediately, 202)
+ */
+const tailorAsyncSchema = z.object({
+  baseResumeId: z.union([objectId, z.literal('persona')]),
+  jobId: objectId.optional(),
+  jdText: z.string().trim().min(1).optional(),
+  templateId: objectId.optional(),
+  matchReportId: objectId.optional(),
+  instructions: z.string().trim().max(4000).optional(),
+}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' });
+
+router.post('/tailor/async', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const parsed = tailorAsyncSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0].message });
+    return;
+  }
+  const { runId, deduplicated } = await launchTailorResume({ ...parsed.data, ownerId: req.user!.id });
+  res.status(deduplicated ? 200 : 202).json({ runId, deduplicated });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/tailor/status
+ * Check if tailoring is in-flight for a scope
+ */
+router.get('/tailor/status', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { baseResumeId, jobId } = req.query as { baseResumeId: string; jobId?: string };
+  if (!baseResumeId) {
+    res.status(400).json({ error: 'baseResumeId query parameter required' });
+    return;
+  }
+  const inFlight = isTailoringInFlight(req.user!.id, baseResumeId, jobId);
+  res.json({ inFlight });
+}) as RequestHandler);
+
+/**
+ * POST /api/resumes/cover-letter/async
+ * Launch background cover letter generation (returns runId immediately, 202)
+ */
+const coverLetterAsyncSchema = coverLetterOptions.extend({
+  resumeId: z.union([objectId, z.literal('persona')]),
+  jobId: objectId.optional(),
+  jdText: z.string().trim().min(1).max(30000).optional(),
+  voiceId: z.string().trim().min(1).max(100).optional(),
+  length: z.enum(['concise', 'standard', 'detailed']).default('standard'),
+}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' });
+
+router.post('/cover-letter/async', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const parsed = coverLetterAsyncSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0].message });
+    return;
+  }
+  const { runId, deduplicated } = await launchGenerateCoverLetter({ ...parsed.data, ownerId: req.user!.id });
+  res.status(deduplicated ? 200 : 202).json({ runId, deduplicated });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/cover-letter/status
+ * Check if cover letter generation is in-flight for a scope
+ */
+router.get('/cover-letter/status', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { resumeId, jobId, voiceId, length } = req.query as { resumeId: string; jobId?: string; voiceId?: string; length?: string };
+  if (!resumeId) {
+    res.status(400).json({ error: 'resumeId query parameter required' });
+    return;
+  }
+  const inFlight = isGeneratingInFlight(req.user!.id, resumeId, jobId, voiceId, length);
+  res.json({ inFlight });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/tailor/result/:runId
+ * Get the result of a background tailoring job by runId
+ */
+router.get('/tailor/result/:runId', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { runId } = req.params;
+  cleanupOldJobs();
+  const job = getJobByRunId(runId);
+
+  if (!job || job.jobType !== 'tailor_resume') {
+    res.status(404).json({ error: 'Job not found or result expired' });
+    return;
+  }
+  if (job.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Not authorized to access this job' });
+    return;
+  }
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: job.status, runId, result: job.result, error: job.error });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/cover-letter/result/:runId
+ * Get the result of a background cover letter generation job by runId
+ */
+router.get('/cover-letter/result/:runId', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const { runId } = req.params;
+  cleanupOldJobs();
+  const job = getJobByRunId(runId);
+
+  if (!job || job.jobType !== 'generate_cover_letter') {
+    res.status(404).json({ error: 'Job not found or result expired' });
+    return;
+  }
+
+  if (job.ownerId !== req.user!.id) {
+    res.status(403).json({ error: 'Not authorized to access this job' });
+    return;
+  }
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: job.status, runId, result: job.result, error: job.error });
+}) as RequestHandler);
+
+/**
+ * GET /api/resumes/voice-presets
+ * Get available voice presets for cover letters
+ */
+router.get('/voice-presets', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const presets = await getVoicePresets(req.user!.id);
+  res.json(presets);
 }) as RequestHandler);
 
 export { router as resumeRouter };

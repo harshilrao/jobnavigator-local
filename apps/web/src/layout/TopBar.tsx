@@ -1,43 +1,80 @@
+import { Link, useLocation } from 'react-router-dom';
+import { BrandLink } from './Sidebar';
+import { WorkspaceIcon, type WorkspaceIconName } from './WorkspaceIcon';
+
 export type Theme = 'light' | 'dark' | 'system';
 
-export interface User {
-  id: string;
-  email: string;
-}
+const themeIcon: Record<Theme, WorkspaceIconName> = { light: 'day', dark: 'night', system: 'system' };
+
+const routeLabels: Record<string, string> = {
+  jobs: 'Jobs',
+  scrape: 'Discover jobs',
+  applications: 'Applications',
+  documents: 'My documents',
+  'generated-documents': 'Tailored documents',
+  settings: 'Settings',
+};
+
+const jobRouteLabels: Record<string, string> = {
+  tailor: 'Tailor resume',
+  'cover-letter': 'Cover letter',
+  'generated-documents': 'Tailored documents',
+};
 
 export function TopBar({
   theme,
   onThemeToggle,
-  user,
+  signedIn,
+  mobileOpen,
+  onMenuToggle,
 }: {
   theme: Theme;
   onThemeToggle: () => void;
-  user: User | null;
+  signedIn: boolean;
+  mobileOpen: boolean;
+  onMenuToggle: () => void;
 }) {
-  const icon = theme === 'light' ? '🌙' : theme === 'dark' ? '☀️' : '🖥️';
+  const [, section, , jobRoute] = useLocation().pathname.split('/');
+  const label = routeLabels[section] ?? 'Dashboard';
+  const jobLabel = section === 'jobs' ? jobRouteLabels[jobRoute] : undefined;
+
   return (
-    <header className="sticky top-0 z-10 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur px-4 py-2 flex items-center justify-between">
-      <div className="flex items-center gap-3">
-        <span className="font-semibold text-slate-800 dark:text-slate-100">JobNavigator Local</span>
-        <span className="text-xs font-mono text-slate-400">v0.1.0</span>
+    <header className="workspace-topbar">
+      <div className="workspace-topbar-context">
+        {signedIn && (
+          <button
+            type="button"
+            className="workspace-icon-button workspace-menu-button"
+            onClick={onMenuToggle}
+            aria-controls="workspace-navigation"
+            aria-expanded={mobileOpen}
+            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+          >
+            <WorkspaceIcon name={mobileOpen ? 'close' : 'menu'} />
+          </button>
+        )}
+        <BrandLink className={signedIn ? 'workspace-mobile-brand' : ''} />
+        {signedIn && (
+          <div className="workspace-route">
+            {jobLabel ? (
+              <>
+                <Link to="/jobs">Jobs</Link>
+                <WorkspaceIcon name="next" className="size-4" />
+                <span>{jobLabel}</span>
+              </>
+            ) : <span>{label}</span>}
+          </div>
+        )}
       </div>
-      <div className="flex items-center gap-2">
-        {user ? (
-          <>
-            <span className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
-              {user.email}
-            </span>
-          </>
-        ) : null}
-        <button
-          onClick={onThemeToggle}
-          className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-          title="Toggle theme"
-          aria-label="Toggle appearance"
-        >
-          {icon}
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={onThemeToggle}
+        className="workspace-icon-button"
+        title={`Appearance: ${theme}`}
+        aria-label={`Change appearance. Current setting: ${theme}`}
+      >
+        <WorkspaceIcon name={themeIcon[theme]} />
+      </button>
     </header>
   );
 }

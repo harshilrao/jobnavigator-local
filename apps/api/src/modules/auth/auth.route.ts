@@ -1,10 +1,47 @@
-import { Router, type RequestHandler } from 'express';
+import { Router, type CookieOptions, type Request, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
-import { register, login, refresh, logout, getMe } from './auth.service';
+import { register, login, refresh, logout, getMe, type AuthResult } from './auth.service';
+import { REFRESH_TTL_SECONDS } from '../../config/auth';
+import { getEnv } from '../../config/env';
 import { requireAuth } from './auth.middleware';
 import { rateLimiter } from '../../config/rate-limit';
 
 const authRouter = Router();
+
+const refreshCookieName = 'jn_refresh';
+
+function isWebOrigin(req: Request): boolean {
+  return req.get('origin') === (getEnv().WEB_ORIGIN ?? 'http://localhost:5173');
+}
+
+function refreshCookieOptions(req: Request): CookieOptions {
+  return { httpOnly: true, sameSite: 'strict', secure: req.secure, path: '/api/auth' };
+}
+
+function readRefreshToken(req: Request): string | undefined {
+  const provided = req.body?.refreshToken;
+  if (typeof provided === 'string' && provided) return provided;
+  if (!isWebOrigin(req)) return undefined;
+
+  // JWTs contain only cookie-safe characters, so no decoding is needed.
+  const prefix = `${refreshCookieName}=`;
+  return req.get('cookie')?.split(';').map(cookie => cookie.trim())
+    .find(cookie => cookie.startsWith(prefix))?.slice(prefix.length);
+}
+
+function sendAuth(req: Request, res: Response, status: number, result: AuthResult) {
+  res.set('Cache-Control', 'no-store');
+  if (!isWebOrigin(req)) {
+    res.status(status).json(result);
+    return;
+  }
+  const { refreshToken, ...session } = result;
+  res.cookie(refreshCookieName, refreshToken, {
+    ...refreshCookieOptions(req),
+    maxAge: REFRESH_TTL_SECONDS * 1_000,
+  });
+  res.status(status).json(session);
+}
 
 const credentialsSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -35,8 +72,7 @@ authRouter.post(
   async (req, res, next) => {
     try {
       const { email, password } = req.body as { email: string; password: string };
-      const { accessToken, refreshToken, user } = await register(email, password);
-      res.status(201).json({ accessToken, refreshToken, user });
+      sendAuth(req, res, 201, await register(email, password));
     } catch (err) {
       next(err);
     }
@@ -50,8 +86,7 @@ authRouter.post(
   async (req, res, next) => {
     try {
       const { email, password } = req.body as { email: string; password: string };
-      const { accessToken, refreshToken, user } = await login(email, password);
-      res.status(200).json({ accessToken, refreshToken, user });
+      sendAuth(req, res, 200, await login(email, password));
     } catch (err) {
       next(err);
     }
@@ -60,8 +95,9 @@ authRouter.post(
 
 authRouter.post('/logout', async (req, res, next) => {
   try {
-    const { refreshToken } = req.body as { refreshToken?: string };
-    await logout(refreshToken);
+    const token = readRefreshToken(req);
+    if (isWebOrigin(req)) res.clearCookie(refreshCookieName, refreshCookieOptions(req));
+    await logout(token);
     res.status(200).json({ ok: true });
   } catch (err) {
     next(err);
@@ -70,15 +106,19 @@ authRouter.post('/logout', async (req, res, next) => {
 
 authRouter.post('/refresh', async (req, res, next) => {
   try {
-    const { refreshToken } = req.body as { refreshToken?: string };
+    const refreshToken = readRefreshToken(req);
     if (!refreshToken) {
-      const err: Error & { statusCode?: number } = new Error('Refresh token required');
-      err.statusCode = 400;
-      throw err;
+      res.status(isWebOrigin(req) ? 401 : 400).json({ error: 'request_error', message: 'No refresh session is available' });
+      return;
     }
-    const { accessToken, refreshToken: newRefreshToken, user } = await refresh(refreshToken);
-    res.status(200).json({ accessToken, refreshToken: newRefreshToken, user });
+    sendAuth(req, res, 200, await refresh(refreshToken));
   } catch (err) {
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status === 401 || status === 403) {
+      if (isWebOrigin(req)) res.clearCookie(refreshCookieName, refreshCookieOptions(req));
+      res.status(status).json({ error: 'request_error', message: 'Sign in again to continue' });
+      return;
+    }
     next(err);
   }
 });

@@ -1,0 +1,103 @@
+import { containsJobKeyword, jobKeywordSpellings } from './resumeKeywords';
+
+export function resumeText(value?: string | null): string {
+  return (value ?? '').replace(/(?:&amp;|&)#(?:x20|32);|&nbsp;|\u00a0/gi, ' ').replace(/[ \t]+/g, ' ').trim();
+}
+
+const comparison = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
+const descriptionSentences = (value?: string | null) => resumeText(value).split(/(?<=[.!?])\s+|\r?\n/).map(resumeText);
+const overlapStopWords = new Set(['a', 'an', 'the', 'on', 'in', 'at', 'with', 'for', 'from', 'to', 'of', 'and', 'my', 'during', 'respectively', 'time']);
+const contributionWords = (text: string) => (comparison(text).match(/[\p{L}\p{N}]+/gu) ?? [])
+  .map(word => /^(?:promoted|promotion)$/.test(word) ? 'promotion' : word)
+  .filter(word => !overlapStopWords.has(word));
+
+export function resumeSummary(value?: string | null): string {
+  return resumeText(value)
+    .replace(/(^|[.!?]\s+)I bring\s+/gi, '$1')
+    .replace(/(^|[.!?]\s+)I (earned|developed|built|supported|led|worked|managed|designed)\b/gi,
+      (_, start: string, verb: string) => start + verb[0].toUpperCase() + verb.slice(1).toLowerCase());
+}
+
+export function resumeEntry<T extends { description?: string | null; highlights: string[]; technologies?: string[] }>(entry: T) {
+  const seen = new Set<string>();
+  const highlights = entry.highlights.map(resumeText).filter(line => {
+    const key = comparison(line);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const descriptionParts = descriptionSentences(entry.description).filter(sentence => {
+    const key = comparison(sentence);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const description = descriptionParts.join(' ');
+  const descriptionWords = descriptionParts.map(sentence => new Set(contributionWords(sentence)));
+  const distinctHighlights = highlights.filter(bullet => {
+    const words = contributionWords(bullet);
+    return words.length < 4 || !descriptionWords.some(sentence => words.every(word => sentence.has(word)));
+  });
+  const technologies = entry.technologies?.filter((term, index, terms) =>
+    terms.findIndex(other => comparison(jobKeywordSpellings(other)[0]) === comparison(jobKeywordSpellings(term)[0])) === index);
+  const additionalTechnologies = technologies?.filter(term =>
+    ![description, ...distinctHighlights].some(text => containsJobKeyword(text, term, true)));
+  return { ...entry, description, highlights: distinctHighlights, additionalTechnologies, ...(technologies ? { technologies } : {}) };
+}
+
+export function resumeExperienceEntry<T extends { description?: string | null; highlights: string[]; technologies?: string[] }>(entry: T) {
+  const formatted = resumeEntry(entry);
+  const sentences = descriptionSentences(formatted.description).filter(Boolean);
+  if (formatted.highlights.length || sentences.length < 2) return formatted;
+  return { ...formatted, description: '', highlights: sentences };
+}
+
+export function removeResumeHighlight(entry: { description?: string; highlights: string[] }, position: number) {
+  const key = comparison(resumeText(entry.highlights[position]));
+  const matches = (line: string) => key && comparison(resumeText(line)) === key;
+  const sentences = descriptionSentences(entry.description);
+  const remaining = sentences.filter(sentence => !matches(sentence));
+  return {
+    description: remaining.length === sentences.length ? entry.description : remaining.join(' '),
+    // Review changes refer to the original bullet positions until approval.
+    highlights: entry.highlights.map(line => matches(line) ? '' : line),
+  };
+}
+
+type ResumeSkill = { name: string; category?: string | null };
+const skillCategories = [
+  { label: 'Salesforce Development', matches: /^(?:lwc|lightning web components(?: \(lwc\))?|apex|batch apex|apex test classes|soql|salesforce|visualforce)$/i },
+  { label: 'Salesforce Security and Administration', matches: /^(?:salesforce )?(?:profiles?|permission sets?|record types?|multi[- ]currency|sharing rules?|field.level security|administration)$/i },
+  { label: 'AWS and Cloud', matches: /^(?:aws|amazon web services|(?:(?:aws|amazon) )?(?:iam|s3|lambda|vpc|dynamodb)|kubernetes(?: fundamentals)?|k8s)$/i },
+  { label: 'Frontend', matches: /^(?:javascript|typescript|html5?|css3?|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
+  { label: 'Backend', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|java|spring(?: boot)?|python|django|flask|fastapi|sql|postgres(?:ql)?|mysql|mongodb|redis)$/i },
+  { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml)$/i },
+  { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|agile|scrum|kanban|pull requests?|salesforce deployments?|ci\/cd)$/i },
+  { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing)$/i },
+];
+const categoryOrder = new Map(skillCategories.map(({ label }, index) => [label.toLowerCase(), index]));
+
+export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
+  const seen = new Set<string>();
+  return skills.flatMap(skill => {
+    const name = resumeText(skill.name);
+    const key = comparison(jobKeywordSpellings(name)[0]);
+    if (!key || seen.has(key)) return [];
+    seen.add(key);
+    const category = skillCategories.find(({ matches }) => matches.test(name))?.label || resumeText(skill.category);
+    return [{ ...skill, name, ...(category ? { category } : {}) }];
+  });
+}
+
+export function groupResumeSkills(skills: ResumeSkill[]) {
+  const groups = new Map<string, { category: string; names: string[] }>();
+  for (const skill of uniqueResumeSkills(skills)) {
+    const category = skill.category || '';
+    const key = category.toLowerCase();
+    const group = groups.get(key) ?? { category, names: [] };
+    group.names.push(skill.name);
+    groups.set(key, group);
+  }
+  const rank = (category: string) => category ? categoryOrder.get(category.toLowerCase()) ?? skillCategories.length : skillCategories.length + 1;
+  return [...groups.values()].sort((a, b) => rank(a.category) - rank(b.category));
+}

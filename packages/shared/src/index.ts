@@ -53,7 +53,7 @@ export const demoCheck = (input: unknown): DemoResponse => {
 
 // --- Shared job filter (single source of truth for API + web) ---
 export { JobFilterSchema, type JobFilter, type ParsedJobFilter } from './filter';
-export { JobSpyFilterSchema } from './filter';
+export { JobSpyFilterSchema, ScrapeSourceSchema } from './filter';
 export type {
   ScrapeSource,
   ScrapeSourceDescriptor,
@@ -105,3 +105,32 @@ export type {
   ResumeTemplateView,
   CoverLetterTemplateView,
 } from './resumes';
+
+export { renderDocumentTemplate, roleTitle, experienceHeading } from './documentTemplate';
+export { resumeText, resumeSummary, resumeEntry, resumeExperienceEntry, removeResumeHighlight, uniqueResumeSkills, groupResumeSkills } from './resumePresentation';
+export {
+  ApplicationStatusSchema,
+  ApplicationDraftSchema,
+  ApplicationContactSchema,
+  type ApplicationContact,
+  type ApplicationAssistView,
+  type ApplicationDraft,
+  RecordedApplicationStatusSchema,
+  RecordApplicationStatusSchema,
+  type ApplicationStatus,
+  type ApplicationProvider,
+  type ApplicationEvent,
+  type ApplicationView,
+  type ApplicationWorkspace,
+  type RecordedApplicationStatus,
+} from './applications';
+
+export {
+  auditJobKeywordCoverage,
+  classifyJobKeywords,
+  containsJobKeyword,
+  jobKeywordSpellings,
+  findJobKeywords,
+  resumeKeywordEvidence,
+  type JobKeywordCoverage,
+} from './resumeKeywords';

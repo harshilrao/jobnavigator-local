@@ -1,355 +1,306 @@
 #!/usr/bin/env python3
-"""
-JobSpy Worker - Isolated Python process for fetching jobs from JobSpy-supported sources.
+"""Read JobSpy requests and write one JSON response per input line."""
 
-Protocol (JSON over stdin/stdout):
-- Input:  {"version": 1, "params": {...}, "requestId": "..."}
-- Output: {"version": 1, "requestId": "...", "jobs": [...], "hasMore": bool, "error": null|str}
-- Each line of stdout is a separate JSON message (JSONL)
-- Errors are reported in the "error" field, not via stderr (stderr is for logging only)
-"""
-
-import sys
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
 import json
-import argparse
-import signal
-import traceback
 import math
-from typing import Any, Dict, List, Optional
-from dataclasses import dataclass, asdict
-from datetime import datetime
+import re
+import sys
+from time import monotonic, sleep
+from urllib.parse import urljoin, urlsplit
 
-try:
-    from jobspy import scrape_jobs
-except ImportError as e:
-    print(json.dumps({
-        "version": 1,
-        "requestId": "init",
-        "jobs": [],
-        "hasMore": False,
-        "error": f"JobSpy not available: {e}"
-    }), flush=True)
-    sys.exit(1)
+from bs4 import BeautifulSoup
+from jobspy import scrape_jobs
+import requests
+
+SOURCES = {"linkedin", "indeed", "glassdoor", "zip_recruiter", "google"}
+COUNTRIES = {"USA": "usa", "CAN": "canada", "IND": "india"}
+PERIODS = {"hourly": "hour", "monthly": "month", "yearly": "year"}
+JOB_TYPES = {"fulltime", "parttime", "contract", "internship", "temporary"}
+LINKEDIN_COOLDOWN_SECONDS = 300
+LINKEDIN_DETAIL_BUDGET_SECONDS = 35
 
 
-# Supported JobSpy site names (maps to our source IDs)
-SITE_MAP = {
-    "linkedin": "linkedin",
-    "indeed": "indeed",
-    "glassdoor": "glassdoor",
-    "zip_recruiter": "zip_recruiter",
-}
+def text(value):
+    return value.strip() if isinstance(value, str) else ""
 
-# Reverse map for validation
-VALID_SOURCES = set(SITE_MAP.keys())
 
-def sanitize_for_json(value: Any) -> Any:
-    """Convert NaN/Inf to None for valid JSON serialization."""
-    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+def public_url(value):
+    try:
+        url = text(value)
+        parts = urlsplit(url)
+        if parts.scheme in ("http", "https") and parts.hostname and not parts.username and not parts.password:
+            return url
+    except ValueError:
+        pass
+    return None
+
+
+def amount(value):
+    return value if isinstance(value, (float, int)) and math.isfinite(value) else None
+
+
+def linkedin_job_id(value):
+    url = public_url(value)
+    if not url:
         return None
-    if isinstance(value, dict):
-        return {k: sanitize_for_json(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [sanitize_for_json(v) for v in value]
-    return value
-
-# ISO 3166-1 alpha-3 to full country name mapping (for JobSpy)
-ISO_TO_COUNTRY = {
-    "USA": "usa",
-    "CAN": "canada",
-    "GBR": "united kingdom",
-    "AUS": "australia",
-    "DEU": "germany",
-    "FRA": "france",
-    "IND": "india",
-    "BRA": "brazil",
-    "MEX": "mexico",
-    "ESP": "spain",
-    "ITA": "italy",
-    "NLD": "netherlands",
-    "POL": "poland",
-    "CHE": "switzerland",
-    "SWE": "sweden",
-    "NOR": "norway",
-    "DNK": "denmark",
-    "FIN": "finland",
-    "AUT": "austria",
-    "BEL": "belgium",
-    "IRL": "ireland",
-    "PRT": "portugal",
-    "SGP": "singapore",
-    "HKG": "hong kong",
-    "JPN": "japan",
-    "KOR": "south korea",
-    "NZL": "new zealand",
-    "ZAF": "south africa",
-    "ARE": "united arab emirates",
-    "ISR": "israel",
-    "TUR": "turkey",
-    "CHN": "china",
-}
-
-
-def convert_country_code(country: Optional[str]) -> Optional[str]:
-    """Convert ISO 3166-1 alpha-3 code to full country name for JobSpy."""
-    if not country:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not re.fullmatch(r"(?:(?:www|[a-z]{2})\.)?linkedin\.com", parts.netloc.lower()):
         return None
-    upper = country.upper()
-    return ISO_TO_COUNTRY.get(upper, country.lower())
+    match = re.fullmatch(r"/jobs/view/(?:[^/]+-)?([0-9]+?)/?", parts.path)
+    return match[1] if match else None
 
 
-@dataclass
-class JobInput:
-    """Input parameters for a scrape request."""
-    sources: List[str]           # e.g., ["linkedin", "indeed"]
-    query: Optional[str]         # Search query/keywords
-    location: Optional[str]      # Location string
-    country: Optional[str]       # Country code (indeed/glassdoor)
-    results_wanted: int          # Max results per source
-    offset: int                  # Pagination offset
-    fetch_description: bool      # Whether to fetch full descriptions
-    hours_old: Optional[int]     # Posted within hours
-    job_type: Optional[str]      # fulltime, parttime, contract, etc.
-    remote: Optional[bool]       # Remote filter
-    easy_apply: Optional[bool]   # Easy apply filter
-    is_remote: Optional[bool]    # Alias for remote
-    request_id: str              # Correlation ID
+def linkedin_description(html):
+    soup = BeautifulSoup(html, "html.parser")
+    for script in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(script.get_text())
+        except (TypeError, ValueError):
+            continue
+        pending = list(data) if isinstance(data, list) else [data]
+        while pending:
+            item = pending.pop()
+            if not isinstance(item, dict):
+                continue
+            graph = item.get("@graph")
+            if isinstance(graph, list):
+                pending.extend(graph)
+            kind = item.get("@type")
+            if kind == "JobPosting" or (isinstance(kind, list) and "JobPosting" in kind):
+                description = BeautifulSoup(text(item.get("description")), "html.parser").get_text("\n", strip=True)
+                if description:
+                    return description[:50_000]
+    content = soup.select_one(".show-more-less-html__markup, [itemprop=description]")
+    return content.get_text("\n", strip=True)[:50_000] if content else ""
 
 
-def validate_sources(sources: List[str]) -> List[str]:
-    """Validate and filter sources to only supported ones."""
-    valid = [s for s in sources if s in VALID_SOURCES]
-    invalid = set(sources) - VALID_SOURCES
-    if invalid:
-        print(f"[worker] Warning: ignoring unsupported sources: {invalid}", file=sys.stderr)
-    print(f"[worker] Validated sources: input={sources}, valid={valid}", file=sys.stderr)
-    return valid
+def retry_after_seconds(value):
+    if not value:
+        return LINKEDIN_COOLDOWN_SECONDS
+    if value.isascii() and value.isdigit() and len(value) <= 10:
+        return max(1, int(value))
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        return max(1, math.ceil((retry_at - datetime.now(timezone.utc)).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        return LINKEDIN_COOLDOWN_SECONDS
 
 
-def convert_jobspy_job(job: Dict[str, Any], source: str) -> Dict[str, Any]:
-    """Convert JobSpy job dict to our standardized RawJob format."""
-    # JobSpy returns: title, company, location, job_url, description, date_posted,
-    # salary_min, salary_max, salary_currency, job_type, is_remote, etc.
-    # Sanitize all values to handle NaN/Inf from pandas
-    sanitized_job = sanitize_for_json(job)
+def fetch_linkedin_description(job_id):
+    missing = {"description": "", "descriptionStatus": "missing"}
+    blocked = {**missing, "descriptionStatus": "blocked"}
+    if not job_id:
+        return missing
+    url = f"https://www.linkedin.com/jobs/view/{job_id}/"
+    try:
+        for _ in range(3):
+            with requests.get(url, timeout=(4, 5), allow_redirects=False, stream=True) as response:
+                if response.status_code == 429:
+                    return {**blocked, "retryAfterSeconds": retry_after_seconds(response.headers.get("Retry-After"))}
+                if response.status_code in (401, 403, 999):
+                    return blocked
+                if response.is_redirect:
+                    destination = urljoin(url, response.headers["Location"])
+                    if linkedin_job_id(destination) == job_id and destination != url:
+                        url = destination
+                        continue
+                    if re.search(r"/login|/authwall|/checkpoint|/uas/", urlsplit(destination).path):
+                        return blocked
+                    return missing
+                if response.status_code == 410:
+                    return {**missing, "descriptionStatus": "closed"}
+                if response.status_code != 200:
+                    return missing
+                page = bytearray()
+                for chunk in response.iter_content(chunk_size=32_768):
+                    page.extend(chunk)
+                    if len(page) > 2_000_000:
+                        return missing
+                description = linkedin_description(page.decode("utf-8", errors="replace"))
+                return {"description": description, "descriptionStatus": "complete"} if description else missing
+    except requests.RequestException:
+        pass
+    return missing
 
-    # Handle emails - JobSpy may return string (comma-separated) or list or NaN
-    raw_emails = sanitized_job.get("emails")
-    if raw_emails is None:
-        emails = None
-    elif isinstance(raw_emails, list):
-        emails = raw_emails
-    elif isinstance(raw_emails, str):
-        # Split comma-separated string into list
-        emails = [e.strip() for e in raw_emails.split(',') if e.strip()]
-    else:
-        # Any other type (e.g., float NaN handled by sanitize) -> None
-        emails = None
 
-    # Handle description: sanitize_for_json converts NaN to None, so we need to handle None explicitly
-    desc = sanitized_job.get("description")
-    if desc is None:
-        desc = ""
+def enrich_linkedin_jobs(jobs):
+    deadline = monotonic() + LINKEDIN_DETAIL_BUDGET_SECONDS
+    next_request_at = 0
+    for index, job in enumerate(jobs):
+        if job["description"]:
+            continue
+        now = monotonic()
+        start_at = max(now, next_request_at)
+        if start_at >= deadline:
+            break
+        if start_at > now:
+            sleep(start_at - now)
+        detail = fetch_linkedin_description(linkedin_job_id(job["url"]))
+        next_request_at = monotonic() + 1
+        job["description"] = detail["description"]
+        job["descriptionStatus"] = detail["descriptionStatus"]
+        retry_after = detail.get("retryAfterSeconds")
+        if retry_after is not None:
+            for remaining in jobs[index + 1:]:
+                if not remaining["description"]:
+                    remaining["descriptionStatus"] = "blocked"
+            return retry_after
+        if detail["descriptionStatus"] == "blocked":
+            break
+    return None
+
+
+def normalize_job(job, source):
+    url = public_url(job.get("job_url"))
+    title = text(job.get("title"))
+    if not url or not title:
+        return None
+
+    description = text(job.get("description"))
+    posted_at = job.get("date_posted")
+    posted_at = posted_at.isoformat() if isinstance(posted_at, (date, datetime)) and str(posted_at) != "NaT" else None
+    job_types = [part.strip() for part in text(job.get("job_type")).split(",")]
+    job_type = next((part for part in job_types if part in JOB_TYPES), None)
+
+    minimum = amount(job.get("min_amount"))
+    maximum = amount(job.get("max_amount"))
+    period = PERIODS.get(text(job.get("interval")))
+    currency = text(job.get("currency"))
+    salary = None
+    if currency and period and (minimum is not None or maximum is not None):
+        salary = {"currency": currency, "period": period}
+        if minimum is not None:
+            salary["min"] = minimum
+        if maximum is not None:
+            salary["max"] = maximum
+
+    emails = [email.strip() for email in text(job.get("emails")).split(",") if email.strip()]
+    remote = job.get("is_remote")
     return {
-        "sourceJobId": f"{source}:{sanitized_job.get('job_url', '')[-50:]}",  # Use URL suffix as ID
-        "title": sanitized_job.get("title", ""),
-        "company": sanitized_job.get("company", ""),
-        "location": sanitized_job.get("location", ""),
-        "url": sanitized_job.get("job_url", ""),
-        "description": desc,
-        "descriptionStatus": "complete" if desc else "missing",
-        "salary": {
-            "min": sanitized_job.get("salary_min"),
-            "max": sanitized_job.get("salary_max"),
-            "currency": sanitized_job.get("salary_currency", "USD"),
-            "period": "year"
-        } if sanitized_job.get("salary_min") or sanitized_job.get("salary_max") else None,
-        "postedAt": sanitized_job.get("date_posted").isoformat() if sanitized_job.get("date_posted") else None,
+        "sourceJobId": text(job.get("id")) or f"{source}:{sha256(url.encode()).hexdigest()[:24]}",
+        "title": title,
+        "company": text(job.get("company")),
+        "location": text(job.get("location")),
+        "url": url,
+        "directJobUrl": public_url(job.get("job_url_direct")),
+        "description": description,
+        "descriptionStatus": "complete" if description else "missing",
+        "salary": salary,
+        "postedAt": posted_at,
         "source": source,
-        "jobType": sanitized_job.get("job_type"),
-        "isRemote": sanitized_job.get("is_remote"),
-        "emails": emails,
+        "jobType": job_type,
+        "isRemote": remote if isinstance(remote, bool) else None,
+        "emails": emails or None,
     }
 
 
-def scrape_source(source: str, params: JobInput) -> List[Dict[str, Any]]:
-    """Scrape a single source using JobSpy."""
+def scrape_source(source, params, limit):
+    country = params.get("country")
+    if source == "zip_recruiter" and country not in (None, "USA", "CAN"):
+        raise ValueError("ZipRecruiter supports United States and Canada searches.")
+
+    query = text(params.get("query"))
+    location = text(params.get("location"))
+    if not query and not location:
+        raise ValueError("Enter a job title, keyword, or location.")
+
+    args = {
+        "site_name": source,
+        "search_term": query or "job",
+        "location": location or None,
+        "results_wanted": limit if source == "linkedin" else limit + 1,
+        "offset": params.get("offset", 0),
+        "job_type": params.get("jobType"),
+        "hours_old": params.get("hoursOld"),
+        "fetch_description": source != "linkedin" and params.get("fetchDescription", True),
+        "description_format": "plain",
+        "verbose": 0,
+    }
+    if source in ("indeed", "glassdoor"):
+        args["country_indeed"] = COUNTRIES.get(country, "usa")
+    if source in ("indeed", "glassdoor", "zip_recruiter") and params.get("radiusKm"):
+        args["distance"] = max(1, round(params["radiusKm"] / 1.609344))
+    if source in ("linkedin", "indeed", "zip_recruiter", "google"):
+        args["is_remote"] = params.get("remote") is True
+    if source in ("linkedin", "indeed", "zip_recruiter") and params.get("easyApply"):
+        args["easy_apply"] = True
+
+    frame = scrape_jobs(**{key: value for key, value in args.items() if value is not None})
+    rows = frame.to_dict(orient="records")
+    # A full LinkedIn batch may have more results. Leave the next page to a
+    # user-requested batch instead of making another request just to check.
+    has_more = len(rows) >= limit if source == "linkedin" else len(rows) == limit + 1
+    jobs = [normalized for job in rows[:limit] if (normalized := normalize_job(job, source))]
+    error = text(frame.attrs.get("errors", {}).get(source))
+    warning = " ".join(frame.attrs.get("warnings", {}).get(source, []))
+    retry_after = None
+    if source == "linkedin":
+        if re.search(r"status code 429\b", error) or re.search(r"status code 429\b", warning):
+            retry_after = LINKEDIN_COOLDOWN_SECONDS
+            for job in jobs:
+                if not job["description"]:
+                    job["descriptionStatus"] = "blocked"
+        elif params.get("fetchDescription", True):
+            retry_after = enrich_linkedin_jobs(jobs)
+        if retry_after is not None:
+            has_more = False
+    return jobs, has_more, error, warning, retry_after
+
+
+def process_request(line):
+    response = {"version": 1, "requestId": "unknown", "jobs": [], "hasMore": False, "error": None}
     try:
-        # Convert country code for JobSpy (expects full name, not ISO code)
-        country = convert_country_code(params.country)
-
-        # Map our params to JobSpy params
-        jobspy_params = {
-            "site_name": [source],
-            "search_term": params.query or "",
-            "location": params.location or "",
-            "results_wanted": params.results_wanted,
-            "offset": params.offset,
-            "hours_old": params.hours_old,
-            "job_type": params.job_type,
-            "is_remote": params.remote or params.is_remote,
-            "easy_apply": params.easy_apply,
-            "country_indeed": country if source in ("indeed", "glassdoor") else None,
-            "fetch_description": params.fetch_description,
-        }
-        # Remove None values
-        jobspy_params = {k: v for k, v in jobspy_params.items() if v is not None}
-
-        print(f"[worker] Scraping {source} with params: {jobspy_params}", file=sys.stderr)
-
-        print(f"[worker] Calling jobspy.scrape_jobs for {source}...", file=sys.stderr)
-
-        # Handle zip_recruiter datetime parsing bug separately
-        if source == "zip_recruiter":
-            try:
-                jobs_df = scrape_jobs(**jobspy_params)
-            except Exception as e:
-                # JobSpy zip_recruiter has a bug with datetime parsing (epoch timestamps)
-                # Log and return empty rather than crash
-                print(f"[worker] zip_recruiter error (known bug): {e}", file=sys.stderr)
-                jobs_df = None
-        else:
-            jobs_df = scrape_jobs(**jobspy_params)
-
-        print(f"[worker] jobspy.scrape_jobs returned for {source}", file=sys.stderr)
-
-        if jobs_df is None or jobs_df.empty:
-            print(f"[worker] {source}: no results", file=sys.stderr)
-            return []
-
-        # Convert DataFrame to list of dicts
-        jobs = jobs_df.to_dict(orient="records")
-        print(f"[worker] {source}: fetched {len(jobs)} raw jobs", file=sys.stderr)
-
-        # Log first job raw data for debugging
-        if jobs:
-            first_job = jobs[0]
-            print(f"[worker] {source} first job keys: {list(first_job.keys())}", file=sys.stderr)
-            print(f"[worker] {source} first job sample: title={first_job.get('title')}, company={first_job.get('company')}, location={first_job.get('location')}, job_url={first_job.get('job_url')}, date_posted={first_job.get('date_posted')}", file=sys.stderr)
-
-        # Convert to our format
-        converted = [convert_jobspy_job(job, source) for job in jobs]
-        print(f"[worker] {source}: converted {len(converted)} jobs", file=sys.stderr)
-        if converted:
-            print(f"[worker] {source} first converted: sourceJobId={converted[0].get('sourceJobId')}, title={converted[0].get('title')}, company={converted[0].get('company')}", file=sys.stderr)
-
-        return converted
-
-    except Exception as e:
-        print(f"[worker] Error scraping {source}: {e}", file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
-        return []
-
-
-def process_request(input_data: str) -> dict:
-    """Process a single JSONL request and return the response dict."""
-    try:
-        request = json.loads(input_data)
-
-        print(f"[worker] Received request: {json.dumps(request, default=str)}", file=sys.stderr)
-
-        # Validate version
+        request = json.loads(line)
+        response["requestId"] = request.get("requestId", "unknown")
         if request.get("version") != 1:
-            return {
-                "version": 1,
-                "requestId": request.get("requestId", "unknown"),
-                "jobs": [],
-                "hasMore": False,
-                "error": f"Unsupported protocol version: {request.get('version')}"
-            }
+            raise ValueError("Unsupported worker protocol version.")
+        params = request["params"]
+        if "linkedinUrl" in params:
+            job_id = linkedin_job_id(params["linkedinUrl"])
+            if not job_id:
+                raise ValueError("A public LinkedIn job URL is required.")
+            detail = fetch_linkedin_description(job_id)
+            retry_after = detail.pop("retryAfterSeconds", None)
+            if retry_after is not None:
+                response["linkedinRetryAfterSeconds"] = retry_after
+            return {**response, "detail": detail}
+        sources = params.get("sources")
+        if not isinstance(sources, list) or not sources or any(source not in SOURCES for source in sources):
+            raise ValueError("Choose one or more supported job boards.")
+        limit = params.get("resultsWanted", 10)
+        errors = []
+        for source in dict.fromkeys(sources):
+            try:
+                jobs, has_more, error, warning, retry_after = scrape_source(source, params, limit)
+                response["jobs"].extend(jobs)
+                response["hasMore"] |= has_more
+                if retry_after is not None:
+                    response["linkedinRetryAfterSeconds"] = retry_after
+                if error:
+                    errors.append(f"{source}: {error.replace(' (blocked: use a proxy)', '')[:300]}")
+                if warning:
+                    response.setdefault("warnings", []).append(
+                        f"{source}: {warning.replace(' (blocked: use a proxy)', '')[:300]}"
+                    )
+            except Exception as error:
+                errors.append(f"{source}: {str(error)[:300]}")
 
-        params_data = request.get("params", {})
-        request_id = request.get("requestId", "unknown")
-
-        # Build input object
-        params = JobInput(
-            sources=validate_sources(params_data.get("sources", [])),
-            query=params_data.get("query"),
-            location=params_data.get("location"),
-            country=params_data.get("country"),
-            results_wanted=params_data.get("resultsWanted", 10),
-            offset=params_data.get("offset", 0),
-            fetch_description=params_data.get("fetchDescription", True),
-            hours_old=params_data.get("hoursOld"),
-            job_type=params_data.get("jobType"),
-            remote=params_data.get("remote"),
-            easy_apply=params_data.get("easyApply"),
-            is_remote=params_data.get("isRemote"),
-            request_id=request_id,
-        )
-
-        print(f"[worker] Parsed params: {params}", file=sys.stderr)
-
-        if not params.sources:
-            return {
-                "version": 1,
-                "requestId": request_id,
-                "jobs": [],
-                "hasMore": False,
-                "error": "No valid sources provided"
-            }
-
-        # Scrape each source
-        all_jobs = []
-        for source in params.sources:
-            jobs = scrape_source(source, params)
-            all_jobs.extend(jobs)
-
-        print(f"[worker] Total jobs fetched across all sources: {len(all_jobs)}", file=sys.stderr)
-
-        # Apply aggregate limit (10 candidates max across all sources per Phase 6A rules)
-        # Note: JobSpy may fetch more internally; we enforce the limit here
-        limited_jobs = all_jobs[:params.results_wanted]
-        has_more = len(all_jobs) > params.results_wanted
-
-        print(f"[worker] After limit: {len(limited_jobs)} jobs, hasMore={has_more}", file=sys.stderr)
-
-        # Output result
-        result = {
-            "version": 1,
-            "requestId": request_id,
-            "jobs": limited_jobs,
-            "hasMore": has_more,
-            "error": None
-        }
-        print(f"[worker] Sending result: {len(limited_jobs)} jobs", file=sys.stderr)
-        return result
-
-    except json.JSONDecodeError as e:
-        return {
-            "version": 1,
-            "requestId": "unknown",
-            "jobs": [],
-            "hasMore": False,
-            "error": f"Invalid JSON input: {e}"
-        }
-    except Exception as e:
-        traceback.print_exc(file=sys.stderr)
-        return {
-            "version": 1,
-            "requestId": request.get("requestId", "unknown") if 'request' in locals() else "unknown",
-            "jobs": [],
-            "hasMore": False,
-            "error": f"Worker error: {e}"
-        }
-
-
-def main():
-    parser = argparse.ArgumentParser(description="JobSpy Worker")
-    parser.add_argument("--version", action="version", version="1.0.0")
-    args = parser.parse_args()
-
-    # Read JSONL input from stdin line by line (long-running process)
-    print("[worker] Starting JobSpy worker, reading JSONL from stdin...", file=sys.stderr)
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-
-        print(f"[worker] Processing line: {line[:100]}...", file=sys.stderr)
-        result = process_request(line)
-        print(json.dumps(result), flush=True)
+        if errors:
+            if response["jobs"]:
+                response.setdefault("warnings", []).extend(errors)
+            else:
+                response["error"] = "; ".join(errors)
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        response["error"] = f"Invalid worker request: {error}"
+    return response
 
 
 if __name__ == "__main__":
-    main()
+    for line in sys.stdin:
+        if line.strip():
+            print(json.dumps(process_request(line), allow_nan=False), flush=True)

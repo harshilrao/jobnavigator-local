@@ -10,7 +10,7 @@ import {
   subscribeToScrapeSession,
   runScrapeSession,
 } from './scrape.service';
-import { JobFilterSchema, type JobFilter } from '@jobnavigator/shared';
+import { JobFilterSchema, ScrapeSourceSchema, type JobFilter } from '@jobnavigator/shared';
 import type { JobSource } from '../jobs/job.model';
 
 const scrapeRouter = Router();
@@ -31,7 +31,7 @@ function validateBody(schema: z.ZodSchema): RequestHandler {
 
 const createSessionSchema = z.object({
   filter: JobFilterSchema.optional(),
-  sources: z.array(z.string()).min(1, 'At least one source is required'),
+  sources: z.array(ScrapeSourceSchema).min(1, 'At least one source is required'),
   locations: z.array(z.string()).optional(),
 });
 
@@ -97,18 +97,12 @@ scrapeRouter.post(
         return;
       }
 
-      const body = req.body as {
-        sources?: Record<string, { identifier?: string; baseUrl?: string }>;
-      };
-      const userConfiguredSources = body.sources ?? {};
-
       // Fire and forget: the long-running loop updates the session document and
       // emits SSE events, which the client observes via GET /sessions/:id and
       // GET /sessions/:id/events.
       void runScrapeSession(
         req.params.id,
         ownerId,
-        userConfiguredSources as Record<JobSource, { identifier: string; baseUrl?: string }>,
       ).catch((err) => {
         console.error(`Scrape session ${req.params.id} failed:`, err);
       });

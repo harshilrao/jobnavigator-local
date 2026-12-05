@@ -1,122 +1,46 @@
-# JobSpy Worker
+# Job board search
 
-Isolated Python worker for fetching jobs from JobSpy-supported sources (LinkedIn, Indeed, Glassdoor, ZipRecruiter).
-
-## Architecture
-
-```
-Node.js API (Express)
-    │
-    ├── spawns (child_process.spawn)
-    │
-    ▼
-Python Worker (workers/jobspy/worker.py)
-    │
-    ├── JSON input via stdin (one request per line)
-    │
-    ├── JobSpy library
-    │
-    └── JSONL output via stdout (one response per line)
-```
-
-## Protocol
-
-**Request** (stdin, one JSON object):
-```json
-{
-  "version": 1,
-  "requestId": "req-123",
-  "params": {
-    "sources": ["linkedin", "indeed"],
-    "query": "software engineer",
-    "location": "New York",
-    "country": "USA",
-    "resultsWanted": 10,
-    "offset": 0,
-    "fetchDescription": true,
-    "hoursOld": 168,
-    "jobType": "fulltime",
-    "remote": true,
-    "easyApply": false
-  }
-}
-```
-
-**Response** (stdout, one JSONL line):
-```json
-{
-  "version": 1,
-  "requestId": "req-123",
-  "jobs": [
-    {
-      "sourceJobId": "linkedin:abc123",
-      "title": "Software Engineer",
-      "company": "Acme Corp",
-      "location": "New York, NY",
-      "url": "https://linkedin.com/jobs/view/...",
-      "description": "Full job description...",
-      "descriptionStatus": "complete",
-      "salary": {"min": 100000, "max": 150000, "currency": "USD", "period": "year"},
-      "postedAt": "2024-01-15T10:30:00Z",
-      "source": "linkedin",
-      "jobType": "fulltime",
-      "isRemote": false,
-      "emails": null
-    }
-  ],
-  "hasMore": true,
-  "error": null
-}
-```
+JobNavigator uses the free, local [JobSpy](https://pypi.org/project/python-jobspy/) worker to find public listings on LinkedIn, Indeed, ZipRecruiter, Glassdoor, and Google Jobs. Search results include the employer's direct job link when the source supplies one. The **Open Google Search** link opens a general web search with your keywords and location.
 
 ## Setup
 
+Install Python 3.10 or later. If Windows reports that Python was not found or opens the Microsoft Store, install Python 3.12 in PowerShell.
+
 ```powershell
-# From repository root
+winget install --exact --id Python.Python.3.12
+```
+
+Open a new PowerShell window, return to the repository root, and run setup. The script checks the Windows Python launcher and PATH for a working interpreter.
+
+```powershell
 .\workers\jobspy\setup.ps1
 ```
 
-This creates `.venv/` and installs:
-- `python-jobspy==1.4.1`
-- `pydantic==2.8.2`
-- `pydantic-settings==2.16.3`
+For an installation outside PATH and the launcher, creating a virtual environment accepts an explicit executable path with `-PythonPath "C:\path\to\python.exe"`. If WinGet is unavailable, use the [Python for Windows installer](https://www.python.org/downloads/windows/).
 
-## Testing
+On macOS or Linux, run from the repository root.
 
-```powershell
-# Quick test (requires internet)
-$python = .\workers\jobspy\.venv\Scripts\python.exe
-$python .\workers\jobspy\worker.py <<< '{"version":1,"requestId":"test","params":{"sources":["linkedin"],"query":"software engineer","location":"New York","resultsWanted":3}}'
+```sh
+python3 -m venv workers/jobspy/.venv
+workers/jobspy/.venv/bin/python -m pip install -r workers/jobspy/requirements.txt
 ```
 
-## Integration
+Refresh the search page once setup completes. For a Python environment elsewhere, set `JOBSPY_PYTHON` to the full path to its Python executable before starting the API.
 
-The Node.js bridge (`apps/api/src/modules/scraping/jobspy-bridge.ts`) handles:
-- Spawning the Python process with the correct venv Python
-- Sending requests and parsing JSONL responses
-- Timeouts (60s default)
-- Cancellation via AbortSignal
-- Zod validation of responses
-- Graceful process termination
+## Search behavior
 
-## Limitations & Caveats
+- The worker makes unauthenticated requests to public search results. A board can return few results, rate-limit requests, or require sign-in. JobNavigator records provider errors in the search activity. The general Google search link remains available.
+- Indeed and Glassdoor use your selected country to choose a regional site. ZipRecruiter supports Canada and the United States. Filters vary by source.
+- **Fetch full descriptions** makes additional requests on boards that omit descriptions from search results. Clearing it can speed up large searches. Missing descriptions can be added from the posting before tailoring.
+- For LinkedIn the worker reads public detail pages for structured job descriptions or visible description text. A `429` stops the detail batch and starts a shared cooldown for LinkedIn searches and detail requests. The app uses LinkedIn's `Retry-After` when provided, or five minutes otherwise. In Jobs, use **Open LinkedIn posting** to copy the description and paste it while the app waits.
 
-1. **JobSpy may internally overfetch**: The library's `results_wanted` parameter is not always a hard network limit. Document this honestly.
-2. **Rate limiting**: Public job boards may block/rate-limit aggressive scraping. The worker uses polite delays (5s between requests).
-3. **No authentication**: JobSpy uses public scraping; no API keys. May hit captchas or blocks.
-4. **Windows process tree**: On cancel, the Node bridge uses `taskkill /T` to terminate the entire Python process tree.
-5. **Description fetching**: `fetch_description=true` makes an additional request per job; significantly slower.
+## Verify the worker
 
-## Source Capabilities
+In PowerShell, send a diagnostic request to the worker.
 
-| Source | Query | Company | Location | Description | Auth |
-|--------|-------|---------|----------|-------------|------|
-| LinkedIn | ✅ | ❌ | ✅ | ✅ (slow) | None |
-| Indeed | ✅ | ❌ | ✅ | ✅ | None |
-| Glassdoor | ✅ | ❌ | ✅ | ✅ | None |
-| ZipRecruiter | ✅ | ❌ | ✅ | ✅ | None |
+```powershell
+'{"version":1,"requestId":"test","params":{"sources":["linkedin"],"query":"software engineer","location":"Toronto, Canada","country":"CAN","resultsWanted":3,"fetchDescription":false}}' |
+  & .\workers\jobspy\.venv\Scripts\python.exe .\workers\jobspy\worker.py
+```
 
-## Configuration
-
-No configuration required. The worker uses public scraping only.
-User settings in the UI (Settings > Scrape) are for ATS adapters only, not JobSpy.
+The API starts an isolated process per board request and reads a single JSON response. Cancelling the search stops its worker.

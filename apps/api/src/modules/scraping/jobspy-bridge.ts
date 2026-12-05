@@ -1,52 +1,45 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { getEnv } from '../../config/env';
 
-/** Terminate a process tree on Windows using taskkill /T */
-async function killProcessTreeOnWindows(pid: number): Promise<void> {
-  if (process.platform !== 'win32') return;
-  return new Promise((resolve) => {
-    const proc = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-      windowsHide: true,
-    });
-    proc.on('exit', () => resolve());
-    // Fallback timeout
-    setTimeout(resolve, 1000);
-  });
+export const JOBSPY_SOURCES = ['linkedin', 'indeed', 'glassdoor', 'zip_recruiter', 'google'] as const;
+
+const workerDir = [5, 6]
+  .map((parents) => resolve(dirname(fileURLToPath(import.meta.url)), '../'.repeat(parents), 'workers/jobspy'))
+  .find((directory) => existsSync(join(directory, 'worker.py')));
+
+function workerPaths() {
+  const python = process.env.JOBSPY_PYTHON || (workerDir && join(
+    workerDir, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+  ));
+  return { python, script: workerDir && join(workerDir, 'worker.py') };
 }
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+export function isJobSpyConfigured(): boolean {
+  const { python, script } = workerPaths();
+  return Boolean(python && existsSync(python) && script);
+}
 
-// Worker paths
-const WORKER_DIR = resolve(__dirname, '../../../../../workers/jobspy');
-const WORKER_SCRIPT = join(WORKER_DIR, 'worker.py');
-const VENV_PYTHON = process.platform === 'win32'
-  ? join(WORKER_DIR, '.venv', 'Scripts', 'python.exe')
-  : join(WORKER_DIR, '.venv', 'bin', 'python');
-
-/** Input schema for the worker (matches Python JobInput) */
-export const JobSpyWorkerInputSchema = z.object({
-  sources: z.array(z.enum(['linkedin', 'indeed', 'glassdoor', 'zip_recruiter'])).min(1),
+const workerInputSchema = z.object({
+  sources: z.array(z.enum(JOBSPY_SOURCES)).min(1),
   query: z.string().optional(),
   location: z.string().optional(),
-  country: z.string().optional(),
+  country: z.enum(['USA', 'CAN', 'IND']).optional(),
   resultsWanted: z.number().int().positive().max(100).default(10),
   offset: z.number().int().nonnegative().default(0),
   fetchDescription: z.boolean().default(true),
   hoursOld: z.number().int().positive().optional(),
+  radiusKm: z.number().int().positive().optional(),
   jobType: z.enum(['fulltime', 'parttime', 'contract', 'internship', 'temporary']).optional(),
   remote: z.boolean().optional(),
   easyApply: z.boolean().optional(),
-  isRemote: z.boolean().optional(),
 });
-export type JobSpyWorkerInput = z.infer<typeof JobSpyWorkerInputSchema>;
+export type JobSpyWorkerInput = z.infer<typeof workerInputSchema>;
 
-/** Output schema from the worker */
-export const JobSpyWorkerOutputSchema = z.object({
+const workerOutputSchema = z.object({
   version: z.literal(1),
   requestId: z.string(),
   jobs: z.array(z.object({
@@ -55,6 +48,7 @@ export const JobSpyWorkerOutputSchema = z.object({
     company: z.string(),
     location: z.string(),
     url: z.string(),
+    directJobUrl: z.string().nullable().optional(),
     description: z.string(),
     descriptionStatus: z.enum(['complete', 'partial', 'missing', 'blocked', 'closed']),
     salary: z.object({
@@ -64,297 +58,163 @@ export const JobSpyWorkerOutputSchema = z.object({
       period: z.enum(['hour', 'month', 'year']),
     }).nullable().optional(),
     postedAt: z.string().nullable().optional(),
-    source: z.string(),
-    jobType: z.string().nullable().optional(),
+    source: z.enum(JOBSPY_SOURCES),
+    jobType: z.enum(['fulltime', 'parttime', 'contract', 'internship', 'temporary']).nullable().optional(),
     isRemote: z.boolean().nullable().optional(),
     emails: z.array(z.string()).nullable().optional(),
   })),
   hasMore: z.boolean(),
+  warnings: z.array(z.string()).optional(),
   error: z.string().nullable(),
+  linkedinRetryAfterSeconds: z.number().int().positive().max(10_000_000_000).optional(),
+  detail: z.object({
+    description: z.string(),
+    descriptionStatus: z.enum(['complete', 'missing', 'blocked', 'closed']),
+  }).optional(),
 });
-export type JobSpyWorkerOutput = z.infer<typeof JobSpyWorkerOutputSchema>;
+export type JobSpyWorkerOutput = z.infer<typeof workerOutputSchema>;
 
-/** Internal worker process handle */
-interface WorkerProcess {
-  proc: ChildProcessWithoutNullStreams;
-  pending: Map<string, { resolve: (value: JobSpyWorkerOutput) => void; reject: (err: Error) => void }>;
-  buffer: string;
-  closed: boolean;
-}
+let linkedInRetryAt = 0;
+let linkedInTurn = Promise.resolve();
 
-/** Singleton worker manager */
-class JobSpyWorkerManager {
-  private worker: WorkerProcess | null = null;
-  private requestCounter = 0;
+// Searches and individual retries share the same worker slot and cooldown.
+// Other boards can keep running while LinkedIn requests are paused.
+async function withLinkedInWorker<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const previous = linkedInTurn;
+  let release = () => {};
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  linkedInTurn = previous.then(() => turn);
 
-  /** Get or spawn the worker process */
-  private getWorker(): WorkerProcess {
-    if (this.worker && !this.worker.closed) {
-      return this.worker;
-    }
-
-    // Check if venv exists
-    if (!existsSync(VENV_PYTHON)) {
-      throw new Error(`Python venv not found at ${VENV_PYTHON}. Run setup script first.`);
-    }
-    if (!existsSync(WORKER_SCRIPT)) {
-      throw new Error(`Worker script not found at ${WORKER_SCRIPT}`);
-    }
-
-    console.log('[JobSpy Bridge] Spawning worker:', { python: VENV_PYTHON, script: WORKER_SCRIPT, cwd: WORKER_DIR });
-    const proc = spawn(VENV_PYTHON, [WORKER_SCRIPT], {
-      cwd: WORKER_DIR,
-      env: { ...process.env, PYTHONUNBUFFERED: '1' },
-      stdio: ['pipe', 'pipe', 'pipe'], // stdin, stdout, stderr
-      windowsHide: true,
-    });
-
-    console.log('[JobSpy Bridge] Worker process spawned, PID:', proc.pid);
-
-    proc.on('spawn', () => {
-      console.log('[JobSpy Bridge] Worker process spawn event fired');
-    });
-
-    const worker: WorkerProcess = {
-      proc,
-      pending: new Map(),
-      buffer: '',
-      closed: false,
-    };
-
-    // Handle stdout (JSONL responses)
-    proc.stdout.on('data', (chunk: Buffer) => {
-      const data = chunk.toString('utf8');
-      console.log('[JobSpy Bridge] Received stdout chunk:', { length: data.length, preview: data.slice(0, 200) });
-      worker.buffer += data;
-      this.processBuffer(worker);
-    });
-
-    // Handle stderr (logging only)
-    proc.stderr.on('data', (chunk: Buffer) => {
-      const lines = chunk.toString('utf8').split('\n').filter(Boolean);
-      for (const line of lines) {
-        console.log('[JobSpy Worker]', line);
-      }
-    });
-
-    // Handle process exit
-    proc.on('exit', (code, signal) => {
-      console.log(`[JobSpy Worker] Process exited: code=${code}, signal=${signal}`);
-      worker.closed = true;
-      // Reject all pending requests
-      for (const [, { reject }] of worker.pending) {
-        reject(new Error(`Worker process exited: code=${code}, signal=${signal}`));
-      }
-      worker.pending.clear();
-      this.worker = null;
-    });
-
-    proc.on('error', (err) => {
-      console.error('[JobSpy Worker] Process error:', err);
-      worker.closed = true;
-      for (const [, { reject }] of worker.pending) {
-        reject(err);
-      }
-      worker.pending.clear();
-      this.worker = null;
-    });
-
-    this.worker = worker;
-    return worker;
-  }
-
-  /** Process accumulated buffer for complete JSONL lines */
-  private processBuffer(worker: WorkerProcess): void {
-    let newlineIdx: number;
-    while ((newlineIdx = worker.buffer.indexOf('\n')) !== -1) {
-      const line = worker.buffer.slice(0, newlineIdx).trim();
-      worker.buffer = worker.buffer.slice(newlineIdx + 1);
-
-      if (!line) continue;
-
-      try {
-        const parsed = JSON.parse(line);
-        const requestId = parsed.requestId;
-
-        const pending = worker.pending.get(requestId);
-        if (pending) {
-          worker.pending.delete(requestId);
-          // Validate output
-          const result = JobSpyWorkerOutputSchema.safeParse(parsed);
-          if (result.success) {
-            pending.resolve(result.data);
-          } else {
-            pending.reject(new Error(`Worker output validation failed: ${result.error.message}`));
-          }
-        } else {
-          console.warn('[JobSpy Worker] Received response for unknown requestId:', requestId);
-        }
-      } catch (err) {
-        console.error('[JobSpy Worker] Failed to parse response line:', line, err);
-      }
-    }
-  }
-
-  /** Send a request to the worker and wait for response */
-  async request(input: JobSpyWorkerInput, signal?: AbortSignal): Promise<JobSpyWorkerOutput> {
-    const worker = this.getWorker();
-    const requestId = `req-${++this.requestCounter}-${Date.now()}`;
-
-    const message = {
-      version: 1,
-      requestId,
-      params: input,
-    };
-
-    console.log('[JobSpy Bridge] Sending request to worker:', {
-      requestId,
-      sources: input.sources,
-      query: input.query,
-      location: input.location,
-      country: input.country,
-      resultsWanted: input.resultsWanted,
-      hoursOld: input.hoursOld,
-      jobType: input.jobType,
-      remote: input.remote,
-      easyApply: input.easyApply,
-      fetchDescription: input.fetchDescription,
-    });
-
-    return new Promise<JobSpyWorkerOutput>((resolve, reject) => {
-      // Store pending request
-      worker.pending.set(requestId, { resolve, reject });
-
-      // Handle abort signal
-      const abortHandler = () => {
-        const pending = worker.pending.get(requestId);
-        if (pending) {
-          worker.pending.delete(requestId);
-          console.log('[JobSpy Bridge] Request aborted:', requestId);
-          reject(new DOMException('Aborted', 'AbortError'));
-        }
-      };
-
-      if (signal) {
-        if (signal.aborted) {
-          abortHandler();
-          return;
-        }
-        signal.addEventListener('abort', abortHandler, { once: true });
-      }
-
-      // Send request
-      try {
-        console.log('[JobSpy Bridge] Writing to stdin, process.killed:', worker.proc.killed, 'exitCode:', worker.proc.exitCode);
-        const written = worker.proc.stdin.write(JSON.stringify(message) + '\n');
-        console.log('[JobSpy Bridge] Request written to stdin:', requestId, { written });
-      } catch (err) {
-        worker.pending.delete(requestId);
-        if (signal) signal.removeEventListener('abort', abortHandler);
-        console.error('[JobSpy Bridge] Failed to write to stdin:', err);
-        reject(err);
-        return;
-      }
-
-      // Set timeout (default 180s for JobSpy - description fetching can be slow)
-      const timeout = setTimeout(() => {
-        const pending = worker.pending.get(requestId);
-        if (pending) {
-          worker.pending.delete(requestId);
-          if (signal) signal.removeEventListener('abort', abortHandler);
-          console.error('[JobSpy Bridge] Request timeout:', requestId);
-          reject(new Error('Worker request timeout (180s)'));
-        }
-      }, 180000);
-
-      // Clean up timeout on resolution
-      const originalResolve = resolve;
-      const originalReject = reject;
-      const newResolve: (value: JobSpyWorkerOutput | PromiseLike<JobSpyWorkerOutput>) => void = (value) => {
-        clearTimeout(timeout);
-        if (signal) signal.removeEventListener('abort', abortHandler);
-        const v = value as JobSpyWorkerOutput;
-        console.log('[JobSpy Bridge] Request resolved:', requestId, {
-          jobCount: v.jobs.length,
-          hasMore: v.hasMore,
-          error: v.error,
-        });
-        originalResolve(value);
-      };
-      const newReject: (reason?: unknown) => void = (err) => {
-        clearTimeout(timeout);
-        if (signal) signal.removeEventListener('abort', abortHandler);
-        console.error('[JobSpy Bridge] Request rejected:', requestId, err);
-        originalReject(err);
-      };
-      // Replace the resolve/reject in the pending map
-      worker.pending.set(requestId, { resolve: newResolve, reject: newReject });
-    });
-  }
-
-  /** Terminate the worker process */
-  async terminate(): Promise<void> {
-    if (this.worker && !this.worker.closed) {
-      const pid = this.worker.proc.pid;
-      this.worker.closed = true;
-      console.log('[JobSpy Bridge] Terminating worker process:', { pid });
-
-      // On Windows, use taskkill /T to kill the entire process tree
-      if (process.platform === 'win32' && pid) {
-        await killProcessTreeOnWindows(pid);
-      } else {
-        // Unix: SIGTERM then SIGKILL
-        this.worker.proc.kill('SIGTERM');
-        await new Promise(resolve => setTimeout(resolve, 500));
-        if (!this.worker.proc.killed) {
-          this.worker.proc.kill('SIGKILL');
-        }
-      }
-
-      this.worker = null;
-    }
-  }
-
-  /** Check if worker is healthy */
-  isHealthy(): boolean {
-    return this.worker !== null && !this.worker.closed && !this.worker.proc.killed;
+  let abort = () => {};
+  const cancelled = new Promise<never>((_resolve, reject) => { abort = () => reject(signal.reason); });
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    await Promise.race([previous, cancelled]);
+    signal.throwIfAborted();
+    return await work();
+  } finally {
+    signal.removeEventListener('abort', abort);
+    release();
   }
 }
 
-// Singleton instance
-const workerManager = new JobSpyWorkerManager();
+function rememberLinkedInCooldown(retryAfterSeconds?: number): Date | undefined {
+  if (retryAfterSeconds !== undefined) {
+    linkedInRetryAt = Math.max(linkedInRetryAt, Date.now() + retryAfterSeconds * 1000);
+  }
+  return linkedInRetryAt > Date.now() ? new Date(linkedInRetryAt) : undefined;
+}
 
-/** High-level function to fetch jobs via JobSpy worker */
+function linkedinCooldownMessage(retryAt: Date): string {
+  const minutes = Math.max(1, Math.ceil((retryAt.getTime() - Date.now()) / 60_000));
+  return `LinkedIn is rate-limiting requests. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}, or open a saved posting and paste the description.`;
+}
+
+/** Each request owns its process so cancelling one search leaves other sessions running. */
 export async function fetchJobsViaJobSpy(
   input: JobSpyWorkerInput,
-  signal?: AbortSignal
-): Promise<{ jobs: JobSpyWorkerOutput['jobs']; hasMore: boolean }> {
-  const result = await workerManager.request(input, signal);
-  if (result.error) {
-    throw new Error(`JobSpy worker error: ${result.error}`);
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<JobSpyWorkerOutput & { linkedinRetryAt?: Date }> {
+  const params = workerInputSchema.parse(input);
+  if (!params.sources.includes('linkedin')) {
+    const result = await runWorker(params, signal, timeoutMs);
+    if (result.error) throw new Error(result.error);
+    return result;
   }
-  return { jobs: result.jobs, hasMore: result.hasMore };
+  return withLinkedInWorker(signal, async () => {
+    const pause = rememberLinkedInCooldown();
+    if (pause) throw new Error(linkedinCooldownMessage(pause));
+
+    const result = await runWorker(params, signal, timeoutMs);
+    const linkedinRetryAt = rememberLinkedInCooldown(result.linkedinRetryAfterSeconds);
+    if (result.error) throw new Error(linkedinRetryAt ? linkedinCooldownMessage(linkedinRetryAt) : result.error);
+    return linkedinRetryAt ? {
+      ...result,
+      linkedinRetryAt,
+      warnings: [
+        ...(result.jobs.length ? ['Partial results · LinkedIn rate limited'] : []),
+        linkedinCooldownMessage(linkedinRetryAt),
+        ...(result.warnings ?? []),
+      ],
+    } : result;
+  });
 }
 
-/** Terminate the worker (for testing or shutdown) */
-export async function terminateJobSpyWorker(): Promise<void> {
-  await workerManager.terminate();
+type LinkedInDescription = NonNullable<JobSpyWorkerOutput['detail']> & { descriptionRetryAt?: Date };
+
+export async function fetchLinkedInDescription(linkedinUrl: string, signal: AbortSignal): Promise<LinkedInDescription> {
+  return withLinkedInWorker(signal, async () => {
+    const pause = rememberLinkedInCooldown();
+    if (pause) return { description: '', descriptionStatus: 'blocked' as const, descriptionRetryAt: pause };
+
+    const response = await runWorker({ linkedinUrl }, signal, 15_000);
+    const descriptionRetryAt = rememberLinkedInCooldown(response.linkedinRetryAfterSeconds);
+    if (response.error) throw new Error(response.error);
+    if (!response.detail) throw new Error('The worker returned no LinkedIn detail response.');
+    return { ...response.detail, descriptionRetryAt };
+  });
 }
 
-/** Check worker health */
-export function isJobSpyWorkerHealthy(): boolean {
-  return workerManager.isHealthy();
-}
+async function runWorker(params: JobSpyWorkerInput | { linkedinUrl: string }, signal: AbortSignal, timeoutMs: number): Promise<JobSpyWorkerOutput> {
+  signal.throwIfAborted();
+  const { python, script } = workerPaths();
+  if (!python || !script || !isJobSpyConfigured()) {
+    throw new Error('Install the local JobSpy worker first. See workers/jobspy/README.md.');
+  }
+  const requestId = randomUUID();
 
-/** Get worker path info for debugging */
-export function getJobSpyWorkerInfo() {
-  return {
-    workerScript: WORKER_SCRIPT,
-    venvPython: VENV_PYTHON,
-    workerDir: WORKER_DIR,
-    exists: {
-      script: existsSync(WORKER_SCRIPT),
-      venv: existsSync(VENV_PYTHON),
-    },
-  };
+  return new Promise((resolve, reject) => {
+    const child = spawn(python, [script], { windowsHide: true, stdio: 'pipe' });
+    let output = '';
+    let stderr = '';
+
+    function cleanup() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    }
+
+    function fail(error: Error) {
+      cleanup();
+      child.kill();
+      reject(error);
+    }
+
+    function onAbort() {
+      fail(new DOMException('Search cancelled.', 'AbortError'));
+    }
+
+    const timer = setTimeout(() => fail(new Error('Job board search timed out. Try fewer results or turn off full descriptions.')), timeoutMs);
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      output += chunk;
+      if (output.length > 15_000_000) fail(new Error('Job board response was too large.'));
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4000);
+    });
+    child.once('error', fail);
+    child.stdin.once('error', fail);
+    child.once('close', (code) => {
+      cleanup();
+      if (signal.aborted) return;
+      if (code !== 0) {
+        const message = stderr.includes("No module named 'jobspy'")
+          ? 'Install the JobSpy dependencies from workers/jobspy/requirements.txt.'
+          : `Job board worker exited with code ${code}.`;
+        reject(new Error(message));
+        return;
+      }
+      try {
+        const response = workerOutputSchema.parse(JSON.parse(output));
+        if (response.requestId !== requestId) throw new Error('Unexpected JobSpy response.');
+        resolve(response);
+      } catch (error) {
+        reject(error);
+      }
+    });
+    child.stdin.end(JSON.stringify({ version: 1, requestId, params }) + '\n');
+  });
 }

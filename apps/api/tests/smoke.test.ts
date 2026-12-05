@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import http from 'http';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/app';
 
 const APP_VERSION = '0.1.0';
@@ -27,6 +29,18 @@ async function fetchJSON(path: string): Promise<{ status: number; body: unknown 
 }
 
 describe('API smoke', () => {
+  it('loads application schemas through the Node and tsx entry point', () => {
+    const module = `
+      import { ApplicationStatusSchema, RecordApplicationStatusSchema } from '@jobnavigator/shared';
+      ApplicationStatusSchema.parse('applied');
+      RecordApplicationStatusSchema.parse({ status: 'applied' });
+    `;
+    execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', module], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      timeout: 5_000,
+    });
+  });
+
   it('serves /api/health with correct shape', async () => {
     const { status, body } = await fetchJSON('/api/health');
     expect(status).toBe(200);

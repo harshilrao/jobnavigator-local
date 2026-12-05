@@ -1,24 +1,20 @@
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-
 import mongoose from 'mongoose';
-import { GridFSBucket, type Db } from 'mongodb';
-import { ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE } from './resume.model';
-import { OriginalDocument, type OriginalDocumentDoc } from '../documents/document.model';
-import { Job, type JobDoc } from '../jobs/job.model';
-import { MatchReport, type MatchReportDoc } from '../ai/ai.model';
+import { CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
+import { OriginalDocument } from '../documents/document.model';
+import { Job } from '../jobs/job.model';
+import { MatchReport } from '../ai/ai.model';
 import { getEnv } from '../../config/env';
 import { createProvider, type AIProvider, buildScoringMessages, sanitizeJDText, type MatchReportOutput } from '../ai/ai.provider';
-import { getDb, getBucket } from '../documents/document.service';
-
-const pdfParseModule = require('pdf-parse');
-const pdfParse: (buffer: Buffer | Uint8Array) => Promise<{ text: string }> =
-  typeof pdfParseModule === 'function'
-    ? pdfParseModule
-    : (pdfParseModule as { default?: unknown }).default ?? ((() => { throw new Error('pdf-parse did not export a function'); })());
-
-const mammothModule = require('mammoth');
-const mammoth = mammothModule as { extract: (opts: { buffer: Buffer }) => Promise<{ value: string; messages: unknown[] }> };
+import { getBucket, readResumeSource } from '../documents/document.service';
+import { getSetting, getAccountIdFromOwner } from '../settings/settings.service';
+import { SETTING_KEYS } from '../settings/settings.model';
+import { exportHtmlToPdf } from './pdfExport';
+import { ResumeIntegrityError, validateResume } from './resumeValidation';
+import { addTracerLinksToDocument } from './tracerLinks';
+import { resumeSectionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './tailor/sourceResumeFacts';
+import { isGroundedRewrite } from './tailor/resumeRewritePolicy';
+import { resumeChanges } from './tailor/resumeChanges';
 
 /** View types for API responses */
 export interface ResumeTemplateView {
@@ -49,6 +45,7 @@ export interface GeneratedDocumentView {
   jobId: string;
   originalResumeId: string;
   matchReportId?: string;
+  resumeId?: string;
   type: 'resume' | 'cover-letter';
   status: 'draft' | 'approved' | 'exported';
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
@@ -63,6 +60,7 @@ export interface GeneratedDocumentView {
 
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
+  originalCanonicalResume: CanonicalResume;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -74,6 +72,58 @@ export interface TailoredResumeResponse {
   }>;
   warnings: string[];
   generatedDocumentId: string;
+  resumeId?: string;
+  autoScore?: MatchReportOutput;
+  tracerLinks?: Record<string, string>;
+  stages?: {
+    keywordCoverage?: JobKeywordCoverage;
+    analyze?: {
+      fitScore: number;
+      missingKeywords: Array<{ keyword: string; reason: string }>;
+      analysis: string;
+      jobKeywords?: string[];
+      requiredKeywords?: string[];
+    };
+    rewrite?: {
+      summary?: string | null;
+      experience: Array<{
+        bullets: string[];
+        suggested_bullets: string[];
+        description: string;
+      }>;
+      skills: Record<string, string[]>;
+    };
+    ats?: {
+      formatScore: number;
+      keywordScore: number;
+      semanticScore: number;
+      overallScore: number;
+      flags: Array<{
+        type: string;
+        severity: string;
+        message: string;
+        location: string;
+      }>;
+      recommendations: string[];
+    };
+    corrections?: Array<{
+      pass: number;
+      atsResult: {
+        formatScore: number;
+        keywordScore: number;
+        semanticScore: number;
+        overallScore: number;
+        flags: Array<{
+          type: string;
+          severity: string;
+          message: string;
+          location: string;
+        }>;
+        recommendations: string[];
+      };
+      changesMade: string[];
+    }>;
+  };
 }
 
 export interface GeneratedCoverLetterResponse {
@@ -81,34 +131,55 @@ export interface GeneratedCoverLetterResponse {
   htmlPreview: string;
   warnings: string[];
   generatedDocumentId: string;
+  tracerLinks?: Record<string, string>;
 }
 
-/** Initialize default system templates for a user */
-export async function ensureDefaultTemplates(ownerId: string): Promise<void> {
-  // Resume template
-  const existingResume = await ResumeTemplate.findOne({ ownerId, isSystem: true });
-  if (!existingResume) {
-    await ResumeTemplate.create({
-      ownerId: new mongoose.Types.ObjectId(ownerId),
-      ...DEFAULT_RESUME_TEMPLATE,
-    });
-  }
+const templateUpdates = new Map<string, Promise<void>>();
 
-  // Cover letter template
-  const existingCover = await CoverLetterTemplate.findOne({ ownerId, isSystem: true });
-  if (!existingCover) {
-    await CoverLetterTemplate.create({
-      ownerId: new mongoose.Types.ObjectId(ownerId),
-      ...DEFAULT_COVER_LETTER_TEMPLATE,
-    });
-  }
+/** Seed missing system templates and refresh layouts without changing saved IDs or account defaults. */
+export function ensureDefaultTemplates(ownerId: string): Promise<void> {
+  const existing = templateUpdates.get(ownerId);
+  if (existing) return existing;
+
+  const update = (async () => {
+    const [resumeTemplates, coverTemplates] = await Promise.all([
+      ResumeTemplate.find({ ownerId, isSystem: true }),
+      CoverLetterTemplate.find({ ownerId, isSystem: true, name: DEFAULT_COVER_LETTER_TEMPLATE.name }),
+    ]);
+
+    for (const builtIn of [DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE]) {
+      const { name, description, htmlTemplate, cssTemplate } = builtIn;
+      const savedTemplates = resumeTemplates.filter(template => template.name === name);
+      if (!savedTemplates.length && builtIn.isDefault) await ResumeTemplate.create({ ownerId, ...builtIn });
+      for (const saved of savedTemplates) {
+        if (saved.description !== description || saved.htmlTemplate !== htmlTemplate || saved.cssTemplate !== cssTemplate) {
+          await ResumeTemplate.updateOne({ _id: saved._id }, { $set: { description, htmlTemplate, cssTemplate } });
+        }
+      }
+    }
+
+    const { description, htmlTemplate, cssTemplate } = DEFAULT_COVER_LETTER_TEMPLATE;
+    if (!coverTemplates.length) await CoverLetterTemplate.create({ ownerId, ...DEFAULT_COVER_LETTER_TEMPLATE });
+    for (const saved of coverTemplates) {
+      if (saved.description !== description || saved.htmlTemplate !== htmlTemplate || saved.cssTemplate !== cssTemplate) {
+        await CoverLetterTemplate.updateOne({ _id: saved._id }, { $set: { description, htmlTemplate, cssTemplate } });
+      }
+    }
+  })().finally(() => templateUpdates.delete(ownerId));
+
+  templateUpdates.set(ownerId, update);
+  return update;
 }
 
 /** Get user's resume templates */
 export async function listResumeTemplates(ownerId: string): Promise<ResumeTemplateView[]> {
   await ensureDefaultTemplates(ownerId);
-  const templates = await ResumeTemplate.find({ ownerId }).sort({ isSystem: -1, isDefault: -1, createdAt: 1 });
-  return templates.map(t => ({
+  const templates = await ResumeTemplate.find({
+    ownerId,
+    $or: [{ isSystem: { $ne: true } }, { isSystem: true, name: DEFAULT_RESUME_TEMPLATE.name }],
+  }).sort({ isDefault: -1, createdAt: 1 });
+  const system = templates.find(template => template.isSystem);
+  return templates.filter(template => !template.isSystem || template === system).map(t => ({
     id: t._id.toString(),
     ownerId: t.ownerId.toString(),
     name: t.name,
@@ -123,8 +194,12 @@ export async function listResumeTemplates(ownerId: string): Promise<ResumeTempla
 /** Get user's cover letter templates */
 export async function listCoverLetterTemplates(ownerId: string): Promise<CoverLetterTemplateView[]> {
   await ensureDefaultTemplates(ownerId);
-  const templates = await CoverLetterTemplate.find({ ownerId }).sort({ isSystem: -1, isDefault: -1, createdAt: 1 });
-  return templates.map(t => ({
+  const templates = await CoverLetterTemplate.find({
+    ownerId,
+    $or: [{ isSystem: false }, { isSystem: true, name: DEFAULT_COVER_LETTER_TEMPLATE.name }],
+  }).sort({ isDefault: -1, createdAt: 1 });
+  const firstSystem = templates.find(template => template.isSystem);
+  return templates.filter(template => !template.isSystem || template === firstSystem).map(t => ({
     id: t._id.toString(),
     ownerId: t.ownerId.toString(),
     name: t.name,
@@ -278,19 +353,21 @@ export async function deleteCoverLetterTemplate(ownerId: string, templateId: str
 
 /** Get template by ID */
 export async function getResumeTemplate(ownerId: string, templateId: string): Promise<ResumeTemplateDoc | null> {
+  await ensureDefaultTemplates(ownerId);
   return ResumeTemplate.findOne({ _id: templateId, ownerId });
 }
 
 export async function getCoverLetterTemplate(ownerId: string, templateId: string): Promise<CoverLetterTemplateDoc | null> {
+  await ensureDefaultTemplates(ownerId);
   return CoverLetterTemplate.findOne({ _id: templateId, ownerId });
 }
 
 /** Get default templates */
 export async function getDefaultResumeTemplate(ownerId: string): Promise<ResumeTemplateDoc> {
   await ensureDefaultTemplates(ownerId);
-  let template = await ResumeTemplate.findOne({ ownerId, isDefault: true });
+  let template = await ResumeTemplate.findOne({ ownerId, isDefault: true }).sort({ isSystem: 1, createdAt: 1 });
   if (!template) {
-    template = await ResumeTemplate.findOne({ ownerId, isSystem: true });
+    template = await ResumeTemplate.findOne({ ownerId, isSystem: true, name: DEFAULT_RESUME_TEMPLATE.name });
   }
   if (!template) throw new Error('No resume template found');
   return template;
@@ -298,69 +375,23 @@ export async function getDefaultResumeTemplate(ownerId: string): Promise<ResumeT
 
 export async function getDefaultCoverLetterTemplate(ownerId: string): Promise<CoverLetterTemplateDoc> {
   await ensureDefaultTemplates(ownerId);
-  let template = await CoverLetterTemplate.findOne({ ownerId, isDefault: true });
-  if (!template) {
-    template = await CoverLetterTemplate.findOne({ ownerId, isSystem: true });
-  }
+  const custom = await CoverLetterTemplate.findOne({ ownerId, isSystem: false, isDefault: true }).sort({ createdAt: 1 });
+  const template = custom ?? await CoverLetterTemplate.findOne({
+    ownerId, isSystem: true, name: DEFAULT_COVER_LETTER_TEMPLATE.name,
+  }).sort({ createdAt: 1 });
   if (!template) throw new Error('No cover letter template found');
   return template;
 }
 
-/** Simple Handlebars-like template rendering */
-function renderTemplate(template: string, data: Record<string, unknown>): string {
-  // Helper to join arrays
-  const joinHelper = (arr: unknown[], separator = ', ') => {
-    if (!Array.isArray(arr)) return '';
-    return arr.map(String).join(separator);
-  };
-
-  // First pass: handle {{#each}} blocks
-  let result = template.replace(/\{\{#each\s+(\w+)\}\}([\s\S]*?)\{\{\/each\}\}/g, (match, key, block) => {
-    const arr = data[key];
-    if (!Array.isArray(arr)) return '';
-    return arr.map(item => {
-      let itemResult = block;
-      // Replace {{this}} with item value
-      itemResult = itemResult.replace(/\{\{this\}\}/g, String(item));
-      // Replace {{prop}} with item.prop
-      itemResult = itemResult.replace(/\{\{(\w+)\}\}/g, (_m: string, prop: string) => {
-        if (item && typeof item === 'object' && prop in item) {
-          return String((item as Record<string, unknown>)[prop] ?? '');
-        }
-        return '';
-      });
-      return itemResult;
-    }).join('');
-  });
-
-  // Second pass: handle {{#if}} blocks
-  result = result.replace(/\{\{#if\s+(\w+)\}\}([\s\S]*?)\{\{\/if\}\}/g, (match, key, block) => {
-    const val = data[key];
-    if (val && (typeof val !== 'object' || Object.keys(val).length > 0 || (Array.isArray(val) && val.length > 0))) {
-      return block;
-    }
-    return '';
-  });
-
-  // Third pass: replace simple {{key}} and {{{key}}} (triple for unescaped)
-  result = result.replace(/\{\{\{(\w+)\}\}\}/g, (match, key) => String(data[key] ?? ''));
-  result = result.replace(/\{\{(\w+)\}\}/g, (match, key) => {
-    const val = data[key];
-    if (val === undefined || val === null) return '';
-    return String(val);
-  });
-
-  return result;
-}
-
 /** Raw AI response type (all fields optional) */
 interface RawCanonicalResume {
-  basics?: { name?: string | null; email?: string | null; phone?: string | null; location?: string | null; linkedin?: string | null; github?: string | null; website?: string | null; summary?: string | null };
+  basics?: { name?: string | null; headline?: string | null; email?: string | null; phone?: string | null; location?: string | null; linkedin?: string | null; github?: string | null; website?: string | null; summary?: string | null };
   skills?: Array<{ name: string; category?: string | null; level?: string | null; evidence?: string | null }>;
   experience?: Array<{ company: string; title: string; location?: string | null; startDate?: string | null; endDate?: string | null; current?: boolean | null; description?: string | null; highlights?: string[] | null; technologies?: string[] | null }>;
   education?: Array<{ institution: string; degree: string; fieldOfStudy?: string | null; location?: string | null; startDate?: string | null; endDate?: string | null; gpa?: string | null; highlights?: string[] | null }>;
   projects?: Array<{ name: string; description?: string | null; highlights?: string[] | null; technologies?: string[] | null; url?: string | null }>;
   certifications?: Array<{ name: string; issuer: string; date?: string | null; url?: string | null }>;
+  awards?: CanonicalResume['awards'];
   languages?: Array<{ language: string; proficiency?: string | null }>;
 }
 
@@ -370,10 +401,11 @@ function nullableToUndefined<T>(value: T | null | undefined): T | undefined {
 }
 
 /** Deep-apply defaults to canonical resume from AI response */
-function applyCanonicalResumeDefaults(resume: RawCanonicalResume): CanonicalResume {
+export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): CanonicalResume {
   return {
     basics: {
       name: resume.basics?.name ?? '',
+      headline: nullableToUndefined(resume.basics?.headline),
       email: nullableToUndefined(resume.basics?.email),
       phone: nullableToUndefined(resume.basics?.phone),
       location: nullableToUndefined(resume.basics?.location),
@@ -417,44 +449,11 @@ function applyCanonicalResumeDefaults(resume: RawCanonicalResume): CanonicalResu
       date: nullableToUndefined(c.date),
       url: nullableToUndefined(c.url),
     })),
+    awards: resume.awards,
     languages: (resume.languages ?? []).map(l => ({
       language: l.language,
       proficiency: nullableToUndefined(l.proficiency) as any,
     })),
-  };
-}
-
-/** Raw AI response type for cover letter (all fields optional) */
-interface RawCanonicalCoverLetter {
-  header?: { senderName?: string | null; senderEmail?: string | null; senderPhone?: string | null; senderLocation?: string | null; recipientName?: string | null; recipientTitle?: string | null; companyName?: string | null; companyAddress?: string | null; date?: string | null };
-  salutation?: string | null;
-  body?: string[] | null;
-  closing?: string | null;
-  signature?: string | null;
-  tone?: string | null;
-  length?: string | null;
-}
-
-/** Deep-apply defaults to canonical cover letter from AI response */
-function applyCanonicalCoverLetterDefaults(letter: RawCanonicalCoverLetter): CanonicalCoverLetter {
-  return {
-    header: {
-      senderName: letter.header?.senderName ?? '',
-      senderEmail: letter.header?.senderEmail ?? '',
-      senderPhone: nullableToUndefined(letter.header?.senderPhone),
-      senderLocation: nullableToUndefined(letter.header?.senderLocation),
-      recipientName: nullableToUndefined(letter.header?.recipientName),
-      recipientTitle: nullableToUndefined(letter.header?.recipientTitle),
-      companyName: letter.header?.companyName ?? '',
-      companyAddress: nullableToUndefined(letter.header?.companyAddress),
-      date: nullableToUndefined(letter.header?.date) ?? '',
-    },
-    salutation: nullableToUndefined(letter.salutation) ?? '',
-    body: letter.body ?? [],
-    closing: nullableToUndefined(letter.closing) ?? '',
-    signature: nullableToUndefined(letter.signature) ?? '',
-    tone: (nullableToUndefined(letter.tone) as any) ?? 'professional',
-    length: (nullableToUndefined(letter.length) as any) ?? 'medium',
   };
 }
 
@@ -467,17 +466,20 @@ async function extractCanonicalResume(
 ): Promise<CanonicalResume> {
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
+Copy employer names exactly and use individual skills instead of category headings. List technologies only for the role that used them.
+${resumeSectionInstructions}
 If information is not present in the resume text, omit the field or use empty arrays.
 Return ONLY valid JSON matching the CanonicalResume schema.
 
 Schema:
 {
-  "basics": { "name": "string", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
+  "basics": { "name": "string", "headline": "string?", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
   "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
   "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
   "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
   "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
   "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "awards": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
   "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
 }`;
 
@@ -503,11 +505,14 @@ Extract the canonical resume JSON.`;
     { role: 'user' as const, content: userPrompt },
   ];
 
-  const { CanonicalResumeSchema } = await import('@jobnavigator/shared');
   console.log('[API] Calling extractCanonicalResume (structuredChat)...');
   const result = await provider.structuredChat(messages, CanonicalResumeSchema, { temperature: 0.1, maxTokens: 4000 });
   console.log('[API] extractCanonicalResume complete');
-  return applyCanonicalResumeDefaults(result);
+  const canonical = CanonicalResumeSchema.parse(applyCanonicalResumeDefaults(result));
+  if (canonical.experience.some(role => role.company.trim() && !sourcePhrasePattern(role.company).test(resumeText))) {
+    throw new Error('The extracted employer names do not match the uploaded resume. Try generating again.');
+  }
+  return sourceResumeFacts(canonical, resumeText);
 }
 
 /** Tailor canonical resume for a specific job using match report */
@@ -516,6 +521,7 @@ async function tailorCanonicalResume(
   canonicalResume: CanonicalResume,
   jobDescription: string,
   matchReport: MatchReportOutput,
+  originalText: string,
   instructions?: string
 ): Promise<{ canonicalResume: CanonicalResume; changes: TailoredResumeResponse['changes']; warnings: string[] }> {
   const systemPrompt = `You are a career coach tailoring a resume for a specific job.
@@ -559,158 +565,360 @@ Propose a tailored resume. For each change, include: section, field, original (i
   );
   console.log('[API] tailorCanonicalResume complete');
   // Normalize: accept multiple field names that AI might return
-  const canonicalResumeInput = rawResult.canonicalResume ?? rawResult.tailoredResume ?? rawResult.tailoredCanonicalResume ?? {};
+  const canonicalResumeInput = rawResult.canonicalResume ?? rawResult.tailoredResume ?? rawResult.tailoredCanonicalResume;
+  if (!canonicalResumeInput) throw new Error('The model did not return a tailored resume. Try again.');
   // Apply defaults to nested fields
   const canonicalResumeResult = applyCanonicalResumeDefaults(canonicalResumeInput);
-  const changes = (rawResult.changes ?? []).map(c => ({ ...c, isNew: c.isNew ?? false }));
-  const warnings = rawResult.warnings ?? [];
+  if (!canonicalResumeResult.basics.name.trim()) throw new Error('The tailored resume is missing the candidate name. Try again.');
+  const keywords = findJobKeywords(jobDescription, [...matchReport.relevantKeywords, ...matchReport.requiredSkills.map(item => item.skill)]);
+  const grounded = (before: string | null | undefined, after: string | null | undefined, evidence: string[]) =>
+    after && isGroundedRewrite(before ?? '', after, keywords, evidence) ? after : before;
+  const experience = canonicalResume.experience.map(role => {
+    const edit = canonicalResumeResult.experience.find(item => item.company === role.company && item.title === role.title && item.startDate === role.startDate);
+    if (!edit) return role;
+    const evidence = [role.title, ...role.technologies];
+    return {
+      ...role, description: grounded(role.description, edit.description, evidence),
+      highlights: role.highlights.map((bullet, index) => grounded(bullet, edit.highlights[index], evidence) ?? bullet),
+    };
+  });
+  const summary = grounded(canonicalResume.basics.summary, canonicalResumeResult.basics.summary, [
+    ...canonicalResume.skills.map(skill => skill.name),
+    ...canonicalResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
+  ]) || suggestSourceSummary(canonicalResume, originalText);
+  const proposed = { ...canonicalResume, basics: { ...canonicalResume.basics, summary }, experience };
+  const changes = resumeChanges(canonicalResume, proposed);
+  const validation = validateResume(proposed, canonicalResume);
+  if (validation.critical.length) throw new ResumeIntegrityError(validation.critical);
+  const warnings = [...(rawResult.warnings ?? []), ...validation.warnings];
   // Validate final result against strict schema
-  const validated = TailoredResumeResponseSchema.parse({ canonicalResume: canonicalResumeResult, changes, warnings });
+  const validated = TailoredResumeResponseSchema.parse({ canonicalResume: proposed, changes, warnings });
   return validated;
 }
 
-/** Generate cover letter from canonical resume and job description */
-async function generateCoverLetter(
-  provider: AIProvider,
-  canonicalResume: CanonicalResume,
-  jobDescription: string,
-  matchReport: MatchReportOutput,
-  options: { tone: string; length: string; recipientName?: string; recipientTitle?: string; companyAddress?: string; instructions?: string }
-): Promise<{ canonicalCoverLetter: CanonicalCoverLetter; warnings: string[] }> {
-  const systemPrompt = `You are a career coach writing a tailored cover letter.
-Use the canonical resume (factual) and match report to write a letter for the specific job.
-Reference the actual role, company, and supported accomplishments from the resume.
-Do NOT invent a hiring manager name, fake achievements, or unsupported claims.
-Return JSON with canonicalCoverLetter and warnings.`;
+/** Build HTML from template and canonical data. */
+export function buildHtml(
+  template: Pick<ResumeTemplateDoc, 'htmlTemplate' | 'cssTemplate'>,
+  canonicalContent: CanonicalResume | CanonicalCoverLetter,
+): string {
+  return renderDocumentTemplate(template.htmlTemplate, template.cssTemplate, { ...canonicalContent });
+}
 
-  const userPrompt = `CANONICAL RESUME:
----
-${JSON.stringify(canonicalResume, null, 2)}
----
+type DocumentPageOptions = {
+  margins?: { top: number; right: number; bottom: number; left: number };
+  pageSize?: 'A4' | 'Letter';
+};
 
-JOB DESCRIPTION:
----
-${sanitizeJDText(jobDescription)}
----
-
-MATCH REPORT:
----
-Fit: ${matchReport.fitSummary}
-Required skills: ${JSON.stringify(matchReport.requiredSkills, null, 2)}
-Relevant keywords: ${matchReport.relevantKeywords.join(', ')}
----
-OPTIONS:
-- Tone: ${options.tone}
-- Length: ${options.length}
-- Recipient name: ${options.recipientName || 'Hiring Manager'}
-- Recipient title: ${options.recipientTitle || ''}
-- Company address: ${options.companyAddress || ''}
-${options.instructions ? `- Instructions: ${options.instructions}` : ''}
-
-Write the cover letter.`;
-
-  const { RawGeneratedCoverLetterResponseSchema } = await import('@jobnavigator/shared');
-  const result = await provider.structuredChat(
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    RawGeneratedCoverLetterResponseSchema,
-    { temperature: 0.3, maxTokens: 3000 }
-  );
-
-  // Handle case where AI returns stringified JSON for canonicalCoverLetter
-  let coverLetter: RawCanonicalCoverLetter;
-  if (typeof result.canonicalCoverLetter === 'string') {
-    try {
-      coverLetter = JSON.parse(result.canonicalCoverLetter);
-    } catch {
-      coverLetter = {};
-    }
-  } else {
-    coverLetter = result.canonicalCoverLetter ?? {};
-  }
-
-  // Apply defaults to nested fields
+function getDocxPage(options: DocumentPageOptions) {
+  const mmToTwips = (mm: number) => Math.round(mm * 1440 / 25.4);
+  const margins = options.margins ?? { top: 20, right: 20, bottom: 20, left: 20 };
   return {
-    canonicalCoverLetter: applyCanonicalCoverLetterDefaults(coverLetter),
-    warnings: Array.isArray(result.warnings)
-      ? result.warnings.map(w => typeof w === 'string' ? w : JSON.stringify(w))
-      : [],
+    size: options.pageSize !== 'A4'
+      ? { width: 12240, height: 15840 }
+      : { width: mmToTwips(210), height: mmToTwips(297) },
+    margin: {
+      top: mmToTwips(margins.top), right: mmToTwips(margins.right),
+      bottom: mmToTwips(margins.bottom), left: mmToTwips(margins.left),
+    },
   };
 }
 
-/** Build HTML from template and canonical data */
-function buildHtml(templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc, canonicalContent: CanonicalResume | CanonicalCoverLetter): string {
-  const html = templateDoc.htmlTemplate;
-  const css = templateDoc.cssTemplate;
+/** Export canonical resume to DOCX using the docx package */
+async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: DocumentPageOptions): Promise<Buffer> {
+  const { Document, Packer, Paragraph, TextRun, ExternalHyperlink, HeadingLevel, AlignmentType } = await import('docx');
 
-  // Prepare data for template
-  const data: Record<string, unknown> = { css };
+  const children: import('docx').Paragraph[] = [];
 
-  if ('basics' in canonicalContent) {
-    // Resume
-    const resume = canonicalContent as CanonicalResume;
-    data.basics = resume.basics;
-    data.skills = resume.skills;
-    data.experience = resume.experience;
-    data.education = resume.education;
-    data.projects = resume.projects;
-    data.certifications = resume.certifications;
-    data.languages = resume.languages;
-  } else {
-    // Cover letter
-    const letter = canonicalContent as CanonicalCoverLetter;
-    data.header = letter.header;
-    data.salutation = letter.salutation;
-    data.body = letter.body;
-    data.closing = letter.closing;
-    data.signature = letter.signature;
+  // Helper to add a heading - use the HeadingLevel enum values directly
+  const addHeading = (text: string, level: 'Title' | 'Heading1' | 'Heading2' | 'Heading3' | 'Heading4' | 'Heading5' | 'Heading6' = HeadingLevel.HEADING_1) => {
+    children.push(new Paragraph({
+      text,
+      heading: level,
+      spacing: { before: 150, after: 65 },
+      keepNext: true,
+    }));
+  };
+
+  // Helper to add a paragraph
+  const addParagraph = (text: string, options?: { bold?: boolean; italics?: boolean; size?: number; spacingBefore?: number; spacingAfter?: number }) => {
+    children.push(new Paragraph({
+      children: [new TextRun({ text: resumeText(text), bold: options?.bold, italics: options?.italics, size: options?.size ?? 22 })],
+      spacing: { before: options?.spacingBefore ?? 0, after: options?.spacingAfter ?? 120 },
+    }));
+  };
+
+  // Helper to add a bullet point
+  const addBullet = (text: string, indentLevel = 0) => {
+    children.push(new Paragraph({
+      children: [new TextRun({ text: resumeText(text), size: 22 })],
+      bullet: { level: indentLevel },
+      spacing: { before: 20, after: 35 },
+      indent: { left: 720 + indentLevel * 360, hanging: 360 },
+    }));
+  };
+
+  // Name
+  if (canonical.basics.name) {
+    children.push(new Paragraph({
+      children: [new TextRun({ text: resumeText(canonical.basics.name), bold: true, size: 36 })],
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 60 },
+    }));
   }
 
-  return renderTemplate(html, data);
-}
-
-/** Export HTML to PDF using Playwright */
-async function exportHtmlToPdf(html: string, options?: { margins?: { top: number; right: number; bottom: number; left: number }; pageSize?: 'A4' | 'Letter' }): Promise<Buffer> {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch();
-  const page = await browser.newPage();
-  await page.setContent(html, { waitUntil: 'networkidle' });
-
-  const margins = options?.margins ?? { top: 20, right: 20, bottom: 20, left: 20 };
-  const pageSize = options?.pageSize ?? 'A4';
-
-  const pdfBuffer = await page.pdf({
-    format: pageSize,
-    printBackground: true,
-    margin: {
-      top: `${margins.top}mm`,
-      right: `${margins.right}mm`,
-      bottom: `${margins.bottom}mm`,
-      left: `${margins.left}mm`,
-    },
+  const linkRun = (text: string, link: string) => new ExternalHyperlink({
+    link, children: [new TextRun({ text, style: 'Hyperlink' })],
   });
+  if (canonical.basics.headline) {
+    children.push(new Paragraph({ text: resumeText(canonical.basics.headline), alignment: AlignmentType.CENTER }));
+  }
+  const { email, phone, location, linkedin, github, website } = canonical.basics;
+  const contactRuns = [
+    email && linkRun(email, `mailto:${email}`),
+    phone && new TextRun(resumeText(phone)),
+    location && new TextRun(resumeText(location)),
+    ...[linkedin, github, website].map(url => url && /^https?:\/\//i.test(url) && linkRun(url, url)),
+  ].filter((run): run is InstanceType<typeof TextRun> | InstanceType<typeof ExternalHyperlink> => Boolean(run));
+  if (contactRuns.length > 0) {
+    children.push(new Paragraph({
+      children: contactRuns.flatMap((run, index) => index ? [new TextRun('  |  '), run] : [run]),
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 120 },
+    }));
+  }
 
-  await browser.close();
-  return Buffer.from(pdfBuffer);
-}
+  // Summary
+  const summary = resumeSummary(canonical.basics.summary);
+  if (summary) {
+    addHeading('Professional Summary', HeadingLevel.HEADING_2);
+    addParagraph(summary);
+  }
 
-/** Export HTML to DOCX (basic implementation using mammoth-compatible HTML) */
-async function exportHtmlToDocx(html: string): Promise<Buffer> {
-  // For now, we'll use a simple approach - convert HTML to DOCX via a basic conversion
-  // In production, you might want to use a more robust library like docx or html-to-docx
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel } = await import('docx');
+  if (canonical.skills.length) {
+    addHeading('Technical Skills', HeadingLevel.HEADING_2);
+    for (const { category, names } of groupResumeSkills(canonical.skills)) {
+      addParagraph(category ? `${category}: ${names.join(', ')}` : names.join(', '));
+    }
+  }
 
-  // This is a simplified conversion - in practice you'd parse the HTML more carefully
+  // Experience
+  if (canonical.experience && canonical.experience.length > 0) {
+    addHeading('Experience', HeadingLevel.HEADING_2);
+
+    for (const exp of canonical.experience.map(resumeExperienceEntry)) {
+      // Job title and company
+      const { title, company } = experienceHeading(resumeText(exp.title), resumeText(exp.company));
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: title || company, bold: true, size: 26 }),
+          ...(title && company ? [new TextRun({ text: `, ${company}`, size: 24, color: '333333' })] : []),
+        ],
+        spacing: { before: 120, after: 40 },
+      }));
+
+      // Location and dates
+      const metaParts: string[] = [];
+      if (exp.location) metaParts.push(exp.location);
+      const startDate = exp.startDate || '';
+      const endDate = exp.current ? 'Present' : (exp.endDate || '');
+      if (startDate || endDate) metaParts.push([startDate, endDate].filter(Boolean).join(' – '));
+      if (metaParts.length > 0) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: metaParts.map(resumeText).filter(Boolean).join('  |  '), size: 22, color: '666666' })],
+          spacing: { before: 0, after: 40 },
+        }));
+      }
+
+      // Description
+      if (exp.description) {
+        addParagraph(exp.description, { spacingBefore: 60, spacingAfter: 60 });
+      }
+
+      // Highlights (bullets)
+      if (exp.highlights && exp.highlights.length > 0) {
+        exp.highlights.forEach(bullet => addBullet(bullet));
+      }
+
+      // Technologies
+      if (exp.additionalTechnologies?.length) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: `Technologies: ${exp.additionalTechnologies.map(resumeText).filter(Boolean).join(', ')}`, italics: true, size: 22, color: '666666' })],
+          spacing: { before: 60, after: 40 },
+        }));
+      }
+    }
+  }
+
+  // Projects
+  if (canonical.projects && canonical.projects.length > 0) {
+    addHeading('Projects', HeadingLevel.HEADING_2);
+
+    for (const proj of canonical.projects.map(resumeEntry)) {
+      children.push(new Paragraph({
+        children: [new TextRun({ text: resumeText(proj.name), bold: true, size: 26 })],
+        spacing: { before: 120, after: 40 },
+      }));
+
+      if (proj.description) {
+        addParagraph(proj.description, { spacingBefore: 60, spacingAfter: 60 });
+      }
+
+      if (proj.highlights && proj.highlights.length > 0) {
+        proj.highlights.forEach(bullet => addBullet(bullet));
+      }
+
+      if (proj.additionalTechnologies?.length) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: `Technologies: ${proj.additionalTechnologies.map(resumeText).filter(Boolean).join(', ')}`, italics: true, size: 22, color: '666666' })],
+          spacing: { before: 60, after: 40 },
+        }));
+      }
+
+      if (proj.url && /^https?:\/\//i.test(proj.url)) {
+        children.push(new Paragraph({
+          children: [linkRun(proj.url, proj.url)],
+          spacing: { before: 40, after: 40 },
+        }));
+      }
+    }
+  }
+
+  // Education
+  if (canonical.education && canonical.education.length > 0) {
+    addHeading('Education', HeadingLevel.HEADING_2);
+
+    for (const edu of canonical.education) {
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: resumeText(edu.degree) || resumeText(edu.institution), bold: true, size: 26 }),
+          ...(resumeText(edu.degree) && resumeText(edu.institution) ? [new TextRun({ text: `, ${resumeText(edu.institution)}`, size: 24 })] : []),
+        ],
+        spacing: { before: 120, after: 40 },
+      }));
+
+      const eduMeta: string[] = [];
+      if (edu.fieldOfStudy) eduMeta.push(edu.fieldOfStudy);
+      if (edu.location) eduMeta.push(edu.location);
+      if (edu.startDate || edu.endDate) eduMeta.push([edu.startDate, edu.endDate].filter(Boolean).join(' – '));
+      if (edu.gpa) eduMeta.push(`GPA: ${edu.gpa}`);
+      if (eduMeta.length > 0) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: eduMeta.map(resumeText).filter(Boolean).join('  |  '), size: 22, color: '666666' })],
+          spacing: { before: 40, after: 40 },
+        }));
+      }
+
+      if (edu.highlights && edu.highlights.length > 0) {
+        edu.highlights.forEach(bullet => addBullet(bullet));
+      }
+    }
+  }
+
+  // Certifications
+  if (canonical.certifications && canonical.certifications.length > 0) {
+    addHeading('Certifications', HeadingLevel.HEADING_2);
+    for (const cert of canonical.certifications) {
+      const certParts = [cert.name, cert.issuer];
+      if (cert.date) certParts.push(cert.date);
+      addParagraph(certParts.join(' — '), { spacingBefore: 60, spacingAfter: 60 });
+      if (cert.url) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: cert.url, size: 22, color: '2d2d2d' })],
+          spacing: { before: 40, after: 40 },
+        }));
+      }
+    }
+  }
+
+  if (canonical.awards?.length) {
+    addHeading('Achievements and Recognition', HeadingLevel.HEADING_2);
+    for (const award of canonical.awards) {
+      addParagraph([award.name, award.issuer, award.date].filter(Boolean).join(' | '));
+    }
+  }
+
+  // Languages
+  if (canonical.languages && canonical.languages.length > 0) {
+    addHeading('Languages', HeadingLevel.HEADING_2);
+    for (const lang of canonical.languages) {
+      const langText = lang.language + (lang.proficiency ? ` (${lang.proficiency})` : '');
+      addBullet(langText);
+    }
+  }
+
+  // Create document
   const doc = new Document({
     sections: [{
-      properties: {},
-      children: [
-        new Paragraph({
-          children: [new TextRun({ text: 'Generated from HTML template', bold: true })],
-        }),
-      ],
+      properties: {
+        page: getDocxPage(options),
+      },
+      children,
+    }],
+  });
+
+  return Packer.toBuffer(doc);
+}
+
+/** Export canonical cover letter to DOCX */
+async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter, options: DocumentPageOptions): Promise<Buffer> {
+  const { Document, Packer, Paragraph, TextRun } = await import('docx');
+
+  const children: import('docx').Paragraph[] = [];
+
+  const addParagraph = (text: string, options?: { bold?: boolean; size?: number; spacingAfter?: number }) => {
+    children.push(new Paragraph({
+      children: [new TextRun({ text, bold: options?.bold, size: options?.size ?? 24 })],
+      spacing: { after: options?.spacingAfter ?? 240 },
+    }));
+  };
+
+  // Sender info
+  if (letter.header.senderName) {
+    addParagraph(letter.header.senderName, { bold: true, size: 28, spacingAfter: 60 });
+  }
+  if (letter.header.senderEmail) addParagraph(letter.header.senderEmail, { size: 22, spacingAfter: 40 });
+  if (letter.header.senderPhone) addParagraph(letter.header.senderPhone, { size: 22, spacingAfter: 40 });
+  if (letter.header.senderLocation) addParagraph(letter.header.senderLocation, { size: 22, spacingAfter: 240 });
+
+  // Date
+  if (letter.header.date) {
+    addParagraph(letter.header.date, { size: 22, spacingAfter: 240 });
+  }
+
+  // Recipient info
+  if (letter.header.recipientName) addParagraph(letter.header.recipientName, { size: 22, spacingAfter: 40 });
+  if (letter.header.recipientTitle) addParagraph(letter.header.recipientTitle, { size: 22, spacingAfter: 40 });
+  if (letter.header.companyName) addParagraph(letter.header.companyName, { size: 22, spacingAfter: 40 });
+  if (letter.header.companyAddress) addParagraph(letter.header.companyAddress, { size: 22, spacingAfter: 240 });
+
+  // Salutation
+  if (letter.salutation) {
+    addParagraph(letter.salutation, { bold: true, size: 24, spacingAfter: 240 });
+  }
+
+  // Body
+  if (letter.body && letter.body.length > 0) {
+    for (const para of letter.body) {
+      addParagraph(para, { size: 24, spacingAfter: 240 });
+    }
+  }
+
+  // Closing
+  if (letter.closing) {
+    addParagraph(letter.closing, { size: 24, spacingAfter: 100 });
+  }
+
+  // Signature
+  if (letter.signature) {
+    addParagraph(letter.signature, { bold: true, size: 24 });
+  }
+
+  const doc = new Document({
+    sections: [{
+      properties: {
+        page: getDocxPage(options),
+      },
+      children,
     }],
   });
 
@@ -722,18 +930,19 @@ export async function tailorResume(
   ownerId: string,
   input: { originalResumeId: string; jobId: string; matchReportId?: string; templateId?: string; instructions?: string }
 ): Promise<TailoredResumeResponse> {
-  console.log('[API] tailorResume start', { ownerId, input });
+  console.log('[API] tailorResume start');
   const env = getEnv();
   const provider = createProvider(env.AI_PROVIDER as 'ollama' | 'fcc-proxy');
 
   // Fetch original resume
   console.log('[API] Fetching original resume...');
-  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, deletedAt: { $exists: false } });
+  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, documentType: 'resume', deletedAt: { $exists: false } });
   if (!originalDoc) throw new Error('Original resume not found');
-  if (originalDoc.textExtractionStatus !== 'complete' || !originalDoc.extractedText) {
+  const originalText = await readResumeSource(originalDoc);
+  if (!originalText.trim()) {
     throw new Error('Resume text not extracted or incomplete');
   }
-  console.log('[API] Original resume found, text length:', originalDoc.extractedText.length);
+  console.log('[API] Original resume found, text length:', originalText.length);
 
   // Fetch job
   console.log('[API] Fetching job...');
@@ -757,7 +966,7 @@ export async function tailorResume(
   if (!matchReport) {
     console.log('[API] No match report provided, scoring job...');
     const scored = await provider.structuredChat(
-      buildScoringMessages(originalDoc.extractedText, job.description),
+      buildScoringMessages(originalText, job.description),
       (await import('../ai/ai.provider')).MatchReportSchema,
       { temperature: 0.1 }
     );
@@ -767,7 +976,7 @@ export async function tailorResume(
 
   // Extract canonical resume from original
   console.log('[API] Extracting canonical resume...');
-  const canonicalResume = await extractCanonicalResume(provider, originalDoc.extractedText, job.description, matchReport);
+  const canonicalResume = await extractCanonicalResume(provider, originalText, job.description, matchReport);
   console.log('[API] Canonical resume extracted');
 
   // Tailor it for the job
@@ -777,6 +986,7 @@ export async function tailorResume(
     canonicalResume,
     job.description,
     matchReport,
+    originalText,
     input.instructions
   );
   console.log('[API] Resume tailored, changes:', changes.length);
@@ -785,7 +995,7 @@ export async function tailorResume(
   console.log('[API] Fetching template...');
   let template: ResumeTemplateDoc;
   if (input.templateId) {
-    const t = await ResumeTemplate.findOne({ _id: input.templateId, ownerId });
+    const t = await getResumeTemplate(ownerId, input.templateId);
     if (!t) throw new Error('Template not found');
     template = t;
   } else {
@@ -807,159 +1017,134 @@ export async function tailorResume(
     matchReportId: input.matchReportId ? new mongoose.Types.ObjectId(input.matchReportId) : undefined,
     type: 'resume',
     status: 'draft',
-    canonicalContent: tailoredResume,
+    canonicalContent: canonicalResume,
+    sourceFacts: canonicalResume,
     templateId: template._id,
     templateName: template.name,
   });
   console.log('[API] Generated document stored:', generated._id);
 
   console.log('[API] tailorResume complete');
+
+  // Auto-score after tailoring if enabled
+  let autoScore: MatchReportOutput | undefined;
+  try {
+    const autoScoreSetting = await getSetting(getAccountIdFromOwner(ownerId), SETTING_KEYS.TAILOR_AUTO_QUICK_SCORE);
+    if (autoScoreSetting !== 'off') {
+      console.log('[API] Auto-scoring tailored resume...', { setting: autoScoreSetting });
+      autoScore = await provider.structuredChat(
+        buildScoringMessages(
+          JSON.stringify(tailoredResume, null, 2),
+          job.description
+        ),
+        (await import('../ai/ai.provider')).MatchReportSchema,
+        { temperature: 0.1 }
+      );
+      console.log('[API] Auto-score complete:', autoScore.matchScore);
+    }
+  } catch (scoreErr) {
+    console.warn('[API] Auto-scoring failed:', scoreErr);
+    // Don't fail the tailoring if scoring fails
+  }
+
+  // Add tracer links
+  let tracerLinks: Record<string, string> = {};
+  try {
+    tracerLinks = await addTracerLinksToDocument(ownerId, {
+      jobId: input.jobId,
+      documentId: generated._id.toString(),
+    });
+  } catch (tracerErr) {
+    console.warn('[API] Tracer link generation failed:', tracerErr);
+  }
+
   return {
     canonicalResume: tailoredResume,
+    originalCanonicalResume: canonicalResume,
     htmlPreview,
     changes,
     warnings,
     generatedDocumentId: generated._id.toString(),
+    autoScore,
+    tracerLinks,
   };
 }
 
-/** Main function: Generate cover letter */
-export async function generateCoverLetterService(
-  ownerId: string,
-  input: { originalResumeId: string; jobId: string; matchReportId?: string; templateId?: string; tone: string; length: string; recipientName?: string; recipientTitle?: string; companyAddress?: string; instructions?: string }
-): Promise<GeneratedCoverLetterResponse> {
-  const env = getEnv();
-  const provider = createProvider(env.AI_PROVIDER as 'ollama' | 'fcc-proxy');
-
-  // Fetch original resume
-  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, deletedAt: { $exists: false } });
-  if (!originalDoc) throw new Error('Original resume not found');
-  if (originalDoc.textExtractionStatus !== 'complete' || !originalDoc.extractedText) {
-    throw new Error('Resume text not extracted or incomplete');
+/** Approve a draft and optionally save the resume content selected during review. */
+export async function approveGeneratedDocument(
+  ownerId: string, documentId: string, canonicalResume?: CanonicalResume,
+): Promise<GeneratedDocumentView | null> {
+  if (canonicalResume) {
+    const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts');
+    const { critical } = validateResume(canonicalResume, draft?.sourceFacts);
+    if (critical.length) throw new ResumeIntegrityError(critical);
   }
-
-  // Fetch job
-  const job = await Job.findOne({ _id: input.jobId, ownerId }).populate('companyId', 'name');
-  if (!job) throw new Error('Job not found');
-  if (!job.description || job.descriptionStatus === 'missing') {
-    throw new Error('Job description is missing');
-  }
-
-  // Get company name
-  const companyName = (job.companyId as { name?: string } | null)?.name || 'the company';
-
-  // Fetch match report if provided
-  let matchReport: MatchReportOutput | undefined;
-  if (input.matchReportId) {
-    const report = await MatchReport.findOne({ _id: input.matchReportId, ownerId });
-    if (report) matchReport = report.matchReport as MatchReportOutput;
-  }
-
-  // If no match report, create a basic one
-  if (!matchReport) {
-    const scored = await provider.structuredChat(
-      buildScoringMessages(originalDoc.extractedText, job.description),
-      (await import('../ai/ai.provider')).MatchReportSchema,
-      { temperature: 0.1 }
-    );
-    matchReport = scored;
-  }
-
-  // Extract canonical resume
-  const canonicalResume = await extractCanonicalResume(provider, originalDoc.extractedText, job.description, matchReport);
-
-  // Generate cover letter
-  const { canonicalCoverLetter, warnings } = await generateCoverLetter(provider, canonicalResume, job.description, matchReport, {
-    tone: input.tone as any,
-    length: input.length as any,
-    recipientName: input.recipientName,
-    recipientTitle: input.recipientTitle,
-    companyAddress: input.companyAddress,
-    instructions: input.instructions,
-  });
-
-  // Set header fields from canonical resume
-  canonicalCoverLetter.header.senderName = canonicalResume.basics.name;
-  canonicalCoverLetter.header.senderEmail = canonicalResume.basics.email || '';
-  canonicalCoverLetter.header.senderPhone = canonicalResume.basics.phone;
-  canonicalCoverLetter.header.senderLocation = canonicalResume.basics.location;
-  canonicalCoverLetter.header.companyName = companyName;
-  canonicalCoverLetter.header.date = new Date().toISOString().split('T')[0];
-
-  // Get template
-  let template: CoverLetterTemplateDoc;
-  if (input.templateId) {
-    const t = await CoverLetterTemplate.findOne({ _id: input.templateId, ownerId });
-    if (!t) throw new Error('Template not found');
-    template = t;
-  } else {
-    template = await getDefaultCoverLetterTemplate(ownerId);
-  }
-
-  // Build HTML preview
-  const htmlPreview = buildHtml(template, canonicalCoverLetter);
-
-  // Store as draft
-  const generated = await GeneratedDocument.create({
-    ownerId: new mongoose.Types.ObjectId(ownerId),
-    jobId: new mongoose.Types.ObjectId(input.jobId),
-    originalResumeId: new mongoose.Types.ObjectId(input.originalResumeId),
-    matchReportId: input.matchReportId ? new mongoose.Types.ObjectId(input.matchReportId) : undefined,
-    type: 'cover-letter',
-    status: 'draft',
-    canonicalContent: canonicalCoverLetter,
-    templateId: template._id,
-    templateName: template.name,
-  });
-
-  return { canonicalCoverLetter, htmlPreview, warnings, generatedDocumentId: generated._id.toString() };
-}
-
-/** Approve a generated document (mark as approved) */
-export async function approveGeneratedDocument(ownerId: string, documentId: string): Promise<GeneratedDocumentView | null> {
   const doc = await GeneratedDocument.findOneAndUpdate(
-    { _id: documentId, ownerId },
-    { $set: { status: 'approved' } },
-    { new: true }
+    { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
+    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume } : {}) } },
+    { new: true },
   );
-  if (!doc) return null;
-  return mapGeneratedDocument(doc);
+  if (doc) return mapGeneratedDocument(doc);
+
+  const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  if (existing?.status === 'draft' && existing.type === 'resume') {
+    throw new Error('Review the tailored resume and submit the approved content before saving.');
+  }
+  if (existing && canonicalResume) {
+    throw new Error('Only a draft resume can be updated during approval');
+  }
+  return existing ? mapGeneratedDocument(existing) : null;
 }
 
-/** Export a generated document to PDF/DOCX and store in GridFS */
+async function resolveDocumentTemplate(doc: GeneratedDocumentDoc) {
+  const ownerId = doc.ownerId.toString();
+  if (doc.type === 'resume') {
+    const saved = doc.templateId && await getResumeTemplate(ownerId, doc.templateId.toString());
+    return saved || await getDefaultResumeTemplate(ownerId);
+  }
+  const saved = doc.templateId && await getCoverLetterTemplate(ownerId, doc.templateId.toString());
+  return saved || await getDefaultCoverLetterTemplate(ownerId);
+}
+
+export async function previewGeneratedDocument(ownerId: string, documentId: string): Promise<string | null> {
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  return doc && buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent);
+}
+
+/** Export a generated document and store it in GridFS. */
 export async function exportGeneratedDocument(
   ownerId: string,
   documentId: string,
-  options: { format: 'pdf' | 'docx' | 'html'; margins?: { top: number; right: number; bottom: number; left: number }; pageSize?: 'A4' | 'Letter' }
+  options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts');
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
-
-  let templateDoc: ResumeTemplateDoc | CoverLetterTemplateDoc | null;
   if (doc.type === 'resume') {
-    templateDoc = await ResumeTemplate.findById(doc.templateId);
-  } else {
-    templateDoc = await CoverLetterTemplate.findById(doc.templateId);
+    const { critical } = validateResume(doc.canonicalContent, doc.sourceFacts);
+    if (critical.length) throw new ResumeIntegrityError(critical);
   }
-  if (!templateDoc) throw new Error('Template not found');
-
-  const html = buildHtml(templateDoc, doc.canonicalContent as CanonicalResume | CanonicalCoverLetter);
+  const pageOptions = doc.type === 'resume' && !options.margins
+    ? { ...options, margins: { top: 13, right: 13, bottom: 13, left: 13 } }
+    : options;
 
   let buffer: Buffer;
   let contentType: string;
   let extension: string;
 
-  if (options.format === 'pdf') {
-    buffer = await exportHtmlToPdf(html, { margins: options.margins, pageSize: options.pageSize });
-    contentType = 'application/pdf';
-    extension = 'pdf';
-  } else if (options.format === 'docx') {
-    buffer = await exportHtmlToDocx(html);
+  if (options.format === 'docx') {
+    buffer = doc.type === 'resume'
+      ? await exportCanonicalResumeToDocx(doc.canonicalContent as CanonicalResume, pageOptions)
+      : await exportCanonicalCoverLetterToDocx(doc.canonicalContent as CanonicalCoverLetter, options);
     contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     extension = 'docx';
+  } else if (options.format === 'pdf') {
+    const html = buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent);
+    buffer = await exportHtmlToPdf(html, { margins: pageOptions.margins, pageSize: pageOptions.pageSize });
+    contentType = 'application/pdf';
+    extension = 'pdf';
   } else {
-    buffer = Buffer.from(html, 'utf-8');
+    buffer = Buffer.from(buildHtml(await resolveDocumentTemplate(doc), doc.canonicalContent), 'utf-8');
     contentType = 'text/html';
     extension = 'html';
   }
@@ -973,9 +1158,9 @@ export async function exportGeneratedDocument(
   });
 
   await new Promise<void>((resolve, reject) => {
+    uploadStream.once('finish', resolve);
+    uploadStream.once('error', reject);
     uploadStream.end(buffer);
-    uploadStream.on('finish', resolve);
-    uploadStream.on('error', reject);
   });
 
   // Update document with GridFS file ID
@@ -1016,6 +1201,7 @@ function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView 
     jobId: doc.jobId.toString(),
     originalResumeId: doc.originalResumeId.toString(),
     matchReportId: doc.matchReportId?.toString(),
+    resumeId: doc.resumeId?.toString(),
     type: doc.type,
     status: doc.status,
     canonicalContent: doc.canonicalContent as CanonicalResume | CanonicalCoverLetter,
@@ -1027,4 +1213,55 @@ function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView 
     updatedAt: doc.updatedAt.toISOString(),
     exportedAt: doc.exportedAt?.toISOString(),
   };
+}
+
+/** Resume revision view (for revision history) */
+export interface ResumeRevisionView {
+  id: string;
+  name: string;
+  jobId?: string;
+  jobTitle?: string;
+  template: string;
+  createdAt: string;
+  isCurrent: boolean;
+  changesCount?: number;
+  atsScore?: number;
+  canonicalResume?: CanonicalResume;
+}
+
+/** Get revision history for a tailored resume (follows parentId chain) */
+export async function getResumeRevisions(ownerId: string, resumeId: string): Promise<ResumeRevisionView[]> {
+  const revisions: ResumeRevisionView[] = [];
+  let currentId: string | undefined = resumeId;
+  let isCurrent = true;
+
+  const seen = new Set<string>();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const resume = await Resume.findOne({ _id: currentId, ownerId }).lean() as ResumeDoc | null;
+    if (!resume) break;
+
+    const [job, approved] = await Promise.all([
+      resume.jobId ? Job.findOne({ _id: resume.jobId, ownerId }).select('title').lean() : null,
+      GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
+        .select('canonicalContent').sort({ updatedAt: -1 }).lean(),
+    ]);
+
+    revisions.push({
+      id: resume._id.toString(),
+      name: resume.name,
+      jobId: resume.jobId?.toString(),
+      jobTitle: job?.title,
+      template: resume.template,
+      createdAt: resume.createdAt.toISOString(),
+      isCurrent,
+      changesCount: resume.suggestedBullets?.length,
+      canonicalResume: approved?.canonicalContent as CanonicalResume | undefined ?? resume.jsonData,
+    });
+
+    currentId = resume.parentId?.toString();
+    isCurrent = false;
+  }
+
+  return revisions;
 }
