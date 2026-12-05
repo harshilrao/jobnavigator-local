@@ -16,7 +16,7 @@ export function DocumentPreview({ html, title }: { html: string; title: string }
 
 type UploadedResume = Pick<DocumentView, 'id' | 'originalFilename'>;
 
-function UploadedResumePreview({ id, originalFilename }: UploadedResume) {
+function UploadedResumePreview({ id, originalFilename, fallback }: UploadedResume & { fallback: string }) {
   const [file, setFile] = useState<{ url: string; isPdf: boolean }>();
   const [error, setError] = useState<string>();
 
@@ -36,7 +36,10 @@ function UploadedResumePreview({ id, originalFilename }: UploadedResume) {
     };
   }, [id]);
 
-  if (error) return <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>;
+  if (error) return <div className="space-y-2">
+    <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>
+    <DocumentPreview html={fallback} title="Original resume text" />
+  </div>;
   if (!file) return <p role="status" className="text-sm text-gray-500">Loading uploaded resume…</p>;
 
   return (
@@ -44,10 +47,10 @@ function UploadedResumePreview({ id, originalFilename }: UploadedResume) {
       <a href={file.url} download={originalFilename} className="break-all text-sm text-blue-600 dark:text-blue-300">
         Download {originalFilename}
       </a>
-      {file.isPdf && (
+      {file.isPdf ? (
         <iframe src={file.url} title={originalFilename} referrerPolicy="no-referrer"
           className="block h-[680px] w-full rounded-lg border border-gray-200 bg-white dark:border-gray-700" />
-      )}
+      ) : <DocumentPreview html={fallback} title="Original resume text" />}
     </div>
   );
 }
@@ -72,17 +75,17 @@ export function TemplatePreviewSideBySide({
   tailoredLabel = 'Tailored Resume',
 }: TemplatePreviewSideBySideProps) {
   const previews = useMemo(() => [
-    { label: originalLabel, html: uploadedResume ? '' : renderDocumentTemplate(htmlTemplate, cssTemplate, { ...originalResume }) },
+    { label: originalLabel, html: renderDocumentTemplate(htmlTemplate, cssTemplate, { ...originalResume }) },
     { label: tailoredLabel, html: renderDocumentTemplate(htmlTemplate, cssTemplate, { ...tailoredResume }) },
-  ], [htmlTemplate, cssTemplate, originalResume, tailoredResume, originalLabel, tailoredLabel, uploadedResume]);
+  ], [htmlTemplate, cssTemplate, originalResume, tailoredResume, originalLabel, tailoredLabel]);
 
   return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       {previews.map(({ label, html }, index) => (
         <section key={index} className="min-w-0">
           <h4 className="mb-2 text-sm font-medium text-gray-700 dark:text-gray-200">{label}</h4>
           {index === 0 && uploadedResume
-            ? <UploadedResumePreview key={uploadedResume.id} {...uploadedResume} />
+            ? <UploadedResumePreview key={uploadedResume.id} {...uploadedResume} fallback={html} />
             : <DocumentPreview title={label} html={html} />}
         </section>
       ))}
