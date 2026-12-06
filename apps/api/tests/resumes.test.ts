@@ -82,12 +82,13 @@ describe('Resume templates', () => {
     expect(html).toContain('Maintained existing integrations.');
     const groups = [
       'Salesforce Development:</strong> LWC, Batch Apex',
-      'Salesforce Security and Administration:</strong> Profiles, permission sets',
-      'AWS and Cloud:</strong> IAM, Kubernetes fundamentals',
-      'Frontend:</strong> JavaScript',
-      'Backend:</strong> Node.js',
+      'Cloud and Infrastructure:</strong> Kubernetes fundamentals',
+      'Identity and Access Management:</strong> permission sets, IAM',
+      'Programming Languages:</strong> JavaScript',
+      'Backend Frameworks and Runtimes:</strong> Node.js',
       'APIs and Web Technology:</strong> Salesforce APIs',
-      'Version Control and Collaboration:</strong> Agile, Git',
+      'Version Control and Collaboration:</strong> Git',
+      'Development Practices:</strong> Agile',
     ];
     groups.forEach((group, index) => expect(html.indexOf(group)).toBeGreaterThan(index ? html.indexOf(groups[index - 1]) : -1));
     expect(html).toContain('Salesforce experience. Earned a diploma.');
@@ -108,6 +109,7 @@ describe('Resume templates', () => {
     expect(html).toContain('Northline &amp; Co.');
     expect(html).toContain('<li>Built dashboards for the support team.</li>');
     expect(html).toContain('<li>Completed a capstone on accessible data visualization.</li>');
+    expect(html).toMatch(/<h3[^>]*>BSc<\/h3>\s*<p[^>]*>Sample University<\/p>/);
     expect(html).toContain('TypeScript, PostgreSQL');
     expect(html).not.toContain('{{');
     expect(html).not.toContain('<h2>Certifications</h2>');
@@ -115,6 +117,21 @@ describe('Resume templates', () => {
       .toEqual(template === DEFAULT_RESUME_TEMPLATE
         ? ['Professional Summary', 'Technical Skills', 'Work Experience', 'Projects', 'Education']
         : ['Professional Summary', expect.stringMatching(/Experience$/), 'Projects', 'Skills', 'Education']);
+  });
+
+  it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('renders repeated education once in $name', template => {
+    const html = buildHtml(template, { ...sampleResume, education: [
+      { institution: 'Example College', degree: 'Diploma in Computing, Example College', fieldOfStudy: 'Computing', endDate: '2023', highlights: ['Example College', 'Diploma in Computing'] },
+      { institution: 'EXAMPLE COLLEGE', degree: 'Diploma', fieldOfStudy: 'Computing', endDate: '2023', highlights: [] },
+      { institution: 'Example College', degree: 'Diploma', fieldOfStudy: 'Computing', endDate: '2025', highlights: [] },
+      { institution: 'Example College', degree: '', highlights: [] },
+    ] });
+    expect(html.match(/<h3[^>]*>Diploma(?: in|,) Computing<\/h3>\s*<p[^>]*>Example College<\/p>/g)).toHaveLength(2);
+    expect(html.match(/Example College/gi)).toHaveLength(2);
+    expect(html).not.toContain('Computing, Computing');
+    expect(html).not.toContain('<li>Diploma in Computing</li>');
+    expect(html).toContain('2023');
+    expect(html).toContain('2025');
   });
 
   it('escapes document text and excludes unsafe link schemes', () => {
@@ -239,7 +256,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
         new Paragraph('Built dashboards for the support team.'),
         new Paragraph('Skills'),
         new Paragraph('Programming Languages: TypeScript'),
-        new Paragraph('Backend & Databases: PostgreSQL'),
+        new Paragraph('Databases: SQLite'),
       ] }],
     }));
     const upload = new FormData();
@@ -252,7 +269,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
 
     const createdJob = await request('/api/jobs', {
       title: 'Software Engineer',
-      description: 'Build accessible dashboards with TypeScript and Kubernetes.',
+      description: 'Build accessible dashboards with TypeScript and Kubernetes. PostgreSQL is required.',
     });
     expect(createdJob.status).toBe(201);
     const { job: { id: jobId } } = await createdJob.json();
@@ -274,11 +291,11 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const corrected = 'Developed support team dashboards.';
     replies.push(
       { ...sampleResume, skills: [{ name: 'Programming Languages', level: 'advanced' }], experience: [
-        { ...sampleResume.experience[0], company: 'northline & co.', technologies: ['Kubernetes'] },
+        { ...sampleResume.experience[0], company: undefined, technologies: ['Kubernetes'] },
       ] },
       { fitScore: 8, missingKeywords: [], analysis: 'Relevant experience' },
       { summary: 'Developer with dashboard experience.', experience: [{ bullets: [rewritten], description: 'Migrated to Kubernetes and reduced costs by 30%.' }],
-        skills: ['TypeScript', 'Unsupported Skill'] },
+        skills: { Frontend: ['TypeScript', 'PostgreSQL', 'Unsupported Skill'] } },
       { overallScore: 60 }, // Valid JSON with missing scores must be retried.
       {
         formatScore: 75, keywordScore: 80, semanticScore: 90,
@@ -299,41 +316,48 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(prompts.some(prompt => prompt.includes('Emphasize internal tooling.') && prompt.includes('Focus on dashboards'))).toBe(true);
     expect(result.originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
     expect(result.canonicalResume.experience[0].highlights).toEqual([corrected]);
-    expect(result.canonicalResume.skills.map(skill => skill.name)).toEqual(['TypeScript', 'PostgreSQL']);
+    const skills = [{ name: 'TypeScript', category: 'Programming Languages' }, { name: 'SQLite', category: 'Databases' }];
+    expect(result.originalCanonicalResume.skills).toEqual(skills);
+    expect(result.canonicalResume.skills).toEqual(skills);
     expect(result.canonicalResume.experience[0]).toMatchObject({ company: 'Northline & Co.', technologies: ['TypeScript', 'PostgreSQL'] });
     expect(result.changes).toContainEqual(expect.objectContaining({ original: sampleResume.experience[0].highlights[0], proposed: corrected }));
-    expect(result.stages?.ats?.keywordScore).toBe(50);
-    expect(result.stages?.ats?.overallScore).toBe(71);
+    expect(result.stages?.ats?.keywordScore).toBe(67);
+    expect(result.stages?.ats?.overallScore).toBe(78);
     expect(result.stages?.keywordCoverage?.keywords).toEqual([
       { keyword: 'Kubernetes', priority: 'Medium', source: null, draft: null },
+      { keyword: 'PostgreSQL', priority: 'Critical', source: { section: 'Work Experience', excerpt: 'PostgreSQL' }, draft: { section: 'Work Experience', excerpt: 'PostgreSQL' } },
       { keyword: 'TypeScript', priority: 'Medium', source: { section: 'Skills', excerpt: 'TypeScript' }, draft: { section: 'Skills', excerpt: 'TypeScript' } },
     ]);
     expect(result.canonicalResume.experience[0].description).toBe('');
     expect(result.warnings).toContain('Some proposed edits were left out to preserve job terms and claims supported by your resume.');
     expect(result.stages?.corrections).toHaveLength(1);
     expect(result.htmlPreview).toContain('class="resume-grid"');
+    expect(result.htmlPreview).toContain('Software Developer, Northline &amp; Co.');
 
     const docPath = `/api/resumes/generated/${result.generatedDocumentId}`;
     const sectionPath = `${docPath}/section-suggestion`;
     const sectionInput = { kind: 'bullet', original: '', facts: 'used Docker run reporting service local', keyword: 'Docker' };
     expect((await request(sectionPath, sectionInput, otherToken)).status).toBe(404);
-    replies.push({ text: 'Built dashboards with Kubernetes.' });
+    replies.push({ text: 'Built dashboards with Kubernetes.' }, { text: 'Built dashboards with Kubernetes.' });
     const unsupportedJdEdit = await request(sectionPath, {
       kind: 'bullet', original: 'Built dashboards for the support team.', facts: '',
       jdText: 'The role requires dashboards and Kubernetes experience.',
     });
     expect(unsupportedJdEdit.status).toBe(422);
+    expect((await unsupportedJdEdit.json()).error).toContain('failed a factual check');
     expect(JSON.parse(JSON.parse(prompts.at(-1)!).messages[1].content)).toMatchObject({
       jdText: 'The role requires dashboards and Kubernetes experience.',
       facts: '',
     });
     replies.push({ text: 'Ran the reporting service locally using Docker.' });
     expect(await (await request(sectionPath, sectionInput)).json()).toEqual({ text: 'Ran the reporting service locally using Docker.' });
-    expect((await request(sectionPath, { ...sectionInput, facts: '', evidence: 'Built reports.' })).status).toBe(422);
+    const unsupportedKeyword = await request(sectionPath, { ...sectionInput, facts: '', evidence: 'Built reports.' });
+    expect(unsupportedKeyword.status).toBe(422);
+    expect((await unsupportedKeyword.json()).error).toContain('show how you used Docker');
     replies.push({ text: 'Ran the reporting service locally using Docker.' });
     expect(await (await request(sectionPath, { ...sectionInput, facts: '', evidence: sectionInput.facts })).json())
       .toEqual({ text: 'Ran the reporting service locally using Docker.' });
-    replies.push({ text: 'Used Docker to reduce hosting costs by 50%.' });
+    replies.push({ text: 'Used Docker to reduce hosting costs by 50%.' }, { text: 'Used Docker to reduce hosting costs by 50%.' });
     expect((await request(sectionPath, sectionInput)).status).toBe(422);
     const notesForNewBullet = {
       ...sectionInput, evidence: 'Built reports with SQL.', existingWording: '- Built reports with SQL.',
@@ -376,7 +400,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const wholeEntry = { kind: 'section', original: '- Built SQL reports for 20 users.\n- Built SQL reports for 20 users.', facts: '' };
     replies.push({ text: '- Created SQL reports for 20 users.' });
     expect(await (await request(sectionPath, wholeEntry)).json()).toEqual({ text: '- Created SQL reports for 20 users.' });
-    replies.push({ text: '- Created reports for 20 users.' });
+    replies.push({ text: '- Created reports for 20 users.' }, { text: '- Created reports for 20 users.' });
     expect((await request(sectionPath, wholeEntry)).status).toBe(422);
     expect((await request(`${docPath}/export`, { format: 'pdf' })).status).toBe(400);
     expect((await request(`${docPath}/approve`, {})).status).toBe(409);
@@ -411,6 +435,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(docx.status).toBe(200);
     const { value } = await mammoth.extractRawText({ buffer: Buffer.from(await docx.arrayBuffer()) });
     expect(value).toContain('Morgan A. Chen');
+    expect(value).toContain('Software Developer, Northline & Co.');
     expect(value).toContain(sampleResume.experience[0].highlights[0]);
     expect(value.match(/Built dashboards for the support team\./g)).toHaveLength(1);
     expect(value).toContain('Salesforce Development: LWC');
@@ -421,6 +446,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
         const pdf = await request(`${docPath}/export`, { format: 'pdf' });
         expect(pdf.status).toBe(200);
         const text = await extractText(new Uint8Array(await pdf.arrayBuffer()), 'application/pdf');
+        expect(text).toContain('Software Developer, Northline & Co.');
         expect(text).toContain(sampleResume.experience[0].highlights[0]);
         expect(text).toContain(sampleResume.education[0].institution);
         expect(text).not.toContain(corrected);

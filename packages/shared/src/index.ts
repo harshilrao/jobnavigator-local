@@ -107,7 +107,8 @@ export type {
 } from './resumes';
 
 export { renderDocumentTemplate, roleTitle, experienceHeading } from './documentTemplate';
-export { resumeText, resumeSummary, resumeEntry, resumeExperienceEntry, removeResumeHighlight, uniqueResumeSkills, groupResumeSkills } from './resumePresentation';
+export { resumeText, resumeSummary, resumeEntry, resumeExperienceEntry, resumeContributionKey, parseResumeSectionWording, removeResumeHighlight, resumeSkillCategory, uniqueResumeSkills, groupResumeSkills } from './resumePresentation';
+export { normalizeResumeEducation } from './resumeEducation';
 export {
   ApplicationStatusSchema,
   ApplicationDraftSchema,

@@ -1249,6 +1249,12 @@ export async function approveGeneratedDocument(id: string, canonicalResume?: Can
   }, getAuthToken());
 }
 
+export class ResumeSectionSuggestionError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
   previousSuggestions?: string[];
@@ -1259,9 +1265,19 @@ export async function suggestResumeSectionEdit(id: string, input: {
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || typeof data?.text !== 'string') {
-    throw new Error(typeof data?.error === 'string' ? data.error : 'The AI wording request failed. You can edit the current wording directly.');
+    throw new ResumeSectionSuggestionError(
+      typeof data?.error === 'string' ? data.error : 'The AI wording request failed. You can edit the current wording directly.',
+      response.status,
+    );
   }
   return { text: data.text };
+}
+
+export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal) {
+  return fetchJson<{ skills: Array<{ name: string; category?: string | null }> }>(
+    `/api/resumes/generated/${encodeURIComponent(id)}/skill-categories`,
+    { method: 'POST', body: JSON.stringify({ skills }), signal }, getAuthToken(),
+  );
 }
 
 export async function exportGeneratedDocument(

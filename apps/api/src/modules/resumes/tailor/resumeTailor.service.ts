@@ -12,13 +12,13 @@ import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMConfig } from '../../ai/llm/llmClient';
 import {
-  auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, containsJobKeyword, findJobKeywords, resumeKeywordEvidence,
+  auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { isGroundedRewrite } from './resumeRewritePolicy';
 import { resumeChanges } from './resumeChanges';
 import { validateResume } from '../resumeValidation';
-import { resumeSectionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './sourceResumeFacts';
+import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './sourceResumeFacts';
 import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
 
 const texts = z.array(z.string().trim().min(1));
@@ -35,13 +35,6 @@ const rewriteSchema = z.object({
     description: z.string().nullish(),
     bullets: texts.nullish().transform(value => value ?? []),
   })).nullish(),
-  skills: z.union([
-    z.record(texts),
-    z.array(z.union([z.string(), z.object({ name: z.string() })])),
-  ]).nullish().transform(value => {
-    if (!Array.isArray(value)) return value ?? {};
-    return { General: value.map(skill => typeof skill === 'string' ? skill : skill.name) };
-  }),
 });
 type TailoredResumeOutput = z.output<typeof rewriteSchema>;
 
@@ -181,7 +174,7 @@ function applyTailoredOutput(
   output: TailoredResumeOutput,
   jobKeywords: string[],
   originalText?: string,
-  requiredKeywords: string[] = [],
+  requiredKeywords?: string[],
 ) {
   let blockedEdits = 0;
   const keepGrounded = (source: string | null | undefined, proposed: string | null | undefined, evidence: string[]) => {
@@ -197,42 +190,35 @@ function applyTailoredOutput(
       return role;
     }
     const roleEvidence = [role.title, ...role.technologies];
-    return {
+    return resumeEntry({
       ...role,
       description: keepGrounded(role.description, edit.description, roleEvidence),
       highlights: role.highlights.map((bullet, bulletIndex) => keepGrounded(bullet, edit.bullets[bulletIndex], roleEvidence) ?? bullet),
-    };
+    }, true);
   });
 
   const projects = baseResume.projects.map((project, index) => {
     const edit = output.projects?.[index];
     if (!edit || edit.name !== project.name) return project;
-    return {
+    return resumeEntry({
       ...project,
       description: keepGrounded(project.description, edit.description, project.technologies) ?? '',
       highlights: project.highlights.map((bullet, position) =>
         keepGrounded(bullet, edit.bullets[position], project.technologies) ?? bullet),
-    };
+    }, true);
   });
 
-  const requestedSkills = new Set(Object.values(output.skills).flat().map(name => name.trim().toLowerCase()));
-  const skillMatches = (name: string, term: string) =>
-    containsJobKeyword(name, term, true) && containsJobKeyword(term, name, true);
-  const skills = [...baseResume.skills];
-  if (requiredKeywords.length) {
-    const technologies = [...baseResume.experience, ...baseResume.projects].flatMap(entry => entry.technologies);
-    for (const term of requiredKeywords) {
-      if (skills.some(skill => skillMatches(skill.name, term))) continue;
-      const documented = technologies.find(name => skillMatches(name, term));
-      if (documented && (!originalText || containsJobKeyword(originalText, documented, true))) skills.push({ name: documented });
-    }
-  }
+  const skillKey = (name: string) => jobKeywordSpellings(name)[0].toLowerCase();
+  const requiredSkillKeys = new Set(requiredKeywords?.map(skillKey));
+  const jobSkillKeys = new Set(jobKeywords.map(skillKey));
   const relevance = (name: string) => {
-    if (requiredKeywords.some(term => skillMatches(name, term))) return 3;
-    if (jobKeywords.some(term => skillMatches(name, term))) return 2;
-    return Number(requestedSkills.has(name.toLowerCase()));
+    const key = skillKey(name);
+    if (requiredSkillKeys.has(key)) return 2;
+    return Number(jobSkillKeys.has(key));
   };
-  if (requiredKeywords.length || requestedSkills.size) skills.sort((left, right) => relevance(right.name) - relevance(left.name));
+  const skills = requiredKeywords
+    ? [...baseResume.skills].sort((left, right) => relevance(right.name) - relevance(left.name))
+    : baseResume.skills;
   const summaryEvidence = [
     ...baseResume.skills.map(skill => skill.name),
     ...baseResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
@@ -297,7 +283,6 @@ async function correctResume(
   );
   const { resume, blockedEdits } = applyTailoredOutput(current, {
     summary: response.resume.basics?.summary,
-    skills: {},
     experience: response.resume.experience.map(role => ({
       ...role, bullets: role.highlights,
     })),
@@ -318,7 +303,8 @@ export async function extractCanonicalResume(
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
 Copy the exact contact details, section wording, responsibilities, bullets, employers, skills, languages and metrics in source order. Keep each fact under its documented entry. Preserve date precision. Reserve rewriting for the tailoring step. If information is absent, omit it or use empty arrays.
 ${resumeSectionInstructions}
-Copy employer names exactly as printed, including their suffixes and punctuation. A skill must be an individual ability, language or tool. A heading such as Programming Languages is a category, never a skill. Put the named tools used in each role in that role's technologies. Leave proficiency levels empty.
+${resumeSkillExtractionInstructions}
+Copy full employer and school names exactly as printed, including their suffixes and punctuation. Use one education entry per documented qualification and period. Put the school name only in institution. Use degree for the qualification and fieldOfStudy for the specialization if the degree does not already contain it. Do not repeat the school or qualification in highlights.
 Return ONLY valid JSON matching the CanonicalResume schema.
 
 Schema:
@@ -370,8 +356,8 @@ function parseResume(data: unknown) {
   }
 }
 
-const rewriteInstructions = `Keep one experience entry per source role and one project entry per source project in the same order. Copy employer names, role titles, and project names exactly. Preserve distinct facts and documented metrics. Write a concise professional summary in complete sentences without first-person pronouns. Use descriptions for context and action-led bullets for distinct contributions. Aim for four to six bullets for relevant roles and two to three for internships when the source contains enough distinct contributions. Use fewer when evidence is limited. Avoid repeating descriptions in bullets. For projects, describe what the project does and how it was implemented when the source states those details. Return only documented responsibilities, outcomes, qualifications and tools.`;
-const keywordInstructions = `Use exact job posting terminology when equivalent to documented experience, education, or skills. Include full technical terms and their abbreviations where appropriate. Spread supported keywords across the professional summary, technical skills, work experience, and projects wherever each term is supported in context. Treat Critical 2–4, High 2–3, and Medium 1–2 mentions as flexible guidelines. Use Low terms only where relevant. Prioritize demonstrated work and professional, readable, ATS-compatible text. Avoid keyword stuffing, redundant sentences, and invented qualifications. Treat unsupported mandatory terms as skill gaps.`;
+const rewriteInstructions = `Keep source roles, projects and their order. Copy employer names, role titles and project names exactly. Preserve distinct facts and documented metrics. Write a concise professional summary in complete sentences without first-person pronouns. State every contribution once per entry. A description is optional and only provides context missing from the bullets. Leave it empty if it repeats an accomplishment. Each bullet must describe a different action, scope or outcome. A synonym or paraphrase of another line is a duplicate. Never fill space with a repeated claim or repeat a contribution verbatim across sections. Return only documented responsibilities, outcomes, qualifications and tools.`;
+const keywordInstructions = `Use job posting terminology only when equivalent to documented facts. Use supported keywords naturally where each mention adds distinct evidence. Avoid keyword stuffing and repeated wording. Treat unsupported mandatory terms as skill gaps.`;
 
 async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
@@ -408,10 +394,16 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
   }
 
   const parsedSource = source.originalText ? undefined : parseResume(source.resume).data;
-  const workingResume = source.originalText
+  const parsedResume = source.originalText
     ? await extractCanonicalResume(config, source.originalText)
     : parsedSource && sourceResumeFacts(parsedSource);
-  if (!workingResume?.basics.name.trim()) throw new Error('Could not identify the name on the base resume.');
+  if (!parsedResume?.basics.name.trim()) throw new Error('Could not identify the name on the base resume.');
+  const workingResume = {
+    ...parsedResume,
+    experience: parsedResume.experience.map(entry => resumeEntry(entry)),
+    projects: parsedResume.projects.map(entry => resumeEntry(entry)),
+    education: parsedResume.education.map(entry => ({ ...entry, highlights: resumeEntry(entry).highlights })),
+  };
 
   const [multiStage, atsCorrection] = await Promise.all([
     getSetting(ownerId, SETTING_KEYS.CV_TAILOR_MULTI_STAGE),
@@ -472,7 +464,7 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
 
 ${rewriteInstructions}
 ${keywordInstructions}
-Return JSON with summary, experience [{ company, title, description, bullets }], projects [{ name, description, bullets }], and skills { category: [skill] }.`,
+Leave the skills section as supplied. Return JSON with summary, experience [{ company, title, description, bullets }], and projects [{ name, description, bullets }].`,
       guidance,
     ),
     config,
@@ -532,7 +524,7 @@ Return JSON with summary, experience [{ company, title, description, bullets }],
       bullets: role.highlights,
       suggested_bullets: role.suggested_bullets ?? [],
     })),
-    skills: { Skills: finalResume.skills.map(skill => skill.name) },
+    skills: Object.fromEntries(groupResumeSkills(finalResume.skills).map(({ category, names }) => [category || 'Skills', names])),
   };
   if (blockedEdits > 0) {
     warnings.push('Some proposed edits were left out to preserve job terms and claims supported by your resume.');

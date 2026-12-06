@@ -39,6 +39,7 @@ import { getVoicePresets } from '../settings/settings.service';
 import { z } from 'zod';
 import { GeneratedDocument } from './resume.model';
 import { resumeSectionEditSchema, suggestResumeSectionEdit } from './tailor/resumeSectionEdit';
+import { resumeSkillCategoryInput, suggestResumeSkillCategories } from './tailor/resumeSkillCategories';
 import { LLMError, ModelReplyError } from '../ai/llm/llmClient';
 import { ResumeIntegrityError } from './resumeValidation';
 
@@ -47,6 +48,27 @@ const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid ID');
 
 // All routes require authentication
 router.use(requireAuth);
+
+router.post('/generated/:id/skill-categories', (async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const input = resumeSkillCategoryInput.safeParse(req.body);
+  if (!objectId.safeParse(req.params.id).success || !input.success) {
+    res.status(400).json({ error: 'Enter between 1 and 160 skills to categorize.' });
+    return;
+  }
+  const ownerId = req.user!.id;
+  try {
+    const draft = await GeneratedDocument.exists({ _id: req.params.id, ownerId, type: 'resume', status: 'draft' });
+    if (!draft) {
+      res.status(404).json({ error: 'Resume draft not found.' });
+      return;
+    }
+    res.json({ skills: await suggestResumeSkillCategories(ownerId, input.data.skills) });
+  } catch (error) {
+    const status = error instanceof ModelReplyError ? 422 : error instanceof LLMError ? 503 : 502;
+    res.status(status).json({ error: 'Could not categorize skills. Try again or review your current categories.' });
+  }
+}) as RequestHandler);
 
 router.post('/generated/:id/section-suggestion', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
@@ -63,16 +85,8 @@ router.post('/generated/:id/section-suggestion', (async (_req, res) => {
       return;
     }
     const suggestion = await suggestResumeSectionEdit(ownerId, parsed.data);
-    if (suggestion && 'alreadyCovered' in suggestion) {
-      res.status(422).json({ error: 'The suggested wording repeats this entry. Add a distinct detail or select the existing bullet to update it.' });
-      return;
-    }
-    if (suggestion && 'repeatedSuggestion' in suggestion) {
-      res.status(422).json({ error: 'The AI repeated an earlier suggestion. Regenerate to try again, or edit the wording shown below.' });
-      return;
-    }
-    if (!suggestion) {
-      res.status(422).json({ error: 'There isn’t enough resume evidence for a reliable suggestion. Choose another section, add facts, or edit manually.' });
+    if (suggestion.error) {
+      res.status(422).json(suggestion);
       return;
     }
     res.json(suggestion);

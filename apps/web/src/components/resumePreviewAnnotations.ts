@@ -1,4 +1,5 @@
 import { jobKeywordSpellings } from '@jobnavigator/shared';
+import { resumeReviewSections, type ResumeReviewSection } from './resumeReviewSections';
 
 type Range = { start: number; end: number };
 const blockSelector = 'h1,h2,h3,h4,p,li';
@@ -93,8 +94,34 @@ function annotateBlock(document: Document, block: Element, keywords: Range[], ed
   }
 }
 
+function focusResumeSection(document: Document, section: ResumeReviewSection) {
+  const labels: readonly string[] = resumeReviewSections.find(item => item.id === section)?.headings ?? [];
+  const heading = section === 'contact' ? document.body.querySelector('h1')
+    : Array.from(document.body.querySelectorAll('h2,h3')).find(item => labels.includes(item.textContent?.trim().toLowerCase() ?? ''));
+  if (!heading) return;
+  const container = heading.closest(section === 'contact' ? 'header' : 'section');
+  if (container?.parentElement && container.querySelectorAll('h2').length <= 1) {
+    container.setAttribute('data-resume-review-focus', '');
+    for (const sibling of container.parentElement.children) {
+      if (sibling !== container && sibling.matches('section') && sibling.querySelector('h2,h3')) {
+        sibling.setAttribute('data-resume-review-context', '');
+      }
+    }
+    return;
+  }
+
+  heading.setAttribute('data-resume-review-focus', '');
+  // Older templates may use a flat list of heading and content siblings.
+  if (!heading.parentElement || !heading.matches('h1,h2')) return;
+  let inOtherSection = false;
+  for (const sibling of heading.parentElement.children) {
+    if (sibling.matches('h2')) inOtherSection = sibling !== heading;
+    if (inOtherSection) sibling.setAttribute('data-resume-review-context', '');
+  }
+}
+
 /** Annotate only the review iframe. Persisted and exported HTML use the plain template renderer. */
-export function annotateResumePreview(html: string, originalHtml: string | undefined, jobTerms: string[]): string {
+export function annotateResumePreview(html: string, originalHtml: string | undefined, jobTerms: string[], section?: ResumeReviewSection): string {
   const parser = new DOMParser();
   const document = parser.parseFromString(html, 'text/html');
   const baseline = originalHtml ? textBlocks(parser.parseFromString(originalHtml, 'text/html')) : undefined;
@@ -115,8 +142,14 @@ export function annotateResumePreview(html: string, originalHtml: string | undef
       annotateBlock(document, block, keywords, edits);
     });
   }
+  if (section) {
+    document.body.setAttribute('data-resume-review-overlay', '');
+    focusResumeSection(document, section);
+  }
   const style = document.createElement('style');
-  style.textContent = '[data-resume-keyword]{background:#fef08a;color:inherit}[data-resume-edit]{color:#1d4ed8;font-weight:600}';
+  style.textContent = '[data-resume-keyword]{background:#fef08a;color:inherit}[data-resume-edit]{color:#1d4ed8;font-weight:600}'
+    + '[data-resume-review-focus]{outline:2px solid #6366f1;outline-offset:4px}[data-resume-review-context]{display:none!important}'
+    + 'body[data-resume-review-overlay]{padding-bottom:27rem!important}';
   document.head.append(style);
   return '<!doctype html>' + document.documentElement.outerHTML;
 }

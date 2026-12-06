@@ -26,6 +26,22 @@ it('restores the institution when extraction copied the degree into both fields'
   ]);
 });
 
+it('merges repeated education records and preserves separate qualifications at the same college', () => {
+  const parsed = CanonicalResumeSchema.parse({
+    basics: { name: 'Sample Candidate' }, education: [
+      { institution: 'Example', degree: 'Diploma in Computing', fieldOfStudy: 'Computing', highlights: ['Diploma in Computing', 'Completed a capstone.'] },
+      { institution: 'Example College', degree: 'Diploma', fieldOfStudy: 'Computing', endDate: '2024', highlights: ['Completed a capstone.', 'Earned a scholarship.'] },
+      { institution: 'Example College', degree: 'Diploma', fieldOfStudy: 'Networking', endDate: '2024' },
+    ],
+  });
+  const resume = sourceResumeFacts(parsed, 'Education\nDiploma in Computing, Example College\n2024\nDiploma in Networking, Example College\n2024');
+  expect(resume.education).toEqual([
+    expect.objectContaining({ institution: 'Example College', degree: 'Diploma in Computing', fieldOfStudy: undefined,
+      endDate: '2024', highlights: ['Completed a capstone.', 'Earned a scholarship.'] }),
+    expect.objectContaining({ institution: 'Example College', degree: 'Diploma', fieldOfStudy: 'Networking', endDate: '2024' }),
+  ]);
+});
+
 it('recovers inline schools, the headline, the project URL, and recognition from the original layout', () => {
   const parsed = CanonicalResumeSchema.parse({
     basics: { name: 'Sample Candidate' },
@@ -94,6 +110,32 @@ it('recovers an uploaded summary and uses documented facts for a fallback sugges
   expect(suggestSourceSummary(resume, 'Skills\nTypeScript')).toBe('Skills include TypeScript.');
 });
 
+it('copies the explicit skills list and keeps tool usage under its original entry', () => {
+  const parsed = CanonicalResumeSchema.parse({
+    basics: { name: 'Morgan Chen' },
+    skills: ['Kubernetes', 'Docker', 'SQL', 'Cloud', 'Salesforce'].map(name => ({ name, category: 'AI generated' })),
+    experience: [{ company: 'Northline', title: 'Developer', startDate: '2021', description: '', technologies: ['Docker'] }],
+  });
+  const resume = sourceResumeFacts(parsed, [
+    'Work Experience', 'Northline | Developer', 'Technologies: Docker',
+    'Technical Skills: Programming Languages: TypeScript (beginner), C++; Cloud: Kubernetes fundamentals, AWS (EC2, S3)',
+    'Tools: Git, git', 'Expert', 'No experience with: Terraform, Azure',
+    'Beginner: Swift', 'Rust: Intermediate', 'Tools: Never used Helm, Ansible',
+    'Education', 'SQL coursework', 'Projects', 'Evaluated Salesforce',
+  ].join('\n'));
+  expect(resume.skills).toEqual([
+    { name: 'TypeScript (beginner)', category: 'Programming Languages' },
+    { name: 'C++', category: 'Programming Languages' },
+    { name: 'Kubernetes fundamentals', category: 'Cloud' },
+    { name: 'AWS (EC2, S3)', category: 'Cloud' },
+    { name: 'Git', category: 'Tools' },
+    { name: 'Swift (Beginner)', category: 'Programming Languages' },
+    { name: 'Rust (Intermediate)', category: 'Programming Languages' },
+  ]);
+  expect(resume.experience[0].technologies).toEqual(['Docker']);
+  expect(sourceResumeFacts(parsed, 'Work Experience\nNorthline | Developer\nTechnologies: Docker').skills).toEqual([]);
+});
+
 it('recovers the literal role bullets and contact email from a labelled upload', () => {
   const parsed = CanonicalResumeSchema.parse({
     basics: { name: 'Morgan' }, experience: [{ company: 'Northline', title: 'Developer', startDate: '2021', description: '', highlights: ['Made reports.'] }],
@@ -105,6 +147,27 @@ it('recovers the literal role bullets and contact email from a labelled upload',
   expect(facts.experience[0].highlights).toEqual(['Built the monthly billing reports.', 'Reviewed 12 releases.']);
   expect(facts.basics.email).toBe('Morgan@example.org');
   expect(facts.experience[0]).toMatchObject({ location: 'Hamilton', startDate: '2021-08', endDate: '2023-12', current: false });
+});
+
+it.each([
+  'Developer, Northline & Co.',
+  'Northline & Co. | Developer',
+  'Developer at Northline & Co.',
+  'Developer\nEmployer: Northline & Co.',
+])('recovers a missing employer from %s in Work Experience', heading => {
+  const parsed = CanonicalResumeSchema.parse({ basics: { name: 'Morgan' }, experience: [
+    { company: '', title: 'Developer', startDate: '2021', description: '' },
+  ] });
+  const facts = sourceResumeFacts(parsed, `Work Experience\n${heading}\nProjects\nDeveloper | Southline`);
+  expect(facts.experience[0]).toMatchObject({ title: 'Developer', company: 'Northline & Co.' });
+});
+
+it('leaves an employer blank when the same title belongs to multiple companies', () => {
+  const parsed = CanonicalResumeSchema.parse({ basics: { name: 'Morgan' }, experience: [
+    { company: '', title: 'Developer', startDate: '2021', description: '' },
+  ] });
+  const facts = sourceResumeFacts(parsed, 'Work Experience\nDeveloper | Northline\nDeveloper | Southline');
+  expect(facts.experience[0].company).toBe('');
 });
 
 it('keeps academic entries under education and shows documented honors separately', () => {
