@@ -20,8 +20,8 @@ export function ResumeReviewOverlay({ html, sections, current, finalized, showFu
   const index = sections.findIndex(section => section.id === current);
   const active = sections[index];
   useEffect(() => {
-    if (showFullResume) restore.current?.focus({ preventScroll: true });
-    else heading.current?.focus({ preventScroll: true });
+    const target = showFullResume ? restore.current : heading.current;
+    target?.focus({ preventScroll: window.matchMedia('(min-width: 640px)').matches });
   }, [current, showFullResume]);
 
   return (
@@ -43,29 +43,29 @@ export function ResumeReviewOverlay({ html, sections, current, finalized, showFu
           </li>;
         })}
       </ol>
-      <div className="relative h-[min(680px,70dvh)] min-h-[440px] overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-950">
-        <DocumentPreview html={html} title="Live resume preview" height="h-full" />
+      <div className="relative space-y-2 sm:h-[min(680px,70dvh)] sm:min-h-[440px] sm:space-y-0 sm:overflow-hidden sm:rounded-xl sm:bg-slate-100 dark:sm:bg-slate-950">
+        <DocumentPreview html={html} title="Live resume preview" height={active && !showFullResume ? 'h-56 sm:h-full' : 'h-[65dvh] sm:h-full'} />
         {active && showFullResume && <button type="button" ref={restore} onClick={onShowFullResume}
           className="absolute bottom-3 right-3 rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white shadow-lg hover:bg-indigo-800">
           Return to section review
         </button>}
         {active && (
-          <div hidden={showFullResume} className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-900/45 px-2 pb-2 pt-8 sm:px-5 sm:pb-5">
-            <section aria-labelledby="resume-section-title" className="pointer-events-auto mx-auto flex max-h-[min(57vh,26rem)] max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+          <div hidden={showFullResume} className="sm:pointer-events-none sm:absolute sm:inset-x-0 sm:bottom-0 sm:bg-gradient-to-t sm:from-slate-900/45 sm:px-5 sm:pb-5 sm:pt-8">
+            <section aria-labelledby="resume-section-title" className="pointer-events-auto mx-auto flex max-w-2xl flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 sm:max-h-[min(57vh,26rem)] sm:shadow-xl">
               <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-700">
                 <div>
                   <h3 id="resume-section-title" ref={heading} tabIndex={-1} className="font-semibold">{active.label}</h3>
                   <p className="text-xs text-slate-600 dark:text-slate-300">Section {index + 1} of {sections.length}</p>
                 </div>
                 <button type="button" onClick={onShowFullResume}
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium dark:border-slate-600">
+                  className="workspace-touch-target rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium dark:border-slate-600">
                   Minimize editor
                 </button>
               </header>
-              <div key={active.id} className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-4">{children}</div>
+              <div key={active.id} className="min-h-0 space-y-3 p-3 sm:overflow-y-auto sm:overscroll-contain sm:p-4">{children}</div>
               <footer className="flex shrink-0 justify-end border-t border-slate-200 px-4 py-2.5 dark:border-slate-700">
                 <button type="button" disabled={disabled} onClick={onFinalize}
-                  className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-800 disabled:opacity-50">
+                  className="workspace-touch-target w-full rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-800 disabled:opacity-50 sm:w-auto">
                   {finalized.size + 1 === sections.length ? 'Finalize section and review resume' : 'Finalize section and continue'}
                 </button>
               </footer>

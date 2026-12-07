@@ -59,7 +59,7 @@ const COUNTRIES = [
   { code: 'IND', label: 'India' },
 ] as const;
 
-const fieldClass = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100';
+const fieldClass = 'workspace-touch-target w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100';
 
 const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
 
@@ -386,9 +386,9 @@ export function Scrape() {
 
   return (
     <div className="space-y-6">
-      <section className="layer-panel space-y-6 p-5 sm:p-6">
+      <section className="layer-panel space-y-5 p-4 sm:p-6">
         <header>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Find jobs</h2>
+          <h1 className="workspace-heading">Discover jobs</h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Search selected sources. Open a saved job to tailor your resume and prepare the application.
           </p>
@@ -503,13 +503,13 @@ export function Scrape() {
             </p>
           </details>
 
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-4">
             <button type="submit" disabled={creating || selectedSources.length === 0 || activeSession?.status === 'running'}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+              className="workspace-touch-target rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
               {creating ? 'Starting…' : 'Search and save'}
             </button>
             <a href={`https://www.google.com/search?${googleSearch}`} target="_blank" rel="noopener noreferrer"
-              className="text-sm font-medium text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300">
+              className="workspace-touch-target inline-flex items-center px-2 text-sm font-medium text-indigo-700 underline-offset-4 hover:underline dark:text-indigo-300">
               Open Google Search ↗
             </a>
           </div>
@@ -718,39 +718,40 @@ export function Scrape() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-700">
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Title</th>
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Employer</th>
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Location</th>
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Source</th>
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Posted</th>
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Description</th>
-                    <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Status</th>
-                    <th className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Actions</th>
+              <table role="table" aria-label="Live job postings" className="workspace-records w-full text-sm border-collapse">
+                <thead role="rowgroup">
+                  <tr role="row" className="border-b border-slate-200 dark:border-slate-700">
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Title</th>
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Employer</th>
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Location</th>
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Source</th>
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Posted</th>
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Description</th>
+                    <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Status</th>
+                    <th role="columnheader" className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Actions</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {liveJobs.map((job) => (
                     <tr
                       key={job.id}
+                      role="row"
                       className="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50 dark:hover:bg-slate-800/30"
                     >
-                      <td className="py-2">
+                      <td role="cell" className="workspace-record-title py-2">
                         <div className="font-medium text-slate-700 dark:text-slate-200">{job.title}</div>
                       </td>
-                      <td className="py-2 text-slate-600 dark:text-slate-400">{job.companyName ?? '—'}</td>
-                      <td className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">
+                      <td role="cell" data-label="Employer" className="py-2 text-slate-600 dark:text-slate-400">{job.companyName ?? '—'}</td>
+                      <td role="cell" data-label="Location" className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">
                         {job.location.city || (job.location.remoteType !== 'unspecified' ? job.location.remoteType : '—')}
                       </td>
-                      <td className="py-2 text-slate-600 dark:text-slate-400 text-[11px] font-mono">
+                      <td role="cell" data-label="Source" className="py-2 text-slate-600 dark:text-slate-400 text-[11px] font-mono">
                         {job.provenance?.source ?? '—'}
                       </td>
-                      <td className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">
+                      <td role="cell" data-label="Posted" className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">
                         {job.createdAt ? new Date(job.createdAt).toLocaleDateString() : '—'}
                       </td>
-                      <td className="py-2">
+                      <td role="cell" data-label="Description" className="py-2">
                         <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                           job.descriptionStatus === 'complete'
                             ? 'bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 border border-green-200 dark:border-green-900/40'
@@ -763,7 +764,7 @@ export function Scrape() {
                           {job.descriptionRetryAt ? 'Rate limited' : job.descriptionStatus}
                         </span>
                       </td>
-                      <td className="py-2">
+                      <td role="cell" data-label="Status" className="py-2">
                         <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                           job.savedState === 'saved'
                             ? 'bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 border border-green-200 dark:border-green-900/40'
@@ -772,26 +773,25 @@ export function Scrape() {
                           {job.savedState}
                         </span>
                       </td>
-                      <td className="py-2 text-right">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate(`/jobs/${job.id}`);
-                          }}
-                          className="px-2.5 py-1 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition mr-1"
-                        >
-                          View Details
-                        </button>
-                        {job.sources?.[0]?.url && (
-                          <a
-                            href={job.sources[0].url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1 rounded text-xs font-semibold bg-slate-600 text-white hover:bg-slate-700 transition"
+                      <td role="cell" className="workspace-record-actions py-2 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-2">
+                          <button
+                            onClick={() => navigate(`/jobs/${job.id}`)}
+                            className="px-2.5 py-1 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition"
                           >
-                            Open Original
-                          </a>
-                        )}
+                            View Details
+                          </button>
+                          {job.sources?.[0]?.url && (
+                            <a
+                              href={job.sources[0].url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1 rounded text-xs font-semibold bg-slate-600 text-white hover:bg-slate-700 transition"
+                            >
+                              Open Original
+                            </a>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -809,32 +809,32 @@ export function Scrape() {
           <div className="text-sm text-slate-500">No sessions yet.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-700">
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">ID</th>
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Sources</th>
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Status</th>
-                  <th className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Saved</th>
-                  <th className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Fetched</th>
-                  <th className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Failed</th>
+            <table role="table" aria-label="Recent search sessions" className="workspace-records w-full text-sm border-collapse">
+              <thead role="rowgroup">
+                <tr role="row" className="border-b border-slate-200 dark:border-slate-700">
+                  <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">ID</th>
+                  <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Sources</th>
+                  <th role="columnheader" className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Status</th>
+                  <th role="columnheader" className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Saved</th>
+                  <th role="columnheader" className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Fetched</th>
+                  <th role="columnheader" className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Failed</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 {sessions.map((s) => (
-                  <tr key={s.id} className="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50 dark:hover:bg-slate-800/30">
-                    <td className="py-2 font-mono text-[11px] text-slate-600 dark:text-slate-400 truncate max-w-[140px]">
-                      {s.id}
+                  <tr key={s.id} role="row" className="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td role="cell" data-label="Session ID" className="workspace-record-title py-2 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                      <div className="max-w-[140px] truncate">{s.id}</div>
                     </td>
-                    <td className="py-2 text-[11px] text-slate-600 dark:text-slate-400">{s.sources.join(', ')}</td>
-                    <td className="py-2">
+                    <td role="cell" data-label="Sources" className="py-2 text-[11px] text-slate-600 dark:text-slate-400">{s.sources.join(', ')}</td>
+                    <td role="cell" data-label="Status" className="py-2">
                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusColor(s.status)}`}>
                         {s.status}
                       </span>
                     </td>
-                    <td className="py-2 text-right text-[11px] font-mono text-slate-700 dark:text-slate-200">{s.totalSaved}</td>
-                    <td className="py-2 text-right text-[11px] font-mono text-slate-700 dark:text-slate-200">{s.totalFetched}</td>
-                    <td className="py-2 text-right text-[11px] font-mono text-slate-700 dark:text-slate-200">{s.totalFailed}</td>
+                    <td role="cell" data-label="Saved" className="py-2 text-right text-[11px] font-mono text-slate-700 dark:text-slate-200">{s.totalSaved}</td>
+                    <td role="cell" data-label="Fetched" className="py-2 text-right text-[11px] font-mono text-slate-700 dark:text-slate-200">{s.totalFetched}</td>
+                    <td role="cell" data-label="Failed" className="py-2 text-right text-[11px] font-mono text-slate-700 dark:text-slate-200">{s.totalFailed}</td>
                   </tr>
                 ))}
               </tbody>

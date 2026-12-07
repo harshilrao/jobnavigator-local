@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   listGeneratedDocuments,
@@ -14,6 +14,8 @@ import {
   type ResumeRevisionView,
 } from '@/lib/api';
 import { DocumentPreview } from '../components/TemplatePreview';
+import { WorkspaceDialog } from '@/components/WorkspaceDialog';
+import { WorkspaceIcon } from '@/layout/WorkspaceIcon';
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, {
@@ -63,6 +65,7 @@ export function GeneratedDocuments() {
   const [message, setMessage] = useState<string | null>(null);
   const [expandingId, setExpandingId] = useState<string | null>(null);
   const [expandedContent, setExpandedContent] = useState<GeneratedDocumentView | null>(null);
+  const expansionRequest = useRef(0);
   // Preview modal state
   const [previewDoc, setPreviewDoc] = useState<GeneratedDocumentView | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
@@ -137,6 +140,7 @@ export function GeneratedDocuments() {
   };
 
   const handleExpand = async (id: string) => {
+    const request = ++expansionRequest.current;
     if (expandingId === id) {
       setExpandingId(null);
       setExpandedContent(null);
@@ -146,10 +150,10 @@ export function GeneratedDocuments() {
     setExpandedContent(null);
     try {
       const doc = await getGeneratedDocument(id);
-      setExpandedContent(doc);
+      if (request === expansionRequest.current) setExpandedContent(doc);
     } catch (err) {
       console.error('Failed to load document details:', err);
-      setExpandingId(null);
+      if (request === expansionRequest.current) setExpandingId(null);
     }
   };
 
@@ -177,27 +181,23 @@ export function GeneratedDocuments() {
     setPreviewRevisions([]);
   };
 
-  const backUrl = jobId ? `/jobs/${jobId}` : '/jobs';
-
   return (
-    <div className="layer-panel p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
+    <div className="space-y-4">
+      <header>
+        {jobId && (
           <button
             type="button"
-            onClick={() => navigate(backUrl)}
-            className="text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 mb-2 inline-flex items-center gap-1"
+            onClick={() => navigate(`/jobs/${jobId}`)}
+            className="workspace-touch-target mb-2 inline-flex items-center gap-1 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
-            Back
+            Back to job
           </button>
-          <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-            Generated Documents {jobId && <span className="text-xs font-normal text-slate-500 ml-2">(Job: {jobId.slice(0, 8)}...)</span>}
-          </h2>
-        </div>
-      </div>
+        )}
+        <h1 className="workspace-heading">Tailored documents</h1>
+      </header>
 
       {/* Messages */}
       {error && (
@@ -227,156 +227,147 @@ export function GeneratedDocuments() {
           </p>
         </div>
       ) : (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 dark:bg-slate-800/50">
-              <tr>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Document</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Type</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Status</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Job</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Template</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Created</th>
-                <th className="px-4 py-2 text-right text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Actions</th>
+        <div className="workspace-records-frame layer-panel overflow-x-auto">
+          <table role="table" aria-label="Tailored documents" className="workspace-records w-full text-sm">
+            <thead role="rowgroup" className="bg-slate-50 dark:bg-slate-800/50">
+              <tr role="row">
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Document</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Type</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Status</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Job</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Template</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Created</th>
+                <th role="columnheader" className="px-4 py-2 text-right text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody role="rowgroup">
               {docs.map((doc) => (
-                <tr key={doc.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-slate-700 dark:text-slate-200 truncate max-w-xs">
-                      {doc.type === 'resume'
-                        ? (doc.canonicalContent as any)?.basics?.name || 'Tailored Resume'
-                        : (doc.canonicalContent as any)?.header?.companyName || 'Cover Letter'}
-                    </div>
-                    <div className="text-xs text-slate-400 dark:text-slate-500 font-mono">{doc.id.slice(0, 8)}…</div>
-                  </td>
-                  <td className="px-4 py-3">{getTypeBadge(doc.type)}</td>
-                  <td className="px-4 py-3">{getStatusBadge(doc.status)}</td>
-                  <td className="px-4 py-3 text-slate-600 dark:text-slate-400 truncate max-w-xs">
-                    {doc.jobId ? doc.jobId.slice(0, 8) + '…' : '—'}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600 dark:text-slate-400 text-xs truncate max-w-xs">
-                    {doc.templateName || '—'}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {formatDate(doc.createdAt)}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        onClick={() => handleExpand(doc.id)}
-                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
-                      >
-                        {expandingId === doc.id ? 'Collapse' : 'Expand'}
-                      </button>
-                      <button
-                        onClick={() => handlePreview(doc)}
-                        disabled={previewLoading}
-                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-purple-600 text-white hover:bg-purple-700 transition disabled:opacity-50"
-                      >
-                        Preview
-                      </button>
-                      {doc.status === 'draft' && doc.type === 'cover-letter' && (
+                <Fragment key={doc.id}>
+                  <tr role="row" className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td role="cell" className="workspace-record-title px-4 py-3">
+                      <div className="font-medium text-slate-700 dark:text-slate-200 truncate max-w-xs">
+                        {doc.type === 'resume'
+                          ? (doc.canonicalContent as any)?.basics?.name || 'Tailored Resume'
+                          : (doc.canonicalContent as any)?.header?.companyName || 'Cover Letter'}
+                      </div>
+                      <div className="hidden font-mono text-xs text-slate-500 lg:block dark:text-slate-400">{doc.id.slice(0, 8)}…</div>
+                    </td>
+                    <td role="cell" data-label="Type" className="px-4 py-3">{getTypeBadge(doc.type)}</td>
+                    <td role="cell" data-label="Status" className="px-4 py-3">{getStatusBadge(doc.status)}</td>
+                    <td role="cell" data-label="Job" className="px-4 py-3 text-slate-600 dark:text-slate-400 truncate max-w-xs">
+                      {doc.jobId ? doc.jobId.slice(0, 8) + '…' : '—'}
+                    </td>
+                    <td role="cell" data-label="Template" className="px-4 py-3 text-slate-600 dark:text-slate-400 text-xs truncate max-w-xs">
+                      {doc.templateName || '—'}
+                    </td>
+                    <td role="cell" data-label="Created" className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      {formatDate(doc.createdAt)}
+                    </td>
+                    <td role="cell" className="workspace-record-actions px-4 py-3 text-right">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
                         <button
-                          onClick={() => handleApprove(doc.id)}
-                          className="px-2.5 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 transition"
-                        >
-                          Approve
-                        </button>
-                      )}
-                      {(doc.status === 'approved' || doc.status === 'exported') && (
-                        <>
-                          <button
-                            onClick={() => handleExport(doc.id, 'pdf')}
-                            className="px-2.5 py-1.5 rounded text-xs font-medium bg-red-600 text-white hover:bg-red-700 transition"
-                          >
-                            PDF
-                          </button>
-                          <button
-                            onClick={() => handleExport(doc.id, 'docx')}
-                            className="px-2.5 py-1.5 rounded text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition"
-                          >
-                            DOCX
-                          </button>
-                          <button
-                            onClick={() => handleExport(doc.id, 'html')}
-                            className="px-2.5 py-1.5 rounded text-xs font-medium bg-gray-600 text-white hover:bg-gray-700 transition"
-                          >
-                            HTML
-                          </button>
-                        </>
-                      )}
-                      <button
-                        onClick={() => handleDelete(doc.id, doc.templateName || doc.id.slice(0, 8))}
-                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-900/50 transition"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+                          onClick={() => handleExpand(doc.id)}
+                          aria-expanded={expandingId === doc.id && expandedContent?.id === doc.id}
+                                className="px-2.5 py-1.5 rounded text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+                              >
+                                {expandingId === doc.id ? 'Collapse' : 'Expand'}
+                              </button>
+                              <button
+                                onClick={() => handlePreview(doc)}
+                                disabled={previewLoading}
+                                className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                              >
+                                Preview
+                              </button>
+                              {doc.status === 'draft' && doc.type === 'cover-letter' && (
+                                <button
+                                  onClick={() => handleApprove(doc.id)}
+                                  className="px-2.5 py-1.5 rounded text-xs font-medium bg-green-600 text-white hover:bg-green-700 transition"
+                                >
+                                  Approve
+                                </button>
+                              )}
+                              {(doc.status === 'approved' || doc.status === 'exported') && (
+                                <>
+                                  <button
+                                    onClick={() => handleExport(doc.id, 'pdf')}
+                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-800"
+                                  >
+                                    PDF
+                                  </button>
+                                  <button
+                                    onClick={() => handleExport(doc.id, 'docx')}
+                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-800"
+                                  >
+                                    DOCX
+                                  </button>
+                                  <button
+                                    onClick={() => handleExport(doc.id, 'html')}
+                                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-800"
+                                  >
+                                    HTML
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                onClick={() => handleDelete(doc.id, doc.templateName || doc.id.slice(0, 8))}
+                                className="px-2.5 py-1.5 rounded text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-900/50 transition"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {expandingId === doc.id && expandedContent?.id === doc.id && (
+                    <tr role="row" className="bg-slate-50 dark:bg-slate-800/50">
+                      <td role="cell" colSpan={7} className="workspace-record-detail p-4">
+                        <div className="space-y-4">
+                          {expandedContent.type === 'resume' && (
+                            <div className="prose dark:prose-invert max-w-none">
+                              <h3 className="text-lg font-semibold">Tailored Resume</h3>
+                              <pre className="text-xs bg-slate-100 dark:bg-slate-800 p-4 rounded overflow-auto max-h-96">
+                                {JSON.stringify(expandedContent.canonicalContent, null, 2)}
+                              </pre>
+                            </div>
+                          )}
+                          {expandedContent.type === 'cover-letter' && (
+                            <div className="prose dark:prose-invert max-w-none">
+                              <h3 className="text-lg font-semibold">Cover Letter</h3>
+                              {'header' in expandedContent.canonicalContent && (
+                                <div className="whitespace-pre-wrap font-serif border border-slate-200 dark:border-slate-700 rounded-lg p-6 bg-white dark:bg-slate-800 max-h-96 overflow-auto">
+                                  {expandedContent.canonicalContent.body.join('\n\n')}
+                                </div>
+                              )}
+                              <details className="mt-4">
+                                <summary className="cursor-pointer text-sm text-slate-500">View Canonical JSON</summary>
+                                <pre className="text-xs bg-slate-100 dark:bg-slate-800 p-4 rounded overflow-auto max-h-96 mt-2">
+                                  {JSON.stringify(expandedContent.canonicalContent, null, 2)}
+                                </pre>
+                              </details>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>
-
-          {/* Expanded content */}
-          {expandingId && expandedContent && (
-            <tr className="bg-slate-50 dark:bg-slate-800/50">
-              <td colSpan={7} className="p-4">
-                <div className="space-y-4">
-                  {expandedContent.type === 'resume' && (
-                    <div className="prose dark:prose-invert max-w-none">
-                      <h3 className="text-lg font-semibold">Tailored Resume</h3>
-                      <pre className="text-xs bg-slate-100 dark:bg-slate-800 p-4 rounded overflow-auto max-h-96">
-                        {JSON.stringify(expandedContent.canonicalContent, null, 2)}
-                      </pre>
-                    </div>
-                  )}
-                  {expandedContent.type === 'cover-letter' && (
-                    <div className="prose dark:prose-invert max-w-none">
-                      <h3 className="text-lg font-semibold">Cover Letter</h3>
-                      {'header' in expandedContent.canonicalContent && (
-                        <div className="whitespace-pre-wrap font-serif border border-slate-200 dark:border-slate-700 rounded-lg p-6 bg-white dark:bg-slate-800 max-h-96 overflow-auto">
-                          {expandedContent.canonicalContent.body.join('\n\n')}
-                        </div>
-                      )}
-                      <details className="mt-4">
-                        <summary className="cursor-pointer text-sm text-slate-500">View Canonical JSON</summary>
-                        <pre className="text-xs bg-slate-100 dark:bg-slate-800 p-4 rounded overflow-auto max-h-96 mt-2">
-                          {JSON.stringify(expandedContent.canonicalContent, null, 2)}
-                        </pre>
-                      </details>
-                    </div>
-                  )}
-                </div>
-              </td>
-            </tr>
-          )}
         </div>
       )}
 
       {/* Preview Modal for Resumes */}
       {previewDoc && previewHtml !== null && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
-          onClick={closePreview}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="preview-title"
-        >
-          <div
-            className="bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-5xl w-full max-h-[90vh] overflow-auto"
-            onClick={e => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 sticky top-0 bg-white dark:bg-gray-800 z-10">
-              <div className="flex items-center gap-4">
-                <h3 id="preview-title" className="text-lg font-semibold text-gray-900 dark:text-white">
+        <WorkspaceDialog titleId="preview-title" onDismiss={closePreview} wide>
+          <div className="flex min-h-0 flex-col">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-700">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 break-words">
+                <h2 id="preview-title" className="text-lg font-semibold text-gray-900 dark:text-white">
                   Preview: {previewDoc.type === 'resume'
                     ? (previewDoc.canonicalContent as any)?.basics?.name || 'Tailored Resume'
                     : (previewDoc.canonicalContent as any)?.header?.companyName || 'Cover Letter'}
-                </h3>
+                </h2>
                 {/* Version/Revision Info */}
                 {previewRevisions.length > 0 && (
                   <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
@@ -389,17 +380,16 @@ export function GeneratedDocuments() {
               </div>
               <button
                 onClick={closePreview}
-                className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700"
+                type="button"
+                className="workspace-icon-button"
                 aria-label="Close preview"
               >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <WorkspaceIcon name="close" />
               </button>
-            </div>
+            </header>
 
             {/* Modal Content */}
-            <div className="p-4">
+            <div className="workspace-dialog-body p-3 sm:p-4">
               {/* Revision History */}
               {previewRevisions.length > 0 && (
                 <details className="mb-4">
@@ -419,8 +409,8 @@ export function GeneratedDocuments() {
                             : 'bg-gray-50 dark:bg-gray-800/50 border-gray-200 dark:border-gray-700'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             {idx === 0 && (
                               <span className="px-1.5 py-0.5 text-xs font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 rounded">
                                 Current
@@ -431,7 +421,7 @@ export function GeneratedDocuments() {
                               <span className="text-sm text-gray-500 dark:text-gray-400">→ {rev.jobTitle}</span>
                             )}
                           </div>
-                          <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                             <span>v{previewRevisions.length - idx}</span>
                             <span>{new Date(rev.createdAt).toLocaleDateString()}</span>
                             <span>{rev.template}</span>
@@ -446,7 +436,7 @@ export function GeneratedDocuments() {
               <DocumentPreview html={previewHtml} title="Saved document preview" />
 
               {/* Export Buttons in Modal */}
-              {previewDoc.status !== 'draft' && <div className="mt-4 flex justify-end gap-3">
+              {previewDoc.status !== 'draft' && <div className="mt-4 flex flex-wrap justify-end gap-2">
                 <button
                   onClick={() => handleExport(previewDoc.id, 'pdf')}
                   className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg"
@@ -468,7 +458,7 @@ export function GeneratedDocuments() {
               </div>}
             </div>
           </div>
-        </div>
+        </WorkspaceDialog>
       )}
     </div>
   );
