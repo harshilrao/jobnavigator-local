@@ -1,15 +1,21 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as api from '@/lib/api';
 import { ResumeTailorPage } from '@/pages/ResumeTailor';
+import { Jobs } from '@/pages/Jobs';
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
+  api.setSession(null);
   vi.restoreAllMocks();
 });
 
 it('finalizes sections in order, generates wording for the active section, and approves the reviewed resume', async () => {
+  api.setSession({ accessToken: 'access', user: { id: 'owner', email: 'owner@example.com' } });
+  vi.spyOn(api, 'getJobs').mockResolvedValue({ jobs: [], total: 0, page: 1, limit: 10, totalPages: 0 });
+  vi.spyOn(api, 'listScrapeSessions').mockResolvedValue({ sessions: [] });
   const original: api.CanonicalResume = {
     basics: { name: 'Morgan Chen' },
     experience: [
@@ -58,8 +64,11 @@ it('finalizes sections in order, generates wording for the active section, and a
   vi.spyOn(api, 'getJobMatches').mockResolvedValue({ matches: [] });
   vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
   vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
-  vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
-  vi.spyOn(api, 'getTailorResult').mockResolvedValue({
+  const launch = vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
+  vi.spyOn(api, 'getTailorResult')
+    .mockResolvedValueOnce({ runId: 'run', status: 'running' })
+    .mockRejectedValueOnce(new TypeError('Network connection lost'))
+    .mockResolvedValue({
     runId: 'run', status: 'completed',
     result: {
       canonicalResume: proposed, originalCanonicalResume: original, htmlPreview: '',
@@ -87,7 +96,11 @@ it('finalizes sections in order, generates wording for the active section, and a
 
   render(
     <MemoryRouter initialEntries={['/jobs/job/tailor?resume=uploaded']}>
-      <Routes><Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} /></Routes>
+      <Link to="/jobs">Switch to Jobs</Link>
+      <Routes>
+        <Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} />
+        <Route path="/jobs" element={<Jobs />} />
+      </Routes>
     </MemoryRouter>,
   );
   const generate = await screen.findByRole('button', { name: 'Generate Tailored Resume' });
@@ -96,6 +109,13 @@ it('finalizes sections in order, generates wording for the active section, and a
   expect(screen.getByRole('heading', { name: 'Keywords by resume section' })).toBeTruthy();
   expect(screen.getByRole('list', { name: 'Experience keyword suggestions' }).textContent).toContain('TypeScript');
   fireEvent.click(generate);
+  await screen.findByText('Tailoring your resume…');
+  fireEvent.click(screen.getByRole('link', { name: 'Switch to Jobs' }));
+  expect(screen.queryByRole('heading', { name: 'Tailoring Your Resume' })).toBeNull();
+  fireEvent.click(screen.getByRole('link', { name: 'Continue tailoring' }));
+  await screen.findByText('Connection lost. Reconnecting…');
+  fireEvent(window, new Event('online'));
+  expect(launch).toHaveBeenCalledTimes(1);
   const overlay = (name: string) => within(screen.getByRole('region', { name }));
   const finalize = () => fireEvent.click(screen.getByRole('button', { name: /^Finalize section/ }));
   const editSection = () => fireEvent.click(screen.getByText('Edit section', { selector: 'summary' }));
@@ -113,6 +133,13 @@ it('finalizes sections in order, generates wording for the active section, and a
   fireEvent.change(overlay('Contact details').getByLabelText('Name'), { target: { value: 'Morgan A. Chen' } });
   expect(previewText()).toContain('Morgan A. Chen');
   finalize();
+  fireEvent.click(screen.getByRole('button', { name: 'Compare resumes' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Switch to Jobs' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Continue tailoring' }));
+  expect(await screen.findByRole('heading', { name: 'Live Template Preview' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Section review' }));
+  expect(screen.getByRole('region', { name: 'Summary' })).toBeTruthy();
+  expect(previewText()).toContain('Morgan A. Chen');
 
   const summary = overlay('Summary');
   expect(previewText()).not.toContain('Developed dashboards.');

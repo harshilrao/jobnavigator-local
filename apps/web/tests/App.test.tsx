@@ -15,6 +15,7 @@ describe('App', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem('jn_active_scrape_session');
     vi.restoreAllMocks();
   });
 
@@ -77,6 +78,33 @@ describe('App', () => {
     } finally {
       globalThis.fetch = nativeFetch;
     }
+  });
+
+  it('restores a search that finishes while the Jobs tab is open', async () => {
+    api.setSession({ accessToken: 'access', user });
+    window.history.replaceState(null, '', '/scrape');
+    const session = {
+      id: 'search-run', status: 'completed', sources: ['indeed'], locations: [], counts: [],
+      totalFetched: 3, totalSaved: 3, totalSkipped: 0, totalFailed: 0, nextOffset: 0, batchLimit: 10,
+      cancelRequested: false, startedAt: '', createdAt: '', updatedAt: '',
+    } satisfies api.ScrapeSession;
+    localStorage.setItem('jn_active_scrape_session', session.id);
+    vi.spyOn(api, 'getAdapters').mockResolvedValue({ adapters: [] });
+    vi.spyOn(api, 'listScrapeSessions').mockResolvedValue({ sessions: [session] });
+    const getSession = vi.spyOn(api, 'getScrapeSession').mockResolvedValue({ ...session, status: 'running' });
+    const close = vi.fn();
+    vi.spyOn(api, 'scrapeEventStream').mockReturnValue({ close });
+    render(<App />);
+
+    expect(await screen.findByText('running')).toBeTruthy();
+    const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+    fireEvent.click(navigation.getByRole('link', { name: /^Jobs$/ }));
+    await screen.findByRole('heading', { name: /^Jobs$/ });
+    expect(close).toHaveBeenCalled();
+    getSession.mockResolvedValue(session);
+    fireEvent.click(navigation.getByRole('link', { name: 'Discover jobs' }));
+    expect(await screen.findByText('Session completed. 3 job(s) saved', { exact: false })).toBeTruthy();
+    expect(localStorage.getItem('jn_active_scrape_session')).toBe(session.id);
   });
 
   it('reveals workspace navigation immediately after sign-in', async () => {

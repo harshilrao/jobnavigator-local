@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import locationCatalog from '@/lib/locationChoices.json';
 import {
@@ -10,6 +10,7 @@ import {
   runScrapeSession,
   scrapeEventStream,
   getJob,
+  ApiResponseError,
   type AdapterDescriptor,
   type ScrapeSession,
   type ScrapeSessionStatus,
@@ -99,8 +100,6 @@ export function Scrape() {
   const [excludeKeywords, setExcludeKeywords] = useState('');
   const [excludeCompanies, setExcludeCompanies] = useState('');
 
-  const streamRef = useRef<StreamController | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const navigate = useNavigate();
 
   // Live job postings state (persisted across navigation via localStorage)
@@ -117,15 +116,6 @@ export function Scrape() {
     }
     return [];
   });
-
-  const clearStream = useCallback(() => {
-    streamRef.current?.close();
-    streamRef.current = null;
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-  }, []);
 
   // Persist live jobs to localStorage
   useEffect(() => {
@@ -146,57 +136,25 @@ export function Scrape() {
     }
   };
 
-  const loadSessions = async () => {
+  const loadSessions = useCallback(async () => {
     try {
       const data = await listScrapeSessions();
       setSessions(data.sessions);
+      const savedId = localStorage.getItem(ACTIVE_SESSION_KEY);
+      const current = data.sessions.find(session => session.id === savedId)
+        ?? data.sessions.find(session => ['running', 'queued', 'paused'].includes(session.status));
+      if (current) setActiveSessionId(previous => previous ?? current.id);
     } catch {
       /* list failures are non-fatal */
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadAdapters();
-    loadSessions();
-    return () => {
-      clearStream();
-    };
-  }, [clearStream]);
-
-  // Refresh the recent-session list periodically so statuses stay current.
-  useEffect(() => {
+    void loadSessions();
     const id = setInterval(loadSessions, 5000);
     return () => clearInterval(id);
-  }, []);
-
-  // Persist active session ID when it changes
-  useEffect(() => {
-    if (typeof localStorage !== 'undefined') {
-      if (activeSessionId) {
-        localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
-      } else {
-        localStorage.removeItem(ACTIVE_SESSION_KEY);
-      }
-    }
-  }, [activeSessionId]);
-
-  // Restore active session on mount if we have a persisted session ID
-  useEffect(() => {
-    if (activeSessionId && !activeSession) {
-      // Fetch the session to restore UI state
-      getScrapeSession(activeSessionId)
-        .then((session) => {
-          if (session) {
-            setActiveSession(session);
-            openStream(activeSessionId);
-          }
-        })
-        .catch(() => {
-          // If session not found or error, clear the persisted ID
-          setActiveSessionId(null);
-        });
-    }
-  }, []); // Only run on mount
+  }, [loadSessions]);
 
   const regions: Record<string, string[]> = country ? locationCatalog[country] : {};
   const searchLocation = [city, region, COUNTRIES.find(option => option.code === country)?.label]
@@ -242,6 +200,7 @@ export function Scrape() {
         locations: searchLocation ? [searchLocation] : [],
       });
 
+      localStorage.setItem(ACTIVE_SESSION_KEY, created.id);
       setActiveSessionId(created.id);
       setActiveSession({
         ...created,
@@ -259,9 +218,9 @@ export function Scrape() {
       } as unknown as ScrapeSession);
 
       const started = await runScrapeSession(created.id);
-      setActiveSession((session) => session ? { ...session, status: started.status } : session);
-      openStream(created.id);
-      loadSessions();
+      setActiveSession(session => session?.id === created.id && session.status === 'queued'
+        ? { ...session, status: started.status } : session);
+      void loadSessions();
     } catch (err) {
       setStreamError(err instanceof Error ? err.message : 'Failed to start scrape session.');
     } finally {
@@ -269,16 +228,22 @@ export function Scrape() {
     }
   };
 
-  const openStream = (sessionId: string) => {
-    clearStream();
-    // Reset progress tracking
-    setElapsedMs(0);
-    setEta('Calculating…');
-    setLastProgressEvent(null);
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let stream: StreamController | null = null;
+    let checking = false;
+    let status: ScrapeSessionStatus | undefined;
 
-    const ctrl = scrapeEventStream(
-      sessionId,
-      (event) => {
+    const connect = () => {
+      stream?.close();
+      setEvents([]);
+      setElapsedMs(0);
+      setEta('Calculating…');
+      setLastProgressEvent(null);
+      stream = scrapeEventStream(activeSessionId, event => {
+        if (!event.timestamp || signal.aborted) return;
         setEvents((prev) => [...prev.slice(-99), event]);
 
         // Track progress events for elapsed time and ETA
@@ -296,6 +261,7 @@ export function Scrape() {
         if (event.type === 'job_saved' && event.jobId) {
           getJob(event.jobId)
             .then((fullJob) => {
+              if (signal.aborted) return;
               setLiveJobs((prev) => {
                 // Avoid duplicates
                 if (prev.some((j) => j.id === fullJob.id)) return prev;
@@ -307,36 +273,59 @@ export function Scrape() {
             });
         }
 
-        if (event.counts) {
-          setActiveSession((s) =>
-            s ? { ...s, counts: event.counts as ScrapeSession['counts'] } : s,
-          );
-        }
-      },
-      (err) => {
-        setStreamError(err instanceof Error ? err.message : 'SSE stream error.');
-      },
-    );
-    streamRef.current = ctrl;
+      }, () => { stream = null; });
+    };
 
-    // Poll session status so we reflect completion even if SSE drops.
-    pollRef.current = setInterval(async () => {
+    const refresh = async () => {
+      if (checking || signal.aborted) return;
+      checking = true;
       try {
-        const s = await getScrapeSession(sessionId);
-        setActiveSession(s);
-        // Dispatch event when session completes a batch (paused) or finishes (completed/cancelled/failed)
-        if (s && (s.status === 'completed' || s.status === 'cancelled' || s.status === 'failed' || s.status === 'paused')) {
-          console.log('[Scrape] Dispatching jn:scrape-completed:', { sessionId, totalSaved: s.totalSaved, status: s.status });
-          // Trigger a custom event so Jobs page can refetch
-          window.dispatchEvent(new CustomEvent('jn:scrape-completed', { detail: { sessionId, totalSaved: s.totalSaved, status: s.status } }));
-          clearStream();
+        const session = await getScrapeSession(activeSessionId, signal);
+        if (signal.aborted) return;
+        const wasRunning = status === 'queued' || status === 'running';
+        status = session.status;
+        setActiveSession(session);
+        if (!stream && (status === 'queued' || status === 'running')) connect();
+        if (wasRunning && status !== 'queued' && status !== 'running') {
+          window.dispatchEvent(new CustomEvent('jn:scrape-completed', {
+            detail: { sessionId: session.id, totalSaved: session.totalSaved, status },
+          }));
           void loadSessions();
         }
-      } catch {
-        /* ignore poll errors */
+      } catch (error) {
+        if (!signal.aborted && error instanceof ApiResponseError && error.status === 404) {
+          if (localStorage.getItem(ACTIVE_SESSION_KEY) === activeSessionId) localStorage.removeItem(ACTIVE_SESSION_KEY);
+          setActiveSession(null);
+          setActiveSessionId(null);
+          void loadSessions();
+        }
+      } finally {
+        checking = false;
       }
+    };
+    const onReturn = () => {
+      if (document.hidden) return;
+      connect();
+      void refresh();
+      void loadSessions();
+    };
+    connect();
+    void refresh();
+    const interval = setInterval(() => {
+      if (!status || status === 'queued' || status === 'running' || status === 'paused') void refresh();
     }, POLL_INTERVAL_MS);
-  };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('pageshow', onReturn);
+    window.addEventListener('online', onReturn);
+    return () => {
+      controller.abort();
+      stream?.close();
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('pageshow', onReturn);
+      window.removeEventListener('online', onReturn);
+    };
+  }, [activeSessionId, loadSessions]);
 
   const handleCancel = async () => {
     if (!activeSessionId) return;
@@ -345,8 +334,7 @@ export function Scrape() {
       const s = await getScrapeSession(activeSessionId);
       setActiveSession(s);
       setStreamError(null);
-      clearStream();
-      loadSessions();
+      void loadSessions();
     } catch (err) {
       setStreamError(err instanceof Error ? err.message : 'Failed to cancel session.');
     }
@@ -534,7 +522,7 @@ export function Scrape() {
               </div>
             </div>
             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${statusColor(activeSession.status)}`}>
-              {activeSession.status}
+              {paused ? 'Batch complete' : activeSession.status}
             </span>
           </div>
 
@@ -632,21 +620,13 @@ export function Scrape() {
                 Cancel
               </button>
             )}
-            {!terminal && activeSession.status !== 'running' && activeSession.status !== 'queued' && (
-              <button
-                onClick={() => openStream(activeSessionId)}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition"
-              >
-                Reconnect stream
-              </button>
-            )}
             {paused && (
               <button
                 onClick={async () => {
                   try {
                     const started = await runScrapeSession(activeSessionId);
-                    setActiveSession({ ...activeSession, status: started.status });
-                    openStream(activeSessionId);
+                    setActiveSession(session => session?.id === activeSessionId && session.status === 'paused'
+                      ? { ...session, status: started.status } : session);
                   } catch (error) {
                     setStreamError(error instanceof Error ? error.message : 'Could not load the next batch.');
                   }
