@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { renderDocumentTemplate } from '@jobnavigator/shared';
 import { getOriginalDocumentFile, type CanonicalResume, type DocumentView } from '../lib/api';
 
-export function DocumentPreview({ html, title }: { html: string; title: string }) {
+export function DocumentPreview({ html, title, height = 'h-[680px]' }: { html: string; title: string; height?: string }) {
   return (
     <iframe
       srcDoc={html}
       title={title}
       sandbox=""
       referrerPolicy="no-referrer"
-      className="block h-[680px] w-full rounded-lg border border-gray-200 bg-white dark:border-gray-700"
+      className={`block ${height} w-full rounded-lg border border-gray-200 bg-white dark:border-gray-700`}
     />
   );
 }

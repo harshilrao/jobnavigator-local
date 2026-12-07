@@ -1,5 +1,6 @@
 import type { CanonicalResume } from '../resume.model';
 import type { TailoredResumeResponse } from '../resume.service';
+import { uniqueResumeSkills } from '@jobnavigator/shared';
 
 export function resumeChanges(original: CanonicalResume, proposed: CanonicalResume): TailoredResumeResponse['changes'] {
   const changes: TailoredResumeResponse['changes'] = [];
@@ -21,6 +22,8 @@ export function resumeChanges(original: CanonicalResume, proposed: CanonicalResu
       );
     });
   }
-  compare('skills', 'skills', original.skills.map(skill => skill.name).join('\n'), proposed.skills.map(skill => skill.name).join('\n'));
+  const skillsText = (skills: CanonicalResume['skills']) => uniqueResumeSkills(skills)
+    .map(({ name, category }) => category ? `${category} — ${name}` : name).join('\n');
+  compare('skills', 'skills', skillsText(original.skills), skillsText(proposed.skills));
   return changes;
 }

@@ -4,7 +4,10 @@ export function resumeText(value?: string | null): string {
   return (value ?? '').replace(/(?:&amp;|&)#(?:x20|32);|&nbsp;|\u00a0/gi, ' ').replace(/[ \t]+/g, ' ').trim();
 }
 
-const comparison = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
+const comparison = (value: string) => value.normalize('NFKC').toLowerCase().replace(/^[-*•▪‣]\s+/, '').replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
+export const resumeContributionKey = (value: string) => comparison(resumeText(value))
+  .replace(/^(?:built|created|developed)\s+/, 'created ')
+  .replace(/^(?:validated|verified)\s+/, 'validated ');
 const descriptionSentences = (value?: string | null) => resumeText(value).split(/(?<=[.!?])\s+|\r?\n/).map(resumeText);
 const overlapStopWords = new Set(['a', 'an', 'the', 'on', 'in', 'at', 'with', 'for', 'from', 'to', 'of', 'and', 'my', 'during', 'respectively', 'time']);
 const contributionWords = (text: string) => (comparison(text).match(/[\p{L}\p{N}]+/gu) ?? [])
@@ -18,43 +21,69 @@ export function resumeSummary(value?: string | null): string {
       (_, start: string, verb: string) => start + verb[0].toUpperCase() + verb.slice(1).toLowerCase());
 }
 
-export function resumeEntry<T extends { description?: string | null; highlights: string[]; technologies?: string[] }>(entry: T) {
+type ResumeEntry = { description?: string | null; highlights: string[]; technologies?: string[] };
+
+function formatResumeEntry<T extends ResumeEntry>(entry: T, preserveHighlightPositions = false) {
   const seen = new Set<string>();
-  const highlights = entry.highlights.map(resumeText).filter(line => {
-    const key = comparison(line);
-    if (!key || seen.has(key)) return false;
+  const highlights = entry.highlights.map(line => resumeText(line).replace(/^[-*•▪‣]\s+/, '')).map(line => {
+    const key = resumeContributionKey(line);
+    if (!key || seen.has(key)) return '';
     seen.add(key);
-    return true;
+    return line;
   });
+  const highlightWords = highlights.filter(Boolean).map(bullet => new Set(contributionWords(bullet)));
   const descriptionParts = descriptionSentences(entry.description).filter(sentence => {
-    const key = comparison(sentence);
+    const key = resumeContributionKey(sentence);
     if (!key || seen.has(key)) return false;
+    const words = contributionWords(sentence);
+    if (words.length >= 4 && highlightWords.some(bullet => words.every(word => bullet.has(word)))) return false;
     seen.add(key);
     return true;
   });
   const description = descriptionParts.join(' ');
   const descriptionWords = descriptionParts.map(sentence => new Set(contributionWords(sentence)));
-  const distinctHighlights = highlights.filter(bullet => {
+  const distinctHighlights = highlights.map(bullet => {
     const words = contributionWords(bullet);
-    return words.length < 4 || !descriptionWords.some(sentence => words.every(word => sentence.has(word)));
+    return words.length >= 4 && descriptionWords.some(sentence => words.every(word => sentence.has(word))) ? '' : bullet;
   });
   const technologies = entry.technologies?.filter((term, index, terms) =>
     terms.findIndex(other => comparison(jobKeywordSpellings(other)[0]) === comparison(jobKeywordSpellings(term)[0])) === index);
   const additionalTechnologies = technologies?.filter(term =>
     ![description, ...distinctHighlights].some(text => containsJobKeyword(text, term, true)));
-  return { ...entry, description, highlights: distinctHighlights, additionalTechnologies, ...(technologies ? { technologies } : {}) };
+  return {
+    descriptionParts,
+    formatted: { ...entry, description, highlights: preserveHighlightPositions ? distinctHighlights : distinctHighlights.filter(Boolean),
+      additionalTechnologies, ...(technologies ? { technologies } : {}) },
+  };
 }
 
-export function resumeExperienceEntry<T extends { description?: string | null; highlights: string[]; technologies?: string[] }>(entry: T) {
-  const formatted = resumeEntry(entry);
-  const sentences = descriptionSentences(formatted.description).filter(Boolean);
-  if (formatted.highlights.length || sentences.length < 2) return formatted;
-  return { ...formatted, description: '', highlights: sentences };
+export function resumeEntry<T extends ResumeEntry>(entry: T, preserveHighlightPositions = false) {
+  return formatResumeEntry(entry, preserveHighlightPositions).formatted;
+}
+
+export function resumeExperienceEntry<T extends ResumeEntry>(entry: T) {
+  const { descriptionParts, formatted } = formatResumeEntry(entry);
+  const highlights = [...descriptionParts, ...formatted.highlights]
+    .map(line => line.replace(/^(?:[-*](?:\s+|$)|[•▪‣]\s*)/, '').replace(/[.!?;:,]+$/, '').trim())
+    .filter(Boolean)
+    .map(line => `${line}.`);
+  return { ...formatted, description: '', highlights };
+}
+
+export function parseResumeSectionWording(text: string) {
+  const paragraphs: string[] = [];
+  const highlights: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const value = line.trim();
+    if (/^[-*•▪‣]\s+/.test(value)) highlights.push(value);
+    else if (value) paragraphs.push(value);
+  }
+  return resumeEntry({ description: paragraphs.join('\n'), highlights });
 }
 
 export function removeResumeHighlight(entry: { description?: string; highlights: string[] }, position: number) {
-  const key = comparison(resumeText(entry.highlights[position]));
-  const matches = (line: string) => key && comparison(resumeText(line)) === key;
+  const key = resumeContributionKey(entry.highlights[position] ?? '');
+  const matches = (line: string) => key && resumeContributionKey(line) === key;
   const sentences = descriptionSentences(entry.description);
   const remaining = sentences.filter(sentence => !matches(sentence));
   return {
@@ -65,14 +94,22 @@ export function removeResumeHighlight(entry: { description?: string; highlights:
 }
 
 type ResumeSkill = { name: string; category?: string | null };
+export function resumeSkillCategory(value?: string | null): string {
+  const category = resumeText(value);
+  return /^(?:general|other(?: skills)?|skills|technical skills|imported skills|uncategorized)$/i.test(category) ? '' : category;
+}
 const skillCategories = [
   { label: 'Salesforce Development', matches: /^(?:lwc|lightning web components(?: \(lwc\))?|apex|batch apex|apex test classes|soql|salesforce|visualforce)$/i },
-  { label: 'Salesforce Security and Administration', matches: /^(?:salesforce )?(?:profiles?|permission sets?|record types?|multi[- ]currency|sharing rules?|field.level security|administration)$/i },
-  { label: 'AWS and Cloud', matches: /^(?:aws|amazon web services|(?:(?:aws|amazon) )?(?:iam|s3|lambda|vpc|dynamodb)|kubernetes(?: fundamentals)?|k8s)$/i },
-  { label: 'Frontend', matches: /^(?:javascript|typescript|html5?|css3?|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
-  { label: 'Backend', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|java|spring(?: boot)?|python|django|flask|fastapi|sql|postgres(?:ql)?|mysql|mongodb|redis)$/i },
+  { label: 'Salesforce Security and Administration', matches: /^salesforce (?:profiles?|permission sets?|record types?|multi[- ]currency|sharing rules?|field.level security|administration)$/i },
+  { label: 'Cloud and Infrastructure', matches: /^(?:aws|amazon web services|aws (?:iam|s3|lambda|vpc|dynamodb)|azure|google cloud(?: platform)?|gcp|docker|kubernetes|k8s)$/i },
+  { label: 'Identity and Access Management', matches: /^(?:iam|identity and access management|permission sets?)$/i },
+  { label: 'Programming Languages', matches: /^(?:javascript|typescript|java|python|go|golang|c(?:\+\+|#)?|ruby|rust|swift|kotlin|php|dart)$/i },
+  { label: 'Databases and Query Languages', matches: /^(?:sql|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb)$/i },
+  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
+  { label: 'Backend Frameworks and Runtimes', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|spring(?: boot)?|django|flask|fastapi)$/i },
   { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml)$/i },
-  { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|agile|scrum|kanban|pull requests?|salesforce deployments?|ci\/cd)$/i },
+  { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|pull requests?)$/i },
+  { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|ci\/cd|salesforce deployments?)$/i },
   { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing)$/i },
 ];
 const categoryOrder = new Map(skillCategories.map(({ label }, index) => [label.toLowerCase(), index]));
@@ -84,8 +121,9 @@ export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
     const key = comparison(jobKeywordSpellings(name)[0]);
     if (!key || seen.has(key)) return [];
     seen.add(key);
-    const category = skillCategories.find(({ matches }) => matches.test(name))?.label || resumeText(skill.category);
-    return [{ ...skill, name, ...(category ? { category } : {}) }];
+    const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
+    const category = resumeSkillCategory(skill.category) || skillCategories.find(({ matches }) => matches.test(technology))?.label;
+    return [{ ...skill, name, category }];
   });
 }
 

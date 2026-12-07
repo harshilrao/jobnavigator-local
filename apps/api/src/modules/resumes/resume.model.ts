@@ -1,3 +1,4 @@
+import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import mongoose, { type Document, type Model, type Schema } from 'mongoose';
 
 /** Resume template document */
@@ -163,6 +164,7 @@ export interface GeneratedDocumentDoc extends Document {
   status: GeneratedDocumentStatus;
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
   sourceFacts?: CanonicalResume;
+  confirmedCorrections?: ResumeFactCorrection[];
   templateId?: mongoose.Types.ObjectId;
   templateName?: string;
   gridFsFileId?: mongoose.Types.ObjectId; // For exported PDF/DOCX
@@ -236,6 +238,7 @@ const GeneratedDocumentSchema = new mongoose.Schema<GeneratedDocumentDoc>({
   status: { type: String, enum: ['draft', 'approved', 'exported'], default: 'draft' },
   canonicalContent: { type: mongoose.Schema.Types.Mixed, required: true },
   sourceFacts: { type: mongoose.Schema.Types.Mixed, select: false },
+  confirmedCorrections: { type: mongoose.Schema.Types.Mixed, select: false },
   templateId: { type: mongoose.Schema.Types.ObjectId, ref: 'ResumeTemplate' },
   templateName: { type: String },
   gridFsFileId: { type: mongoose.Schema.Types.ObjectId },
@@ -354,8 +357,13 @@ export const DEFAULT_RESUME_TEMPLATE = {
       {{#each education}}
       <article>
         <header>
-          <h3>{{#if (or degree fieldOfStudy)}}{{degree}}{{#if fieldOfStudy}}{{#if degree}}, {{/if}}{{fieldOfStudy}}{{/if}}{{else}}{{institution}}{{/if}}</h3>
-          <p class="meta">{{#if (or degree fieldOfStudy)}}{{institution}}{{#if institution}}{{#if (or location (or startDate endDate))}} · {{/if}}{{/if}}{{/if}}{{location}}{{#if (or startDate endDate)}}{{#if location}} · {{/if}}{{dateRange startDate endDate}}{{/if}}</p>
+          {{#if (or degree fieldOfStudy)}}
+          <h3>{{degree}}{{#if fieldOfStudy}}{{#if degree}}, {{/if}}{{fieldOfStudy}}{{/if}}</h3>
+          {{#if institution}}<p class="meta">{{institution}}</p>{{/if}}
+          {{else}}
+          <h3>{{institution}}</h3>
+          {{/if}}
+          {{#if (or location (or startDate endDate))}}<p class="meta">{{location}}{{#if (or startDate endDate)}}{{#if location}} · {{/if}}{{dateRange startDate endDate}}{{/if}}</p>{{/if}}
         </header>
         {{#if gpa}}<p class="detail">GPA: {{gpa}}</p>{{/if}}
         {{#if highlights}}<ul class="bullets">{{#each highlights}}<li>{{this}}</li>{{/each}}</ul>{{/if}}
@@ -463,6 +471,12 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         </ul>
       </section>
 
+      {{#if languages.length}}
+      <section class="sidebar-section">
+        <h2>Languages</h2>
+        <ul class="lang-list">{{#each languages}}<li>{{language}}{{#if proficiency}} ({{proficiency}}){{/if}}</li>{{/each}}</ul>
+      </section>
+      {{/if}}
     </aside>
 
     <!-- Main Content -->
@@ -539,9 +553,10 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
         <article class="entry">
           <header class="entry-header">
             <div>
-              <h3 class="degree">{{#if degree}}{{degree}}{{else}}{{institution}}{{/if}}</h3>
-              {{#if degree}}<p class="institution">{{institution}}{{#if fieldOfStudy}}, {{fieldOfStudy}}{{/if}}</p>
-              {{else}}{{#if fieldOfStudy}}<p class="institution">{{fieldOfStudy}}</p>{{/if}}{{/if}}
+              {{#if (or degree fieldOfStudy)}}
+              <h3 class="degree">{{degree}}{{#if fieldOfStudy}}{{#if degree}}, {{/if}}{{fieldOfStudy}}{{/if}}</h3>
+              {{#if institution}}<p class="institution">{{institution}}</p>{{/if}}
+              {{else}}<h3 class="degree">{{institution}}</h3>{{/if}}
             </div>
             {{#if (or startDate endDate)}}<span class="dates">{{dateRange startDate endDate}}</span>{{/if}}
           </header>

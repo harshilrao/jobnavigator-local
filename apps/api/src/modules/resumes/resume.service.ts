@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
-import { CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { z } from 'zod';
+import { reviewResumeFacts, type ResumeFactCorrection, CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE } from './resume.model';
 import { OriginalDocument } from '../documents/document.model';
 import { Job } from '../jobs/job.model';
@@ -12,7 +13,7 @@ import { SETTING_KEYS } from '../settings/settings.model';
 import { exportHtmlToPdf } from './pdfExport';
 import { ResumeIntegrityError, validateResume } from './resumeValidation';
 import { addTracerLinksToDocument } from './tracerLinks';
-import { resumeSectionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './tailor/sourceResumeFacts';
+import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './tailor/sourceResumeFacts';
 import { isGroundedRewrite } from './tailor/resumeRewritePolicy';
 import { resumeChanges } from './tailor/resumeChanges';
 
@@ -61,6 +62,7 @@ export interface GeneratedDocumentView {
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
+  originalText?: string;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -387,7 +389,7 @@ export async function getDefaultCoverLetterTemplate(ownerId: string): Promise<Co
 interface RawCanonicalResume {
   basics?: { name?: string | null; headline?: string | null; email?: string | null; phone?: string | null; location?: string | null; linkedin?: string | null; github?: string | null; website?: string | null; summary?: string | null };
   skills?: Array<{ name: string; category?: string | null; level?: string | null; evidence?: string | null }>;
-  experience?: Array<{ company: string; title: string; location?: string | null; startDate?: string | null; endDate?: string | null; current?: boolean | null; description?: string | null; highlights?: string[] | null; technologies?: string[] | null }>;
+  experience?: Array<{ company?: string | null; title: string; location?: string | null; startDate?: string | null; endDate?: string | null; current?: boolean | null; description?: string | null; highlights?: string[] | null; technologies?: string[] | null }>;
   education?: Array<{ institution: string; degree: string; fieldOfStudy?: string | null; location?: string | null; startDate?: string | null; endDate?: string | null; gpa?: string | null; highlights?: string[] | null }>;
   projects?: Array<{ name: string; description?: string | null; highlights?: string[] | null; technologies?: string[] | null; url?: string | null }>;
   certifications?: Array<{ name: string; issuer: string; date?: string | null; url?: string | null }>;
@@ -416,7 +418,7 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
     },
     skills: (resume.skills ?? []).map(s => ({ name: s.name, category: nullableToUndefined(s.category), level: nullableToUndefined(s.level) as any, evidence: nullableToUndefined(s.evidence) })),
     experience: (resume.experience ?? []).map(e => ({
-      company: e.company,
+      company: nullableToUndefined(e.company) ?? '',
       title: e.title,
       location: nullableToUndefined(e.location),
       startDate: nullableToUndefined(e.startDate) ?? '',
@@ -461,12 +463,11 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
 async function extractCanonicalResume(
   provider: AIProvider,
   resumeText: string,
-  jobDescription?: string,
-  matchReport?: MatchReportOutput
 ): Promise<CanonicalResume> {
   const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
 NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
-Copy employer names exactly and use individual skills instead of category headings. List technologies only for the role that used them.
+Copy full employer and school names exactly. Use one education entry per documented qualification and period. Put the school name only in institution. Use degree for the qualification and fieldOfStudy only for a specialization that is not already in the degree. Do not repeat the school or qualification in highlights.
+${resumeSkillExtractionInstructions}
 ${resumeSectionInstructions}
 If information is not present in the resume text, omit the field or use empty arrays.
 Return ONLY valid JSON matching the CanonicalResume schema.
@@ -487,17 +488,6 @@ Schema:
 ---
 ${resumeText}
 ---
-${jobDescription ? `JOB DESCRIPTION (for context on relevant skills):
----
-${jobDescription}
----
-` : ''}
-${matchReport ? `MATCH REPORT (for emphasis on matched skills):
----
-Fit: ${matchReport.fitSummary}
-Matched skills: ${matchReport.requiredSkills.filter(s => s.status === 'met').map(s => s.skill).join(', ')}
----
-` : ''}
 Extract the canonical resume JSON.`;
 
   const messages = [
@@ -506,7 +496,12 @@ Extract the canonical resume JSON.`;
   ];
 
   console.log('[API] Calling extractCanonicalResume (structuredChat)...');
-  const result = await provider.structuredChat(messages, CanonicalResumeSchema, { temperature: 0.1, maxTokens: 4000 });
+  const extractionSchema = CanonicalResumeSchema.extend({
+    experience: z.array(CanonicalResumeSchema.shape.experience.removeDefault().element.extend({
+      company: z.string().nullish().transform(value => value ?? ''),
+    })).default([]),
+  });
+  const result = await provider.structuredChat(messages, extractionSchema, { temperature: 0.1, maxTokens: 4000 });
   console.log('[API] extractCanonicalResume complete');
   const canonical = CanonicalResumeSchema.parse(applyCanonicalResumeDefaults(result));
   if (canonical.experience.some(role => role.company.trim() && !sourcePhrasePattern(role.company).test(resumeText))) {
@@ -526,7 +521,7 @@ async function tailorCanonicalResume(
 ): Promise<{ canonicalResume: CanonicalResume; changes: TailoredResumeResponse['changes']; warnings: string[] }> {
   const systemPrompt = `You are a career coach tailoring a resume for a specific job.
 You have a canonical resume (factual, extracted from the original) and a match report comparing it to the job description.
-Your task: propose edits to emphasize matched skills, add relevant keywords, and address gaps.
+Your task: rephrase the summary and work experience to emphasize documented qualifications. Leave the skills section as supplied.
 NEVER invent facts, degrees, dates, companies, or achievements.
 Only rephrase, reorder, emphasize, or suggest additions that the user must verify.
 Return JSON with the tailored canonicalResume, a changes array explaining each edit, and warnings.`;
@@ -753,7 +748,7 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
   if (canonical.projects && canonical.projects.length > 0) {
     addHeading('Projects', HeadingLevel.HEADING_2);
 
-    for (const proj of canonical.projects.map(resumeEntry)) {
+    for (const proj of canonical.projects.map(entry => resumeEntry(entry))) {
       children.push(new Paragraph({
         children: [new TextRun({ text: resumeText(proj.name), bold: true, size: 26 })],
         spacing: { before: 120, after: 40 },
@@ -787,17 +782,16 @@ async function exportCanonicalResumeToDocx(canonical: CanonicalResume, options: 
   if (canonical.education && canonical.education.length > 0) {
     addHeading('Education', HeadingLevel.HEADING_2);
 
-    for (const edu of canonical.education) {
+    for (const edu of normalizeResumeEducation(canonical.education)) {
+      const qualification = [edu.degree, edu.fieldOfStudy].map(resumeText).filter(Boolean).join(', ');
+      const institution = resumeText(edu.institution);
       children.push(new Paragraph({
-        children: [
-          new TextRun({ text: resumeText(edu.degree) || resumeText(edu.institution), bold: true, size: 26 }),
-          ...(resumeText(edu.degree) && resumeText(edu.institution) ? [new TextRun({ text: `, ${resumeText(edu.institution)}`, size: 24 })] : []),
-        ],
+        children: [new TextRun({ text: qualification || institution, bold: true, size: 26 })],
         spacing: { before: 120, after: 40 },
       }));
+      if (qualification && institution) addParagraph(institution, { spacingAfter: 40 });
 
       const eduMeta: string[] = [];
-      if (edu.fieldOfStudy) eduMeta.push(edu.fieldOfStudy);
       if (edu.location) eduMeta.push(edu.location);
       if (edu.startDate || edu.endDate) eduMeta.push([edu.startDate, edu.endDate].filter(Boolean).join(' – '));
       if (edu.gpa) eduMeta.push(`GPA: ${edu.gpa}`);
@@ -976,7 +970,7 @@ export async function tailorResume(
 
   // Extract canonical resume from original
   console.log('[API] Extracting canonical resume...');
-  const canonicalResume = await extractCanonicalResume(provider, originalText, job.description, matchReport);
+  const canonicalResume = await extractCanonicalResume(provider, originalText);
   console.log('[API] Canonical resume extracted');
 
   // Tailor it for the job
@@ -1061,6 +1055,7 @@ export async function tailorResume(
   return {
     canonicalResume: tailoredResume,
     originalCanonicalResume: canonicalResume,
+    originalText,
     htmlPreview,
     changes,
     warnings,
@@ -1072,16 +1067,23 @@ export async function tailorResume(
 
 /** Approve a draft and optionally save the resume content selected during review. */
 export async function approveGeneratedDocument(
-  ownerId: string, documentId: string, canonicalResume?: CanonicalResume,
+  ownerId: string, documentId: string, canonicalResume?: CanonicalResume, confirmedCorrections: ResumeFactCorrection[] = [],
 ): Promise<GeneratedDocumentView | null> {
+  let sourceFacts: CanonicalResume | undefined;
   if (canonicalResume) {
     const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts');
-    const { critical } = validateResume(canonicalResume, draft?.sourceFacts);
+    canonicalResume = { ...canonicalResume, education: normalizeResumeEducation(canonicalResume.education) };
+    if (draft?.sourceFacts) {
+      sourceFacts = { ...draft.sourceFacts, education: normalizeResumeEducation(draft.sourceFacts.education) };
+    }
+    const baseline = sourceFacts && reviewResumeFacts(sourceFacts, canonicalResume, confirmedCorrections).baseline;
+    const { critical } = validateResume(canonicalResume, baseline);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const doc = await GeneratedDocument.findOneAndUpdate(
     { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
-    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume } : {}) } },
+    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}),
+      ...(sourceFacts ? { sourceFacts } : {}) } },
     { new: true },
   );
   if (doc) return mapGeneratedDocument(doc);
@@ -1117,11 +1119,13 @@ export async function exportGeneratedDocument(
   documentId: string,
   options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts');
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts +confirmedCorrections');
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
   if (doc.type === 'resume') {
-    const { critical } = validateResume(doc.canonicalContent, doc.sourceFacts);
+    const resume = doc.canonicalContent as CanonicalResume;
+    const baseline = doc.sourceFacts && reviewResumeFacts(doc.sourceFacts, resume, doc.confirmedCorrections).baseline;
+    const { critical } = validateResume(resume, baseline);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const pageOptions = doc.type === 'resume' && !options.margins

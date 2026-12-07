@@ -1,13 +1,7 @@
 import { useMemo } from 'react';
 import { resumeKeywordEvidence, type JobKeywordCoverage } from '@jobnavigator/shared';
-import type { CanonicalResume, TailoredResumeResponse } from '../lib/api';
+import type { CanonicalResume } from '../lib/api';
 import type { ResumeWordingTopic } from './ResumeSectionSuggestions';
-
-interface StageDetailsProps {
-  stages: NonNullable<TailoredResumeResponse['stages']>;
-  reviewedResume?: CanonicalResume;
-  onDraftWording: (topic: ResumeWordingTopic) => void;
-}
 
 const keywordStates = [
   { name: 'Covered', classes: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' },
@@ -17,9 +11,9 @@ const keywordStates = [
 ] as const;
 const wordingButton = 'mt-1 inline-block text-sm font-semibold text-indigo-700 underline dark:text-indigo-300';
 
-function KeywordCoverage({
+export function ResumeKeywordCoverage({
   report, reviewedResume, onDraftWording,
-}: { report: JobKeywordCoverage; reviewedResume?: CanonicalResume; onDraftWording: StageDetailsProps['onDraftWording'] }) {
+}: { report: JobKeywordCoverage; reviewedResume?: CanonicalResume; onDraftWording?: (topic: ResumeWordingTopic) => void }) {
   const entries = useMemo(() => {
     if (!reviewedResume) return report.keywords;
     const evidence = resumeKeywordEvidence(reviewedResume, report.keywords.map(item => item.keyword));
@@ -60,7 +54,7 @@ function KeywordCoverage({
                       <th className="py-3 pr-3 font-medium text-slate-900 dark:text-slate-100" scope="row">
                         {keyword}
                         {priority && <span className="block text-xs font-normal text-slate-500">{priority}</span>}
-                        {!draft && <button type="button" className={wordingButton + ' block'} onClick={() => onDraftWording({ keyword })}>Draft wording</button>}
+                        {!draft && onDraftWording && <button type="button" className={wordingButton + ' block'} onClick={() => onDraftWording({ keyword })}>Draft wording</button>}
                       </th>
                       <td className="py-3 pr-3">
                         <span className={'inline-block rounded px-2 py-1 text-xs font-medium ' + status.classes}>
@@ -90,63 +84,5 @@ function KeywordCoverage({
         </p>
       )}
     </section>
-  );
-}
-
-export function StageDetails({ stages, reviewedResume, onDraftWording }: StageDetailsProps) {
-  return (
-    <div className="space-y-4">
-      {stages.keywordCoverage && <KeywordCoverage report={stages.keywordCoverage} reviewedResume={reviewedResume} onDraftWording={onDraftWording} />}
-      {(stages.analyze || stages.ats) && (
-        <details className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
-          <summary className="cursor-pointer font-semibold text-slate-900 dark:text-slate-50">
-            AI review of the generated draft
-          </summary>
-          <div className="mt-4 space-y-4 text-sm text-slate-600 dark:text-slate-400">
-            {stages.analyze?.analysis && <p>{stages.analyze.analysis}</p>}
-            {stages.analyze?.missingKeywords.map(({ keyword, reason }) => (
-              <p key={keyword}>{keyword} · {reason}{' '}
-                <button type="button" className={wordingButton} onClick={() => onDraftWording({ keyword, hint: reason })}>Draft wording</button>
-              </p>
-            ))}
-            {stages.ats && (
-              <>
-                <p>Scores are estimates from the generated draft. Keyword coverage updates as you edit.</p>
-                <dl className="grid grid-cols-3 gap-3">
-                  {[
-                    ['Format', stages.ats.formatScore],
-                    ['Job relevance', stages.ats.semanticScore],
-                    ['Overall estimate', stages.ats.overallScore],
-                  ].map(([label, score]) => (
-                    <div key={label} className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                      <dt>{label}</dt>
-                      <dd className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{score}/100</dd>
-                    </div>
-                  ))}
-                </dl>
-                {stages.ats.flags.length > 0 && (
-                  <ul className="list-disc space-y-1 pl-5">
-                    {stages.ats.flags.map((flag, index) => (
-                      <li key={index}>{flag.message} {flag.location && <span>({flag.location})</span>}{' '}
-                        <button type="button" className={wordingButton} onClick={() => onDraftWording({ hint: flag.message })}>Draft wording</button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {stages.ats.recommendations.length > 0 && (
-                  <ul className="list-disc space-y-1 pl-5">
-                    {stages.ats.recommendations.map((item, index) => (
-                      <li key={index}>{item}{' '}
-                        <button type="button" className={wordingButton} onClick={() => onDraftWording({ hint: item })}>Draft wording</button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            )}
-          </div>
-        </details>
-      )}
-    </div>
   );
 }
