@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { renderDocumentTemplate } from '@jobnavigator/shared';
 import { getOriginalDocumentFile, type CanonicalResume, type DocumentView } from '../lib/api';
 
-export function DocumentPreview({ html, title, height = 'h-[680px]' }: { html: string; title: string; height?: string }) {
+const previewHeight = 'h-[min(680px,68dvh)] sm:h-[680px]';
+
+export function DocumentPreview({ html, title, height = previewHeight }: { html: string; title: string; height?: string }) {
   return (
     <iframe
       srcDoc={html}
@@ -49,7 +51,7 @@ function UploadedResumePreview({ id, originalFilename, fallback }: UploadedResum
       </a>
       {file.isPdf ? (
         <iframe src={file.url} title={originalFilename} referrerPolicy="no-referrer"
-          className="block h-[680px] w-full rounded-lg border border-gray-200 bg-white dark:border-gray-700" />
+          className={`block ${previewHeight} w-full rounded-lg border border-gray-200 bg-white dark:border-gray-700`} />
       ) : <DocumentPreview html={fallback} title="Original resume text" />}
     </div>
   );
