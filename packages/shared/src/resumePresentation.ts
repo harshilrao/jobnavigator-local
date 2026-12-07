@@ -21,7 +21,9 @@ export function resumeSummary(value?: string | null): string {
       (_, start: string, verb: string) => start + verb[0].toUpperCase() + verb.slice(1).toLowerCase());
 }
 
-export function resumeEntry<T extends { description?: string | null; highlights: string[]; technologies?: string[] }>(entry: T, preserveHighlightPositions = false) {
+type ResumeEntry = { description?: string | null; highlights: string[]; technologies?: string[] };
+
+function formatResumeEntry<T extends ResumeEntry>(entry: T, preserveHighlightPositions = false) {
   const seen = new Set<string>();
   const highlights = entry.highlights.map(line => resumeText(line).replace(/^[-*•▪‣]\s+/, '')).map(line => {
     const key = resumeContributionKey(line);
@@ -48,15 +50,24 @@ export function resumeEntry<T extends { description?: string | null; highlights:
     terms.findIndex(other => comparison(jobKeywordSpellings(other)[0]) === comparison(jobKeywordSpellings(term)[0])) === index);
   const additionalTechnologies = technologies?.filter(term =>
     ![description, ...distinctHighlights].some(text => containsJobKeyword(text, term, true)));
-  return { ...entry, description, highlights: preserveHighlightPositions ? distinctHighlights : distinctHighlights.filter(Boolean),
-    additionalTechnologies, ...(technologies ? { technologies } : {}) };
+  return {
+    descriptionParts,
+    formatted: { ...entry, description, highlights: preserveHighlightPositions ? distinctHighlights : distinctHighlights.filter(Boolean),
+      additionalTechnologies, ...(technologies ? { technologies } : {}) },
+  };
 }
 
-export function resumeExperienceEntry<T extends { description?: string | null; highlights: string[]; technologies?: string[] }>(entry: T) {
-  const formatted = resumeEntry(entry);
-  const sentences = descriptionSentences(formatted.description).filter(Boolean);
-  if (formatted.highlights.length || sentences.length < 2) return formatted;
-  return { ...formatted, description: '', highlights: sentences };
+export function resumeEntry<T extends ResumeEntry>(entry: T, preserveHighlightPositions = false) {
+  return formatResumeEntry(entry, preserveHighlightPositions).formatted;
+}
+
+export function resumeExperienceEntry<T extends ResumeEntry>(entry: T) {
+  const { descriptionParts, formatted } = formatResumeEntry(entry);
+  const highlights = [...descriptionParts, ...formatted.highlights]
+    .map(line => line.replace(/^(?:[-*](?:\s+|$)|[•▪‣]\s*)/, '').replace(/[.!?;:,]+$/, '').trim())
+    .filter(Boolean)
+    .map(line => `${line}.`);
+  return { ...formatted, description: '', highlights };
 }
 
 export function parseResumeSectionWording(text: string) {

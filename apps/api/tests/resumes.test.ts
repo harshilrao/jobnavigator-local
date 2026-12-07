@@ -119,6 +119,19 @@ describe('Resume templates', () => {
         : ['Professional Summary', expect.stringMatching(/Experience$/), 'Projects', 'Skills', 'Education']);
   });
 
+  it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('renders work experience as bullets with full stops in $name', template => {
+    const [role] = sampleResume.experience;
+    const html = buildHtml(template, { ...sampleResume, experience: [
+      { ...role, description: 'Maintained internal tools.\nSupported monthly audits', highlights: ['• Built reports', 'Reviewed releases!', 'Filed notes.', ''] },
+      { ...role, title: 'Analyst', description: 'Reconciled quarterly invoices', highlights: [] },
+    ] });
+
+    for (const text of ['Maintained internal tools.', 'Supported monthly audits.', 'Built reports.',
+      'Reviewed releases.', 'Filed notes.', 'Reconciled quarterly invoices.']) {
+      expect(html).toContain(`<li>${text}</li>`);
+    }
+  });
+
   it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('renders repeated education once in $name', template => {
     const html = buildHtml(template, { ...sampleResume, education: [
       { institution: 'Example College', degree: 'Diploma in Computing, Example College', fieldOfStudy: 'Computing', endDate: '2023', highlights: ['Example College', 'Diploma in Computing'] },
