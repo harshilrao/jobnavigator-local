@@ -35,3 +35,11 @@ export function loadEnv(): Env {
 export function getEnv(): Env {
   return loadEnv();
 }
+
+export function getWebOrigins(): string[] {
+  const { NODE_ENV, WEB_ORIGIN } = getEnv();
+  const configuredOrigin = WEB_ORIGIN ?? 'http://localhost:5173';
+  return NODE_ENV === 'development'
+    ? [configuredOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173']
+    : [configuredOrigin];
+}

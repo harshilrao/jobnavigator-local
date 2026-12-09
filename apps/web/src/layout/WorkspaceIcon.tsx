@@ -2,6 +2,7 @@ const paths = {
   logo: 'M5 15V7a2 2 0 0 1 2-2h8M9 12V9h6m-3 10h7v-7m-8 4 8-8m-4 0h4v4',
   dashboard: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   search: 'm21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
+  profile: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2',
   jobs: 'M3 8h18v12H3zM8 8V4h8v4M3 13h18m-11 0v2h4v-2',
   applications: 'M7 5H4v16h16V5h-3M8 3h8v4H8zM8 12l2 2 4-4m-6 8h8',
   documents: 'M6 3h8l4 4v14H6zm7 0v5h5M9 12h6m-6 4h6',

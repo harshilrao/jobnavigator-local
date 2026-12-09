@@ -1422,6 +1422,43 @@ export interface ApplicantProfile {
   qaBank?: Array<{ question: string; answer: string }>;
 }
 
+export interface ResumeProfile {
+  details: import('@jobnavigator/shared').ResumeProfileDetails;
+  resume: CanonicalResume;
+  ready?: boolean;
+}
+
+export async function getResumeProfile(): Promise<ResumeProfile | null> {
+  const path = '/api/persona/resume-profile';
+  const version = sessionVersion;
+  try {
+    return await fetchJson(path);
+  } catch (error) {
+    const unavailable = error instanceof TypeError ||
+      (error instanceof ApiResponseError && [502, 503, 504].includes(error.status));
+    if (!unavailable || version !== sessionVersion) throw error;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    if (version !== sessionVersion) throw error;
+    return fetchJson(path);
+  }
+}
+
+export function saveResumeProfile(profile: ResumeProfile): Promise<ResumeProfile> {
+  return fetchJson('/api/persona/resume-profile', { method: 'PUT', body: JSON.stringify(profile) });
+}
+
+export function categorizeProfileSkills(text: string): Promise<{ skills: CanonicalResume['skills'] }> {
+  return fetchJson('/api/persona/resume-profile/skill-categories', { method: 'POST', body: JSON.stringify({ text }) });
+}
+
+export async function importResumeProfile(file: File): Promise<ResumeProfile> {
+  const data = new FormData();
+  data.append('file', file);
+  const response = await fetchWithSession('/api/persona/resume-profile/import', { method: 'POST', body: data });
+  await requireOk(response);
+  return response.json();
+}
+
 export function getApplicantProfile(): Promise<ApplicantProfile | null> {
   return fetchJson('/api/persona', undefined, getAuthToken());
 }

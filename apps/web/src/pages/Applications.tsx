@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApplicationDraftSchema, RecordedApplicationStatusSchema, type ApplicationDraft, type RecordedApplicationStatus } from '@jobnavigator/shared';
-import { ApplicantProfileForm } from '../components/ApplicantProfileForm';
 import { ApplicationAssist } from '../components/ApplicationAssist';
 import { GmailApplicationUpdates } from '../components/GmailApplicationUpdates';
 import { ApplicationStatusBadge } from '../components/ApplicationStatusBadge';
@@ -47,7 +46,7 @@ function ApplicationReview({ workspace, busy, save }: {
       <h2 className="font-semibold text-slate-950 dark:text-white">Application review</h2>
       {workspace.url && <a className="mt-2 block break-all text-sm text-indigo-700 underline dark:text-indigo-300" href={workspace.url}
         target="_blank" rel="noreferrer">{workspace.url}</a>}
-      <ApplicantProfileForm />
+      <Link to="/profile" className="mt-3 inline-block text-sm font-semibold text-indigo-700 dark:text-indigo-300">Edit profile and screening answers</Link>
       <form className="mt-4 space-y-4" onSubmit={event => {
         event.preventDefault();
         if (editable && !busy) save(draft);

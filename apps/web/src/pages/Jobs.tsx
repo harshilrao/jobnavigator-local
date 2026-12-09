@@ -282,13 +282,11 @@ export function Jobs() {
     };
     subscribe();
     const interval = setInterval(subscribe, 5000);
-    document.addEventListener('visibilitychange', refresh);
     window.addEventListener('online', refresh);
     return () => {
       controller.abort();
       clearInterval(interval);
       clearStream();
-      document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('online', refresh);
     };
   }, [subscribeToActiveSession, clearStream, fetchJobsInternal]);
@@ -720,7 +718,7 @@ export function Jobs() {
             <div className="workspace-dialog-body space-y-4 p-4">
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/30">
                 {selectedJob.description?.trim() && !selectedJob.isClosed && (
-                  <Link to={`/jobs/${selectedJob.id}/tailor${selectedResumeId ? `?resume=${selectedResumeId}` : ''}`}
+                  <Link to={`/jobs/${selectedJob.id}/tailor`}
                     className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
                     Tailor resume
                   </Link>

@@ -11,7 +11,7 @@ export const workspaceLinks = {
   discover: { label: 'Discover jobs', path: '/scrape', icon: 'search' },
   jobs: { label: 'Jobs', path: '/jobs', icon: 'jobs' },
   applications: { label: 'Applications', path: '/applications', icon: 'applications' },
-  documents: { label: 'My documents', path: '/documents', icon: 'documents' },
+  profile: { label: 'Profile', path: '/profile', icon: 'profile' },
   tailored: { label: 'Tailored documents', path: '/generated-documents', icon: 'generated' },
   settings: { label: 'Settings', path: '/settings', icon: 'settings' },
 } satisfies Record<string, { label: string; path: string; icon: WorkspaceIconName }>;
@@ -19,11 +19,11 @@ export const workspaceLinks = {
 const navigation = [
   {
     label: 'Workspace',
-    links: [workspaceLinks.dashboard, workspaceLinks.discover, workspaceLinks.jobs, workspaceLinks.applications],
+    links: [workspaceLinks.dashboard, workspaceLinks.discover, workspaceLinks.jobs, workspaceLinks.applications, workspaceLinks.profile],
   },
   {
     label: 'Documents',
-    links: [workspaceLinks.documents, workspaceLinks.tailored],
+    links: [workspaceLinks.tailored],
   },
 ];
 

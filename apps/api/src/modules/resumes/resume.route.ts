@@ -521,11 +521,10 @@ router.get('/revisions/:resumeId', (async (_req, res) => {
  * Launch background resume tailoring (returns runId immediately, 202)
  */
 const tailorAsyncSchema = z.object({
-  baseResumeId: z.union([objectId, z.literal('persona')]),
+  baseResumeId: z.literal('persona').default('persona'),
   jobId: objectId.optional(),
   jdText: z.string().trim().min(1).optional(),
   templateId: objectId.optional(),
-  matchReportId: objectId.optional(),
   instructions: z.string().trim().max(4000).optional(),
 }).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' });
 

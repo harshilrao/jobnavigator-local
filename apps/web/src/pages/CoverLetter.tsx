@@ -8,6 +8,7 @@ import {
   getAuthToken,
   getCoverLetterResult,
   getDocuments,
+  getResumeProfile,
   getJob,
   getJobMatches,
   listCoverLetterTemplates,
@@ -65,7 +66,8 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
       listGeneratedDocuments(jobId),
       listCoverLetterTemplates(),
       getJobMatches(jobId).catch(() => ({ matches: [] })),
-    ]).then(([selectedJob, originals, generated, layouts, matches]) => {
+      getResumeProfile(),
+    ]).then(([selectedJob, originals, generated, layouts, matches, profile]) => {
       if (!active) return;
       const approvedResumes = generated.flatMap((doc): ResumeOption[] => {
         const resume = doc.canonicalContent;
@@ -76,7 +78,8 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
       const uploaded = originals
         .filter(doc => doc.documentType === 'resume' && doc.textExtractionStatus === 'complete')
         .map(doc => ({ id: doc.id, originalId: doc.id, label: doc.originalFilename }));
-      const options = [...approvedResumes, ...uploaded];
+      const profileOptions = profile?.ready ? [{ id: 'persona', originalId: 'persona', label: 'Profile' }] : [];
+      const options = [...approvedResumes, ...profileOptions, ...uploaded];
       const selected = options.find(option => option.id === requestedResume) ?? options[0];
       const availableReports = matches.matches.filter(report => report.status === 'complete');
       setJob(selectedJob);
@@ -184,7 +187,7 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200">{error}</p>}
       {loading && <p role="status" className="layer-panel p-5 text-sm">Loading cover letter options…</p>}
       {!loading && job && !resumes.length && (
-        <p className="layer-panel p-5 text-sm">Upload a readable resume in <Link to="/documents" className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400">Documents</Link> to generate a cover letter.</p>
+        <p className="layer-panel p-5 text-sm">Save your <Link to="/profile" className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400">Profile</Link> to generate a cover letter.</p>
       )}
 
       {!loading && job && resumes.length > 0 && (

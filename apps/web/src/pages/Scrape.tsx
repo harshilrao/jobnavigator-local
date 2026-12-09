@@ -314,14 +314,12 @@ export function Scrape() {
     const interval = setInterval(() => {
       if (!status || status === 'queued' || status === 'running' || status === 'paused') void refresh();
     }, POLL_INTERVAL_MS);
-    document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('pageshow', onReturn);
     window.addEventListener('online', onReturn);
     return () => {
       controller.abort();
       stream?.close();
       clearInterval(interval);
-      document.removeEventListener('visibilitychange', onReturn);
       window.removeEventListener('pageshow', onReturn);
       window.removeEventListener('online', onReturn);
     };

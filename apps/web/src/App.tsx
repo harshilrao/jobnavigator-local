@@ -5,7 +5,7 @@ import { MobileNavigation } from '@/layout/MobileNavigation';
 import { TopBar, type Theme } from '@/layout/TopBar';
 import { Dashboard } from '@/pages/Dashboard';
 import { Jobs } from '@/pages/Jobs';
-import { Documents } from '@/pages/Documents';
+import { Profile } from '@/pages/Profile';
 import { Settings } from '@/pages/Settings';
 import { Login } from '@/pages/Login';
 import { Scrape } from '@/pages/Scrape';
@@ -128,13 +128,14 @@ export function App() {
               />
               <Route path="/searches" element={<Navigate to="/scrape" replace />} />
               <Route
-                path="/documents"
+                path="/profile"
                 element={
                   <ProtectedRoute>
-                    <Documents />
+                    <Profile />
                   </ProtectedRoute>
                 }
               />
+              <Route path="/documents" element={<Navigate to="/profile" replace />} />
               <Route
                 path="/settings"
                 element={

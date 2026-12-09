@@ -54,14 +54,11 @@ it('finalizes sections in order, generates wording for the active section, and a
       '<section><h2>Languages</h2>{{#each languages}}<p>{{language}}</p>{{/each}}</section></main>',
     ].join(''), cssTemplate: '',
   };
-  const wordType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   vi.spyOn(api, 'getJob').mockResolvedValue({ id: 'job', title: 'Developer', companyName: 'Westline', description: 'Build dashboards with TypeScript.' } as api.JobView);
-  vi.spyOn(api, 'getDocuments').mockResolvedValue([{
-    id: 'uploaded', ownerId: 'owner', originalFilename: 'resume.docx', mimeType: wordType,
-    documentType: 'resume', textExtractionStatus: 'complete', size: 100, checksum: '', createdAt: '',
-  }]);
-  const originalFile = vi.spyOn(api, 'getOriginalDocumentFile').mockResolvedValue(new Blob(['original'], { type: wordType }));
-  vi.spyOn(api, 'getJobMatches').mockResolvedValue({ matches: [] });
+  vi.spyOn(api, 'getResumeProfile').mockResolvedValue({
+    ready: true, resume: original,
+    details: { firstName: 'Morgan', lastName: 'Chen', city: '', region: '', country: '', streetAddress: '' },
+  });
   vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
   vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
   const launch = vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
@@ -116,6 +113,7 @@ it('finalizes sections in order, generates wording for the active section, and a
   await screen.findByText('Connection lost. Reconnecting…');
   fireEvent(window, new Event('online'));
   expect(launch).toHaveBeenCalledTimes(1);
+  expect(launch).toHaveBeenCalledWith(expect.objectContaining({ baseResumeId: 'persona', jobId: 'job' }));
   const overlay = (name: string) => within(screen.getByRole('region', { name }));
   const finalize = () => fireEvent.click(screen.getByRole('button', { name: /^Finalize section/ }));
   const editSection = () => fireEvent.click(screen.getByText('Edit section', { selector: 'summary' }));
@@ -285,9 +283,7 @@ it('finalizes sections in order, generates wording for the active section, and a
   expect(approvedHtml).not.toContain('data-resume-');
   expect(approvedHtml).not.toContain('Validated records');
   fireEvent.click(screen.getByText('Compare with original or revision', { selector: 'summary' }));
-  await screen.findByRole('link', { name: 'Download resume.docx' });
-  expect(screen.getByTitle('Original resume text').getAttribute('srcdoc')).toContain('Checked invoices.');
-  expect(originalFile).toHaveBeenCalledWith('uploaded', 'preview');
+  expect((await screen.findByTitle('Source resume')).getAttribute('srcdoc')).toContain('Checked invoices.');
   expect(approve).toHaveBeenCalledWith('draft', expect.objectContaining({
     basics: expect.objectContaining({ summary: 'Developed internal dashboards.' }),
     languages: original.languages,

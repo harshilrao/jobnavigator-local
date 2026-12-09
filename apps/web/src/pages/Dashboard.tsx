@@ -17,7 +17,7 @@ const closedStages = new Set<ApplicationView['status']>(['accepted', 'rejected',
 
 const workflow: { icon: WorkspaceIconName; title: string; path: string; description: string }[] = [
   { icon: 'search', title: 'Discover jobs', path: '/scrape', description: 'Search across boards and find roles worth reviewing.' },
-  { icon: 'documents', title: 'Add your base resume', path: '/documents', description: 'Upload the resume you want to tailor for each role.' },
+  { icon: 'profile', title: 'Set up your profile', path: '/profile', description: 'Import a resume or enter the details you want to tailor for each role.' },
   { icon: 'jobs', title: 'Review a posting', path: '/jobs', description: 'Choose a role and tailor your resume to its requirements.' },
 ];
 

@@ -11,7 +11,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/config/auth';
 import { connectDB, closeDB } from '../src/config/mongodb';
-import { MatchReport } from '../src/modules/ai/ai.model';
 import { extractText } from '../src/modules/documents/document.service';
 import { DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLATE, ResumeTemplate } from '../src/modules/resumes/resume.model';
 import { exportHtmlToPdf, shutdownBrowserPool } from '../src/modules/resumes/pdfExport';
@@ -243,15 +242,15 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     vi.unstubAllEnvs();
   });
 
-  const request = (path: string, body?: unknown, bearer = token) => fetch(`${base}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
+  const request = (path: string, body?: unknown, bearer = token, method = body === undefined ? 'GET' : 'POST') => fetch(`${base}${path}`, {
+    method,
     headers: { Authorization: `Bearer ${bearer}`, ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) },
     body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
   });
 
-  async function poll(runId: string) {
+  async function poll(runId: string, bearer = token) {
     for (let attempt = 0; attempt < 100; attempt++) {
-      const response = await request(`/api/resumes/tailor/result/${runId}`);
+      const response = await request(`/api/resumes/tailor/result/${runId}`, undefined, bearer);
       expect(response.status).toBe(200);
       const result: { status: string; error?: string; result: TailoredResumeResponse } = await response.json();
       if (result.status === 'completed' || result.status === 'failed') return result;
@@ -276,9 +275,14 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     upload.set('file', new Blob([new Uint8Array(original)], {
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     }), 'resume.docx');
-    const uploaded = await request('/api/documents/upload?type=resume', upload);
-    expect(uploaded.status).toBe(201);
-    const { id: baseResumeId } = await uploaded.json();
+    replies.push({ ...sampleResume, skills: [{ name: 'Programming Languages', level: 'advanced' }], experience: [
+      { ...sampleResume.experience[0], company: undefined, technologies: ['Kubernetes'] },
+    ] });
+    const imported = await request('/api/persona/resume-profile/import', upload);
+    expect(imported.status).toBe(200);
+    expect(await (await request('/api/persona/resume-profile')).json()).toBeNull();
+    const savedProfile = await request('/api/persona/resume-profile', await imported.json(), token, 'PUT');
+    expect(savedProfile.status).toBe(200);
 
     const createdJob = await request('/api/jobs', {
       title: 'Software Engineer',
@@ -286,11 +290,6 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     });
     expect(createdJob.status).toBe(201);
     const { job: { id: jobId } } = await createdJob.json();
-    const match = await MatchReport.create({
-      ownerId, jobId, resumeId: baseResumeId, provider: 'ollama', modelName: 'test', promptVersion: 'test',
-      matchScore: 80, matchReport: { fitSummary: 'Focus on dashboards' }, resumeChecksum: 'resume', jdChecksum: 'job',
-      status: 'complete', generatedAt: new Date(),
-    });
     const templates = await request('/api/resumes/templates/resume');
     expect((await templates.json()).map((template: { name: string }) => template.name)).toEqual([DEFAULT_RESUME_TEMPLATE.name]);
     const { htmlTemplate, cssTemplate } = PROFESSIONAL_RESUME_TEMPLATE;
@@ -303,9 +302,6 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const rewritten = 'Developed dashboards for the support team.';
     const corrected = 'Developed support team dashboards.';
     replies.push(
-      { ...sampleResume, skills: [{ name: 'Programming Languages', level: 'advanced' }], experience: [
-        { ...sampleResume.experience[0], company: undefined, technologies: ['Kubernetes'] },
-      ] },
       { fitScore: 8, missingKeywords: [], analysis: 'Relevant experience' },
       { summary: 'Developer with dashboard experience.', experience: [{ bullets: [rewritten], description: 'Migrated to Kubernetes and reduced costs by 30%.' }],
         skills: { Frontend: ['TypeScript', 'PostgreSQL', 'Unsupported Skill'] } },
@@ -318,7 +314,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       { formatScore: 75, keywordScore: 80, semanticScore: 90, flags: [] },
     );
     const response = await request('/api/resumes/tailor/async', {
-      baseResumeId, jobId, templateId, matchReportId: match.id, instructions: 'Emphasize internal tooling.',
+      baseResumeId: 'persona', jobId, templateId, instructions: 'Emphasize internal tooling.',
     });
     expect(response.status).toBe(202);
     const { runId } = await response.json();
@@ -326,7 +322,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(finished.error).toBeUndefined();
     const result = finished.result;
     expect((await poll(runId)).result.generatedDocumentId).toBe(result.generatedDocumentId);
-    expect(prompts.some(prompt => prompt.includes('Emphasize internal tooling.') && prompt.includes('Focus on dashboards'))).toBe(true);
+    expect(prompts.some(prompt => prompt.includes('Emphasize internal tooling.'))).toBe(true);
     expect(result.originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
     expect(result.canonicalResume.experience[0].highlights).toEqual([corrected]);
     const skills = [{ name: 'TypeScript', category: 'Programming Languages' }, { name: 'SQLite', category: 'Databases' }];
@@ -489,21 +485,21 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(await (await request(`${path}/export`, { format: 'html' })).text()).toContain('Morgan Chen');
   });
   it('returns a failed run consistently and allows a retry with identical input', async () => {
-    const payload = { baseResumeId: new Types.ObjectId().toString(), jdText: 'Build accessible dashboards.' };
-    const startRun = () => request('/api/resumes/tailor/async', payload);
+    const payload = { baseResumeId: 'persona', jdText: 'Build accessible dashboards.' };
+    const startRun = () => request('/api/resumes/tailor/async', payload, otherToken);
     const response = await startRun();
     expect(response.status).toBe(202);
     const { runId } = await response.json();
-    const failure = await poll(runId);
+    const failure = await poll(runId, otherToken);
     expect(failure.status).toBe('failed');
-    expect(failure.error).toBe('Base resume not found');
-    expect(await poll(runId)).toEqual(failure);
+    expect(failure.error).toBe('Save your Profile before tailoring a resume.');
+    expect(await poll(runId, otherToken)).toEqual(failure);
 
     const retry = await startRun();
     expect(retry.status).toBe(202);
     const next = await retry.json();
     expect(next.runId).not.toBe(runId);
-    expect((await poll(next.runId)).status).toBe('failed');
+    expect((await poll(next.runId, otherToken)).status).toBe('failed');
   });
 
 });

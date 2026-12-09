@@ -1,60 +1,53 @@
-import { useState } from 'react';
-import { getApplicantProfile, saveApplicantProfile, type ApplicantProfile } from '../lib/api';
+import { useMemo, useState } from 'react';
+import { getApplicantProfile, saveApplicantProfile } from '../lib/api';
+import { useAutosave } from '../lib/useAutosave';
+
+type ScreeningAnswer = { id: number; question: string; answer: string };
 
 export function ApplicantProfileForm() {
-  const [profile, setProfile] = useState<ApplicantProfile>();
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('');
-  const [failed, setFailed] = useState(false);
-  const [questions, setQuestions] = useState<Array<{ id: number; question: string; answer: string }>>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [questions, setQuestions] = useState<ScreeningAnswer[]>([]);
+  const [loadedQuestions, setLoadedQuestions] = useState<ScreeningAnswer[]>();
   const [nextId, setNextId] = useState(0);
 
   const load = async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const data = await getApplicantProfile();
-      setProfile(data ?? {});
-      setQuestions((data?.qaBank ?? []).map((answer, id) => ({ id, ...answer })));
-      setNextId(data?.qaBank?.length ?? 0);
-      setMessage('');
-      setFailed(false);
+      const loaded = (data?.qaBank ?? []).map((answer, id) => ({ id, ...answer }));
+      setQuestions(loaded);
+      setLoadedQuestions(loaded);
+      setNextId(loaded.length);
     } catch {
-      setMessage('Could not load your profile.');
-      setFailed(true);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   };
 
-  const save = async () => {
-    if (!profile) return;
-    setLoading(true);
-    try {
-      await saveApplicantProfile({ fullName: profile.fullName, email: profile.email, phone: profile.phone, qaBank: questions.map(({ question, answer }) => ({ question: question.trim(), answer: answer.trim() })) });
-      setMessage('Profile saved.');
-      setFailed(false);
-    } catch {
-      setMessage('Could not save your profile.');
-      setFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const draft = useMemo(() => loadedQuestions && questions !== loadedQuestions ? {
+    qaBank: questions.map(({ question, answer }) => ({ question: question.trim(), answer: answer.trim() })),
+  } : null, [questions, loadedQuestions]);
+  const incomplete = draft?.qaBank.some(({ question, answer }) => !question || !answer) ?? false;
+  const autosave = useAutosave(incomplete ? null : draft, saveApplicantProfile, { hasUnappliedChanges: incomplete });
+  const saveStatus = autosave.saving ? 'Saving answers…'
+    : autosave.failed ? 'Could not save your answers. Select Save answers to retry.'
+    : incomplete ? 'Complete each question and answer to save.'
+    : autosave.pending ? 'Answer changes waiting to save…'
+    : autosave.saved ? 'Answers saved.'
+    : 'Screening answers save automatically.';
 
   const field = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950';
-  const contacts = [['fullName', 'Full name', 'text'], ['email', 'Email', 'email'], ['phone', 'Phone', 'tel']] as const;
   return (
     <details className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800"
-      onToggle={event => { if (event.currentTarget.open && !profile && !loading) void load(); }}>
-      <summary className="cursor-pointer text-sm font-semibold text-indigo-700 dark:text-indigo-300">Application profile and screening answers</summary>
-      {profile && (
-        <form className="mt-3 space-y-3" onSubmit={event => { event.preventDefault(); void save(); }}>
-          <p className="text-sm text-slate-600 dark:text-slate-400">Review your contact details and saved answers before entering them on the employer site.</p>
-          {contacts.map(([key, label, type]) => (
-            <label key={key} className="block text-sm">{label}
-              <input className={field} type={type} maxLength={160} value={profile[key] ?? ''} onChange={event => setProfile({ ...profile, [key]: event.target.value })} />
-            </label>
-          ))}
+      onToggle={event => { if (event.currentTarget.open && !loadedQuestions && !loading) void load(); }}>
+      <summary className="workspace-touch-target cursor-pointer py-2 text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+        Saved screening answers
+      </summary>
+      {loadedQuestions && (
+        <form className="mt-3 space-y-3" onSubmit={event => { event.preventDefault(); autosave.saveNow(); }}>
           {questions.map((entry, index) => (
             <fieldset key={entry.id} className="grid gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
               <legend className="px-1 text-xs font-medium">Saved answer {index + 1}</legend>
@@ -70,11 +63,14 @@ export function ApplicantProfileForm() {
               setQuestions(all => [...all, { id: nextId, question: '', answer: '' }]);
               setNextId(nextId + 1);
             }}>Add screening answer</button>
-            <button type="submit" disabled={loading} className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save profile</button>
+            <button type="submit" disabled={autosave.saving || !autosave.pending} className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+              Save answers
+            </button>
           </div>
+          <p role={autosave.failed ? 'alert' : 'status'} className="text-sm">{saveStatus}</p>
         </form>
       )}
-      {message && <p role={failed ? 'alert' : 'status'} className="mt-2 text-sm">{message}</p>}
+      {loadFailed && <p role="alert" className="mt-2 text-sm">Could not load your screening answers.</p>}
     </details>
   );
 }
