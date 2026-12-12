@@ -2,7 +2,7 @@ import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@job
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://localhost:3000';
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
 type SessionUser = { id: string; email: string };
 type Session = { accessToken: string; user: SessionUser };

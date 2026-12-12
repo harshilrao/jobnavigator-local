@@ -70,7 +70,7 @@ describe('Browser session', () => {
 
     expect(getAuthToken()).toBeNull();
     expect(getCurrentUser()).toBeNull();
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname))
+    expect(fetchMock.mock.calls.map(([url]) => url))
       .toEqual(['/api/applications', '/api/auth/refresh', '/api/auth/logout']);
   });
 });

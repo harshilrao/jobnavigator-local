@@ -35,3 +35,12 @@ export function loadEnv(): Env {
 export function getEnv(): Env {
   return loadEnv();
 }
+
+export function getWebOrigins(env = getEnv()): string[] {
+  const localhost = 'http://localhost:5173';
+  const webOrigin = env.WEB_ORIGIN ?? localhost;
+  if (env.NODE_ENV === 'development' && webOrigin !== localhost) {
+    return [webOrigin, localhost];
+  }
+  return [webOrigin];
+}
