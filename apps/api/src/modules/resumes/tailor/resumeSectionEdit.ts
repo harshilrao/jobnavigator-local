@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { containsJobKeyword, findJobKeywords, parseResumeSectionWording, resumeContributionKey, resumeText } from '@jobnavigator/shared';
 import { callLLMWithJson, getLLMConfig } from '../../ai/llm/llmClient';
-import { isFaithfulResumeEdit } from './resumeRewritePolicy';
+import { isFaithfulResumeEdit, summaryInstructions } from './resumeRewritePolicy';
 
 const text = (limit: number) => z.string().trim().max(limit);
 export const resumeSectionEditSchema = z.object({
@@ -36,6 +36,7 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
     {
       role: 'system',
       content: [
+        input.kind === 'summary' ? summaryInstructions : '',
         'Edit only the requested resume field. Use natural, concise English and correct grammar. Remove repeated sentences, combine overlapping points and vary repeated opening verbs where that reads naturally.',
         'When rewriting existing wording, preserve its meaning and do not reintroduce omitted claims. Keep each distinct accomplishment, relevant technical terms, scope, negations, tools and metrics. Existing wording is enough for a copy edit even when it has no metrics or keywords.',
         'Use original as the wording to edit. Use facts as applicant-provided notes when present, or evidence as supporting resume details. Draw factual claims only from those sources.',

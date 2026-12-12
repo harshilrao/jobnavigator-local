@@ -73,6 +73,5 @@ export function validateResume(value: unknown, source?: CanonicalResume) {
   }
   const skillKeys = resume.skills.map(skill => normalize(jobKeywordSpellings(skill.name)[0]));
   if (new Set(skillKeys).size < skillKeys.length) warnings.push('Merge duplicate skills and equivalent abbreviations.');
-  if (/\b(?:I|my|mine|me)\b/.test(resume.basics.summary ?? '')) warnings.push('Rewrite the professional summary without first-person pronouns.');
   return { critical, warnings };
 }

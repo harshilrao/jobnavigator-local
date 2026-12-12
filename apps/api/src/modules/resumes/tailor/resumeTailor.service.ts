@@ -15,7 +15,7 @@ import {
   auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
-import { isGroundedRewrite } from './resumeRewritePolicy';
+import { isGroundedRewrite, summaryInstructions } from './resumeRewritePolicy';
 import { resumeChanges } from './resumeChanges';
 import { validateResume } from '../resumeValidation';
 import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './sourceResumeFacts';
@@ -177,9 +177,9 @@ function applyTailoredOutput(
   requiredKeywords?: string[],
 ) {
   let blockedEdits = 0;
-  const keepGrounded = (source: string | null | undefined, proposed: string | null | undefined, evidence: string[]) => {
+  const keepGrounded = (source: string | null | undefined, proposed: string | null | undefined, evidence: string[], field: 'entry' | 'summary' = 'entry') => {
     if (!proposed || source === proposed) return source;
-    if (isGroundedRewrite(source ?? '', proposed, jobKeywords, evidence, originalText)) return proposed;
+    if (isGroundedRewrite(source ?? '', proposed, jobKeywords, evidence, originalText, field)) return proposed;
     blockedEdits += 1;
     return source;
   };
@@ -221,12 +221,12 @@ function applyTailoredOutput(
     : baseResume.skills;
   const summaryEvidence = [
     ...baseResume.skills.map(skill => skill.name),
-    ...baseResume.experience.flatMap(role => [role.title, role.description ?? '', ...role.highlights, ...role.technologies]),
+    ...baseResume.experience.flatMap(role => [role.title, role.company, role.description ?? '', ...role.highlights, ...role.technologies]),
     ...baseResume.projects.flatMap(project => [project.description ?? '', ...project.highlights, ...project.technologies]),
   ];
-  const summary = keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence);
+  const summary = keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence, 'summary');
   const conciseSummary = summary && summary.trim().split(/\s+/).length <= 55 &&
-    !/\b(?:I|me|my|mine|we|our|you|your)\b/i.test(summary) && !/(?:^|[.!?]\s+)hands-on experience\b/i.test(summary);
+    !/\b(?:we|our|you|your)\b/i.test(summary) && !/(?:^|[.!?]\s+)hands-on experience\b/i.test(summary);
   const resume: CanonicalResume = {
     ...baseResume,
     basics: {
@@ -277,7 +277,7 @@ async function correctResume(
   const issues = actionable(scan).map(flag => `- ${flag.type}: ${flag.message} (${flag.location})`).join('\n');
   const prompt = await getStagePrompt(ownerId, 'ats_correction');
   const response = await callLLMWithJson(
-    buildStageMessages(current, jdText, prompt.replace('{{issues}}', () => issues) + '\n' + keywordInstructions),
+    buildStageMessages(current, jdText, prompt.replace('{{issues}}', () => issues) + '\n' + summaryInstructions + '\n' + keywordInstructions),
     config,
     { temperature: 0.1, maxTokens: 4000, schema: correctionSchema },
   );
@@ -356,7 +356,7 @@ function parseResume(data: unknown) {
   }
 }
 
-const rewriteInstructions = `Keep source roles, projects and their order. Copy employer names, role titles and project names exactly. Preserve distinct facts and documented metrics. Write a concise professional summary in complete sentences without first-person pronouns. State every contribution once per entry. A description is optional and only provides context missing from the bullets. Leave it empty if it repeats an accomplishment. Each bullet must describe a different action, scope or outcome. A synonym or paraphrase of another line is a duplicate. Never fill space with a repeated claim or repeat a contribution verbatim across sections. Return only documented responsibilities, outcomes, qualifications and tools.`;
+const rewriteInstructions = `Keep source roles, projects and their order. Copy employer names, role titles and project names exactly. Preserve distinct facts and documented metrics. ${summaryInstructions} Start bullets with concrete verbs. Explain what changed and how, using outcomes only where documented. Vary sentence structure. State every contribution once per entry. A description is optional and only provides context missing from the bullets. Leave it empty if it repeats an accomplishment. Each bullet must describe a different action, scope or outcome. A synonym or paraphrase of another line is a duplicate. Never fill space with a repeated claim or repeat a contribution verbatim across sections. Return only documented responsibilities, outcomes, qualifications and tools.`;
 const keywordInstructions = `Use job posting terminology only when equivalent to documented facts. Use supported keywords naturally where each mention adds distinct evidence. Avoid keyword stuffing and repeated wording. Treat unsupported mandatory terms as skill gaps.`;
 
 async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResumeResponse> {

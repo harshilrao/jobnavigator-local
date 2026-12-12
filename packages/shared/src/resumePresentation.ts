@@ -15,10 +15,8 @@ const contributionWords = (text: string) => (comparison(text).match(/[\p{L}\p{N}
   .filter(word => !overlapStopWords.has(word));
 
 export function resumeSummary(value?: string | null): string {
-  return resumeText(value)
-    .replace(/(^|[.!?]\s+)I bring\s+/gi, '$1')
-    .replace(/(^|[.!?]\s+)I (earned|developed|built|supported|led|worked|managed|designed)\b/gi,
-      (_, start: string, verb: string) => start + verb[0].toUpperCase() + verb.slice(1).toLowerCase());
+  // Keep reviewed sentences intact in the editor, preview and exported files.
+  return resumeText(value);
 }
 
 type ResumeEntry = { description?: string | null; highlights: string[]; technologies?: string[] };

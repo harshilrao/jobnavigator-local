@@ -13,9 +13,9 @@ import { signAccessToken } from '../src/config/auth';
 import { connectDB, closeDB } from '../src/config/mongodb';
 import { MatchReport } from '../src/modules/ai/ai.model';
 import { extractText } from '../src/modules/documents/document.service';
-import { DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLATE, ResumeTemplate } from '../src/modules/resumes/resume.model';
+import { TECHNICAL_RESUME_TEMPLATE, DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLATE, ResumeTemplate } from '../src/modules/resumes/resume.model';
 import { exportHtmlToPdf, shutdownBrowserPool } from '../src/modules/resumes/pdfExport';
-import { buildHtml, type TailoredResumeResponse } from '../src/modules/resumes/resume.service';
+import { buildHtml, exportCanonicalResumeToDocx, type TailoredResumeResponse } from '../src/modules/resumes/resume.service';
 import { setSetting } from '../src/modules/settings/settings.service';
 
 it('extracts Word contact headers, labelled links and line breaks with the original text', async () => {
@@ -67,6 +67,22 @@ const sampleResume = {
 };
 
 describe('Resume templates', () => {
+  it('keeps the reviewed voice, headline and experience in Technical HTML and Word exports', async () => {
+    const summary = 'I built dashboards for the support team. I worked with TypeScript.';
+    const resume = { ...sampleResume, basics: { ...sampleResume.basics, headline: 'Software Developer', summary } };
+    const html = buildHtml(TECHNICAL_RESUME_TEMPLATE, resume);
+    expect(html).toContain('#00675e');
+    expect(html).toContain('class="headline">Software Developer');
+    const buffer = await exportCanonicalResumeToDocx(resume, {}, TECHNICAL_RESUME_TEMPLATE.name);
+    const { value } = await mammoth.extractRawText({ buffer });
+    for (const text of [html, value]) {
+      expect(text).toContain(summary);
+      expect(text.indexOf('Technical Skills')).toBeGreaterThan(text.indexOf(summary));
+      expect(text.indexOf('Work Experience')).toBeGreaterThan(text.indexOf('Technical Skills'));
+      expect(text).toContain('Built dashboards for the support team.');
+    }
+  });
+
   it.each([DEFAULT_RESUME_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE])('cleans repeated resume wording and groups technical skills in $name', template => {
     const html = buildHtml(template, {
       ...sampleResume,
@@ -91,7 +107,7 @@ describe('Resume templates', () => {
       'Development Practices:</strong> Agile',
     ];
     groups.forEach((group, index) => expect(html.indexOf(group)).toBeGreaterThan(index ? html.indexOf(groups[index - 1]) : -1));
-    expect(html).toContain('Salesforce experience. Earned a diploma.');
+    expect(html).toContain('I bring Salesforce experience. I earned a diploma.');
     expect(html).not.toContain('#x20;');
   });
 
@@ -158,8 +174,8 @@ describe('Resume templates', () => {
   });
 
   const browser = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
-  it.runIf(existsSync(browser))('exports one selectable Letter page and extracts annotation-only links in order', async () => {
-    const html = buildHtml(DEFAULT_RESUME_TEMPLATE, {
+  it.runIf(existsSync(browser)).each([DEFAULT_RESUME_TEMPLATE, TECHNICAL_RESUME_TEMPLATE])('exports one selectable Letter page with ordered links in $name', async template => {
+    const html = buildHtml(template, {
       ...sampleResume,
       basics: { ...sampleResume.basics, headline: 'Full Stack Developer', github: 'https://github.com/example' },
       education: ['First College', 'Second College', 'Third College'].map(institution => ({
@@ -179,7 +195,7 @@ describe('Resume templates', () => {
         'Achievements and Recognition', 'Smart India Hackathon recognition'];
       let cursor = -1;
       for (const phrase of expectedOrder) {
-        const next = extracted.indexOf(phrase, cursor + 1);
+        const next = extracted.toLowerCase().indexOf(phrase.toLowerCase(), cursor + 1);
         expect(next, phrase).toBeGreaterThan(cursor);
         cursor = next;
       }
@@ -292,7 +308,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       status: 'complete', generatedAt: new Date(),
     });
     const templates = await request('/api/resumes/templates/resume');
-    expect((await templates.json()).map((template: { name: string }) => template.name)).toEqual([DEFAULT_RESUME_TEMPLATE.name]);
+    expect((await templates.json()).map((template: { name: string }) => template.name)).toEqual([DEFAULT_RESUME_TEMPLATE.name, TECHNICAL_RESUME_TEMPLATE.name]);
     const { htmlTemplate, cssTemplate } = PROFESSIONAL_RESUME_TEMPLATE;
     const custom = await request('/api/resumes/templates/resume', {
       name: 'Saved custom resume', htmlTemplate, cssTemplate,
@@ -307,7 +323,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
         { ...sampleResume.experience[0], company: undefined, technologies: ['Kubernetes'] },
       ] },
       { fitScore: 8, missingKeywords: [], analysis: 'Relevant experience' },
-      { summary: 'Developer with dashboard experience.', experience: [{ bullets: [rewritten], description: 'Migrated to Kubernetes and reduced costs by 30%.' }],
+      { summary: 'I built dashboards for the support team.', experience: [{ bullets: [rewritten], description: 'Migrated to Kubernetes and reduced costs by 30%.' }],
         skills: { Frontend: ['TypeScript', 'PostgreSQL', 'Unsupported Skill'] } },
       { overallScore: 60 }, // Valid JSON with missing scores must be retried.
       {
@@ -328,6 +344,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect((await poll(runId)).result.generatedDocumentId).toBe(result.generatedDocumentId);
     expect(prompts.some(prompt => prompt.includes('Emphasize internal tooling.') && prompt.includes('Focus on dashboards'))).toBe(true);
     expect(result.originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
+    expect(result.canonicalResume.basics.summary).toBe('I built dashboards for the support team.');
     expect(result.canonicalResume.experience[0].highlights).toEqual([corrected]);
     const skills = [{ name: 'TypeScript', category: 'Programming Languages' }, { name: 'SQLite', category: 'Databases' }];
     expect(result.originalCanonicalResume.skills).toEqual(skills);

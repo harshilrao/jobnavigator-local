@@ -439,6 +439,26 @@ p, li { orphans: 2; widows: 2; }
   isSystem: true,
 };
 
+// Keep the same semantic sections and safe links as ATS Standard.
+export const TECHNICAL_RESUME_TEMPLATE = {
+  ...DEFAULT_RESUME_TEMPLATE,
+  name: 'Technical',
+  description: 'Compact single column with a teal headline, grouped skills and action-focused experience.',
+  isDefault: false,
+  cssTemplate: DEFAULT_RESUME_TEMPLATE.cssTemplate + `
+.resume-header { border: 0; padding-bottom: 0; }
+h1, h2, .headline { color: #00675e; }
+h1 { font-size: 21pt; }
+.headline { font-size: 13pt; }
+h2 { border: 0; padding: 0; text-transform: uppercase; font-size: 10.5pt; }
+article header h3, article header .meta { display: inline; }
+article header .meta::before { content: " | "; }
+.bullets { padding-left: 12pt; }
+@media print { article { break-inside: auto; } }`,
+};
+
+export const selectableResumeTemplates = [DEFAULT_RESUME_TEMPLATE, TECHNICAL_RESUME_TEMPLATE];
+
 /** Professional two-column resume template (modern, clean) */
 export const PROFESSIONAL_RESUME_TEMPLATE = {
   name: 'Professional Two-Column',
