@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { WorkspaceTabs } from '@/layout/WorkspaceTabs';
 import { Sidebar } from '@/layout/Sidebar';
 import { MobileNavigation } from '@/layout/MobileNavigation';
 import { TopBar, type Theme } from '@/layout/TopBar';
@@ -25,12 +26,9 @@ function storedTheme(): Theme {
   return value === 'light' || value === 'dark' ? value : 'system';
 }
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const user = getCurrentUser();
+function RequireSignIn() {
   const { pathname, search, hash } = useLocation();
-  return user
-    ? <>{children}</>
-    : <Navigate to="/login" replace state={{ returnTo: pathname + search + hash }} />;
+  return <Navigate to="/login" replace state={{ returnTo: pathname + search + hash }} />;
 }
 
 function SignInRoute({ signedIn }: { signedIn: boolean }) {
@@ -44,9 +42,18 @@ function SignInRoute({ signedIn }: { signedIn: boolean }) {
 
 function WorkspaceMain({ children }: { children: ReactNode }) {
   const main = useRef<HTMLElement>(null);
-  const { pathname } = useLocation();
+  const positions = useRef(new Map<string, number>());
+  const { pathname, search } = useLocation();
+  const page = pathname + search;
 
-  useEffect(() => { if (main.current) main.current.scrollTop = 0; }, [pathname]);
+  useLayoutEffect(() => {
+    const element = main.current;
+    if (!element) return;
+    element.scrollTop = positions.current.get(page) ?? 0;
+    const remember = () => positions.current.set(page, element.scrollTop);
+    element.addEventListener('scroll', remember);
+    return () => element.removeEventListener('scroll', remember);
+  }, [page]);
 
   return <main ref={main} id="workspace-main" className="workspace-main" tabIndex={-1}>{children}</main>;
 }
@@ -87,88 +94,33 @@ export function App() {
           signedIn={!!user}
         />
         {user && <Sidebar user={user} onLogout={handleLogout} />}
-        <WorkspaceMain>
+        <WorkspaceMain key={user?.id ?? 'signed-out'}>
           <div className="workspace-content">
-            <Routes>
-              <Route path="/login" element={<SignInRoute signedIn={!!user} />} />
-              <Route
-                path="/"
-                element={
-                  <ProtectedRoute>
-                    <Dashboard />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/jobs"
-                element={
-                  <ProtectedRoute>
-                    <Jobs />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path="/jobs/:jobId" element={<ProtectedRoute><Jobs /></ProtectedRoute>} />
-              <Route path="/applications" element={<ProtectedRoute><Applications /></ProtectedRoute>} />
-              <Route path="/applications/:jobId" element={<ProtectedRoute><Applications /></ProtectedRoute>} />
-              <Route
-                path="/jobs/:jobId/tailor"
-                element={
-                  <ProtectedRoute>
-                    <ResumeTailorPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/jobs/:jobId/cover-letter"
-                element={
-                  <ProtectedRoute>
-                    <CoverLetterPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path="/searches" element={<Navigate to="/scrape" replace />} />
-              <Route
-                path="/documents"
-                element={
-                  <ProtectedRoute>
-                    <Documents />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/settings"
-                element={
-                  <ProtectedRoute>
-                    <Settings theme={theme} setTheme={setTheme} user={user} />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/scrape"
-                element={
-                  <ProtectedRoute>
-                    <Scrape />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/generated-documents"
-                element={
-                  <ProtectedRoute>
-                    <GeneratedDocuments />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/jobs/:jobId/generated-documents"
-                element={
-                  <ProtectedRoute>
-                    <GeneratedDocuments />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+            {user ? (
+              <WorkspaceTabs>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/jobs" element={<Jobs />} />
+                <Route path="/jobs/:jobId" element={<Jobs />} />
+                <Route path="/applications" element={<Applications />} />
+                <Route path="/applications/:jobId" element={<Applications />} />
+                <Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} />
+                <Route path="/jobs/:jobId/cover-letter" element={<CoverLetterPage />} />
+                <Route path="/documents" element={<Documents />} />
+                <Route path="/settings" element={<Settings theme={theme} setTheme={setTheme} user={user} />} />
+                <Route path="/scrape" element={<Scrape />} />
+                <Route path="/generated-documents" element={<GeneratedDocuments />} />
+                <Route path="/jobs/:jobId/generated-documents" element={<GeneratedDocuments />} />
+                <Route path="/login" element={<SignInRoute signedIn />} />
+                <Route path="/searches" element={<Navigate to="/scrape" replace />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </WorkspaceTabs>
+            ) : (
+              <Routes>
+                <Route path="/login" element={<SignInRoute signedIn={false} />} />
+                <Route path="/searches" element={<Navigate to="/scrape" replace />} />
+                <Route path="*" element={<RequireSignIn />} />
+              </Routes>
+            )}
           </div>
         </WorkspaceMain>
         {user && <MobileNavigation user={user} onLogout={handleLogout} />}

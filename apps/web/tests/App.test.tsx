@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter, Route, Link } from 'react-router-dom';
+import { WorkspaceTabs } from '@/layout/WorkspaceTabs';
+import { WorkspaceDialog } from '@/components/WorkspaceDialog';
 import { App } from '@/App';
 import * as api from '@/lib/api';
 
@@ -49,6 +52,82 @@ describe('App', () => {
 
     expect(await screen.findByRole('heading', { name: 'Tailored documents' })).toBeTruthy();
     expect(menu.open).toBe(false);
+  });
+
+  it('keeps one tailoring run across navigation and clears the draft on sign-out', async () => {
+    const path = '/jobs/first/tailor?resume=uploaded';
+    window.history.replaceState(null, '', path);
+    api.setSession({ accessToken: 'access', user });
+    vi.spyOn(api, 'getJob').mockResolvedValue({ id: 'first', title: 'Developer', description: 'Build web pages.' } as api.JobView);
+    vi.spyOn(api, 'getDocuments').mockResolvedValue([{
+      id: 'uploaded', documentType: 'resume', textExtractionStatus: 'complete', originalFilename: 'resume.docx',
+    } as api.DocumentView]);
+    vi.spyOn(api, 'getJobMatches').mockResolvedValue({ matches: [] });
+    const template = { id: 'template', name: 'ATS', htmlTemplate: '<p>{{basics.name}}</p>', cssTemplate: '', ownerId: '1', isDefault: true, isSystem: true, createdAt: '', updatedAt: '' };
+    vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
+    vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
+    const start = vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const poll = vi.spyOn(api, 'getTailorResult').mockImplementation(async () => {
+      await pending;
+      const resume: api.CanonicalResume = {
+        basics: { name: 'Test', summary: 'Result from original run' },
+        education: [], certifications: [], skills: [], projects: [], experience: [], languages: [],
+      };
+      return { runId: 'run', status: 'completed', result: {
+        canonicalResume: resume, originalCanonicalResume: resume, htmlPreview: '',
+        changes: [], warnings: [], generatedDocumentId: 'draft',
+      } };
+    });
+    const goBack = (destination = path) => act(() => {
+      window.history.replaceState(null, '', destination);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    render(<App />);
+    const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+    const generate = await screen.findByRole('button', { name: 'Generate Tailored Resume' });
+    fireEvent.change(screen.getByLabelText('Additional instructions'), { target: { value: 'Keep it short' } });
+    fireEvent.click(generate);
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledWith('run'));
+    fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
+    expect(screen.queryByRole('heading', { name: 'Tailor resume' })).toBeNull();
+    goBack('/jobs/first/tailor');
+    expect(screen.getByRole('heading', { name: 'Starting…' })).toBeTruthy();
+    fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
+    await act(async () => { finish(); });
+    goBack();
+    const summary = await screen.findByDisplayValue('Result from original run');
+    fireEvent.change(summary, { target: { value: 'Edited draft' } });
+    fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
+    goBack();
+    expect(screen.getByDisplayValue('Edited draft')).toBeTruthy();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(api.getJob).toHaveBeenCalledTimes(1);
+    act(() => api.setSession(null));
+    await screen.findByRole('heading', { name: 'Sign in' });
+    expect(screen.queryByDisplayValue('Edited draft')).toBeNull();
+  });
+
+  it('closes hidden modal dialogs and keeps form input across tab switches', () => {
+    render(<MemoryRouter initialEntries={['/jobs']}>
+      <WorkspaceTabs>
+        <Route path="/jobs" element={<WorkspaceDialog titleId="title" onDismiss={() => {}}>
+          <h2 id="title">Posting</h2>
+          <input aria-label="Notes" />
+          <Link to="/documents">Documents</Link>
+        </WorkspaceDialog>} />
+        <Route path="/documents" element={<Link to="/jobs">Return</Link>} />
+      </WorkspaceTabs>
+    </MemoryRouter>);
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog');
+    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Remember this' } });
+    fireEvent.click(screen.getByRole('link', { name: 'Documents' }));
+    expect(dialog.open).toBe(false);
+    fireEvent.click(screen.getByRole('link', { name: 'Return' }));
+    expect(dialog.open).toBe(true);
+    expect(screen.getByDisplayValue('Remember this')).toBeTruthy();
   });
 
   it('returns to the same job after an expired session requires sign-in', async () => {
