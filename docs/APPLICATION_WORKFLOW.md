@@ -20,7 +20,7 @@ For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER
 
 1. In **Discover**, select LinkedIn, Indeed, ZipRecruiter, Glassdoor, or Google Jobs. Choose a country, then a province or state and optionally a city. **Open Google Search** runs a general web search. Add a posting from that search in **Jobs**.
 2. Leave **Fetch full descriptions** enabled for tailoring. Open a saved job with a missing LinkedIn description and choose **Retry LinkedIn description**. If the board requires sign-in, open the posting yourself and paste its description in **Jobs**.
-3. Choose **Tailor resume**. Accept suggestions while watching the live preview, or edit the text in **Edit resume**. **Compare resumes** shows the original and current draft. **Approve resume** saves the reviewed text for PDF, DOCX, and HTML export.
+3. In **Profile**, edits save automatically. If you import a Markdown, PDF, or Word resume, review its details and select **Save profile** to apply them. **Tailor resume** uses the saved profile and the job description. **Compare resumes** shows the source profile and current draft. **Approve resume** saves the reviewed text for PDF, DOCX, and HTML export.
 4. In **Create cover letter**, choose the approved resume for this job. The letter uses the selected posting for the hiring company and the resume for past employers.
 5. In **Applications**, save the approved document versions, questions, and notes for the job. Mark the draft **Ready for review**. For compatible hosted forms, choose the contact details to fill and review them in the assisted browser before continuing. Enter screening answers, attach files, and submit yourself on the employer form. Record **Applied** after you confirm submission.
 

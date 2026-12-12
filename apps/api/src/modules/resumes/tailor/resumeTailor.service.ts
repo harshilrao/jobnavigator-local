@@ -89,8 +89,8 @@ interface TailorResumeInput {
 async function getBaseResumeContent(ownerId: string, baseResumeId: string) {
   if (baseResumeId === 'persona') {
     const persona = await Persona.findOne({ ownerId }).lean();
-    if (!persona?.resumeContent) throw new Error('Persona not found or has no resume content');
-    return { resume: persona.resumeContent, name: 'Persona Base Resume' };
+    if (!persona?.resumeContent?.basics.name.trim()) throw new Error('Save your Profile before tailoring a resume.');
+    return { resume: persona.resumeContent, name: 'Profile' };
   }
 
   const document = await OriginalDocument.findOne({

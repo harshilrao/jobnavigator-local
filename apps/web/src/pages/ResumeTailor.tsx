@@ -1,25 +1,24 @@
 import { useState, useEffect, useMemo } from 'react';
 import { reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   getJob,
-  getDocuments,
-  getJobMatches,
+  getResumeProfile,
   listResumeTemplates,
   getResumeTemplate,
+  getCurrentUser,
   tailorResumeAsync,
   getTailorResult,
-  pollJobResult,
+  ApiResponseError,
   approveGeneratedDocument,
   exportGeneratedDocument,
   getResumeRevisions,
-  type DocumentView,
   type JobView,
-  type MatchReportView,
   type ResumeTemplateView,
   type TailoredResumeResponse,
   type CanonicalResume,
   type ResumeRevisionView,
+  type ResumeProfile,
 } from '../lib/api';
 import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
@@ -34,12 +33,10 @@ import { ResumeKeywordGuide } from '../components/ResumeKeywordGuide';
 import { annotateResumePreview } from '../components/resumePreviewAnnotations';
 import { ResumeReviewOverlay } from '../components/ResumeReviewOverlay';
 import { getResumeReviewSections, isWritingSection, type ResumeReviewSection } from '../components/resumeReviewSections';
+import { rememberTailorJob } from '../lib/tailorWorkspace';
 
 interface TailorState {
   step: 'select' | 'preview' | 'approved' | 'polling';
-  resumeId?: string;
-  uploadedResume?: Pick<DocumentView, 'id' | 'originalFilename'>;
-  matchReportId?: string;
   templateId?: string;
   tailoredResponse?: TailoredResumeResponse;
   draft?: CanonicalResume;
@@ -55,7 +52,6 @@ interface TailorState {
   // Original resume for comparison
   originalResume?: CanonicalResume;
   // Polling state
-  pollingRunId?: string;
   pollingProgress?: string;
   // Revision history
   revisions?: ResumeRevisionView[];
@@ -65,6 +61,46 @@ interface TailorState {
   finalizedSections: Set<ResumeReviewSection>;
   // Stage details (from tailored response)
   stages?: TailoredResumeResponse['stages'];
+}
+
+interface TailorRun {
+  runId: string;
+  templateId: string;
+}
+
+type WordingPanel = { topic: ResumeWordingTopic; revision: number };
+type TailorSnapshot = {
+  state: Omit<TailorState, 'acceptedChanges' | 'rejectedChanges' | 'finalizedSections'> & {
+    acceptedChanges: number[];
+    rejectedChanges: number[];
+    finalizedSections: ResumeReviewSection[];
+  };
+  pageSize: 'Letter' | 'A4';
+  wording?: WordingPanel;
+  showFullResume: boolean;
+};
+
+const TAILOR_RUN_EVENT = 'jn:tailor-run';
+const startingTailorRuns = new Set<string>();
+
+function readTailorSnapshot(key: string): TailorSnapshot | null {
+  try {
+    const snapshot = JSON.parse(sessionStorage.getItem(key) ?? 'null') as TailorSnapshot | null;
+    return snapshot?.state && Array.isArray(snapshot.state.acceptedChanges)
+      && Array.isArray(snapshot.state.rejectedChanges) && Array.isArray(snapshot.state.finalizedSections)
+      ? snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
+function readTailorRun(key: string): TailorRun | null {
+  try {
+    const run = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    return run && typeof run.runId === 'string' && typeof run.templateId === 'string' ? run : null;
+  } catch {
+    return null;
+  }
 }
 
 function applyReviewDecision(
@@ -88,26 +124,42 @@ function applyReviewDecision(
 }
 
 export function ResumeTailorPage() {
-  const navigate = useNavigate();
   const { jobId } = useParams<{ jobId: string }>();
-  const [searchParams] = useSearchParams();
+  const userId = getCurrentUser()?.id ?? '';
+  return jobId ? <ResumeTailorWorkspace key={`${userId}:${jobId}`} jobId={jobId} userId={userId} /> : (
+    <div className="p-6 text-center text-gray-500">No job ID provided</div>
+  );
+}
+
+function ResumeTailorWorkspace({ jobId, userId }: { jobId: string; userId: string }) {
+  const navigate = useNavigate();
+  const runKey = `jn_tailor_run:${userId}:${jobId}`;
+  const snapshotKey = `jn_tailor_view:${userId}:${jobId}`;
+  const [run, setRun] = useState(() => readTailorRun(runKey));
+  const isStarting = startingTailorRuns.has(runKey);
+  const [snapshot] = useState(() => readTailorSnapshot(snapshotKey));
   const [job, setJob] = useState<JobView | null>(null);
-  const [pageSize, setPageSize] = useState<'Letter' | 'A4'>('Letter');
-  const [wording, setWording] = useState<{ topic: ResumeWordingTopic; revision: number }>();
-  const [showFullResume, setShowFullResume] = useState(false);
-  const [documents, setDocuments] = useState<DocumentView[]>([]);
-  const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
+  const [pageSize, setPageSize] = useState<'Letter' | 'A4'>(snapshot?.pageSize ?? 'Letter');
+  const [wording, setWording] = useState<WordingPanel | undefined>(snapshot?.wording);
+  const [showFullResume, setShowFullResume] = useState(snapshot?.showFullResume ?? false);
+  const [profile, setProfile] = useState<ResumeProfile | null>();
+  const [profileError, setProfileError] = useState(false);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
-  const [state, setState] = useState<TailorState>({
-    step: 'select',
-    acceptedChanges: new Set(),
-    rejectedChanges: new Set(),
-    loading: false,
-    error: null,
-    activeTab: 'changes',
-    reviewSection: 'contact',
-    finalizedSections: new Set(),
+  const [state, setState] = useState<TailorState>(() => {
+    const previous = snapshot?.state;
+    const step = previous?.step === 'preview' || previous?.step === 'approved' ? previous.step
+      : run || isStarting ? 'polling' : 'select';
+    return {
+      error: null, activeTab: 'changes', reviewSection: 'contact',
+      ...previous,
+      step,
+      loading: step === 'polling',
+      acceptedChanges: new Set(previous?.acceptedChanges),
+      rejectedChanges: new Set(previous?.rejectedChanges),
+      finalizedSections: new Set(previous?.finalizedSections),
+    };
   });
+  const runToPoll = state.step === 'polling' ? run : null;
   const { reviewSection, finalizedSections } = state;
   const reviewSections = getResumeReviewSections(state.draft);
   const writingSection = isWritingSection(reviewSection) ? reviewSection : undefined;
@@ -121,54 +173,50 @@ export function ResumeTailorPage() {
 
   // Load initial data
   useEffect(() => {
-    if (!jobId) return;
+    rememberTailorJob(userId, jobId);
+  }, [userId, jobId]);
+
+  useEffect(() => {
+    const saved: TailorSnapshot = {
+      state: {
+        ...state, loading: false, pollingProgress: undefined,
+        acceptedChanges: [...state.acceptedChanges],
+        rejectedChanges: [...state.rejectedChanges],
+        finalizedSections: [...state.finalizedSections],
+      },
+      pageSize, wording, showFullResume,
+    };
+    try {
+      sessionStorage.setItem(snapshotKey, JSON.stringify(saved));
+    } catch {
+      // Keep the current editor usable if the browser cannot store a snapshot.
+    }
+  }, [snapshotKey, state, pageSize, wording, showFullResume]);
+
+  useEffect(() => {
     loadJob();
-    loadDocuments();
-    loadMatchReports();
+    void getResumeProfile().then(setProfile).catch(() => setProfileError(true));
     loadTemplates();
   }, [jobId]);
-
-
-
-  // Auto-select resume and match report from query params
   useEffect(() => {
-    if (!jobId) return;
-    const resumeId = searchParams.get('resume');
-    const matchReportId = searchParams.get('match');
-    if (resumeId) {
-      setState(prev => ({ ...prev, resumeId }));
-    }
-    if (matchReportId) {
-      setState(prev => ({ ...prev, matchReportId }));
-    }
-  }, [jobId, searchParams]);
+    const onRun = (event: Event) => {
+      const { key, run, error } = (event as CustomEvent<{ key: string; run?: TailorRun; error?: string }>).detail;
+      if (key !== runKey) return;
+      if (run) setRun(run);
+      else setState(prev => ({ ...prev, step: 'select', loading: false, error: error ?? null }));
+    };
+    window.addEventListener(TAILOR_RUN_EVENT, onRun);
+    const saved = readTailorRun(runKey);
+    if (saved) setRun(current => current?.runId === saved.runId ? current : saved);
+    return () => window.removeEventListener(TAILOR_RUN_EVENT, onRun);
+  }, [runKey]);
 
   const loadJob = async () => {
     try {
-      const j = await getJob(jobId!);
+      const j = await getJob(jobId);
       setJob(j);
     } catch (err) {
       console.error('Failed to load job:', err);
-    }
-  };
-
-  const loadDocuments = async () => {
-    try {
-      const docs = await getDocuments();
-      // Filter to resumes with extracted text
-      const resumes = docs.filter(d => d.documentType === 'resume' && d.textExtractionStatus === 'complete');
-      setDocuments(resumes);
-    } catch (err) {
-      console.error('Failed to load documents:', err);
-    }
-  };
-
-  const loadMatchReports = async () => {
-    try {
-      const { matches } = await getJobMatches(jobId!);
-      setMatchReports(matches.filter(m => m.status === 'complete'));
-    } catch (err) {
-      console.error('Failed to load match reports:', err);
     }
   };
 
@@ -218,87 +266,121 @@ export function ResumeTailorPage() {
     return annotateResumePreview(html, originalHtml, reviewKeywords, showFullResume ? undefined : reviewSection ?? undefined);
   }, [reviewedResume, state.templateHtml, state.templateCss, state.step, state.activeTab, originalHtml, reviewKeywords, reviewSection, showFullResume]);
 
+  const clearRun = () => {
+    if (readTailorRun(runKey)?.runId === run?.runId) sessionStorage.removeItem(runKey);
+    setRun(null);
+  };
+
   const handleGenerate = async () => {
-    if (!state.resumeId || !state.templateId || !jobId) {
-      setState(prev => ({ ...prev, error: 'Please select a resume and template' }));
+    if (startingTailorRuns.has(runKey)) return;
+    const { templateId, instructions } = state;
+    if (!profile?.ready || !templateId) {
+      setState(prev => ({ ...prev, error: 'Save your Profile and select a template.' }));
       return;
     }
-    const uploadedResume = documents.find(doc => doc.id === state.resumeId);
     setWording(undefined);
     setShowFullResume(false);
-
+    startingTailorRuns.add(runKey);
     setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting…' }));
 
     try {
-      const template = await getResumeTemplate(state.templateId);
-      if (!template) throw new Error('The selected template is unavailable. Choose another template.');
       const { runId } = await tailorResumeAsync({
-        baseResumeId: state.resumeId,
-        jobId,
-        templateId: state.templateId,
-        matchReportId: state.matchReportId,
-        instructions: state.instructions?.trim() || undefined,
+        baseResumeId: 'persona', jobId, templateId, instructions: instructions?.trim() || undefined,
       });
-      setState(prev => ({ ...prev, pollingRunId: runId }));
-
-      const result = await pollJobResult(getTailorResult, runId, {
-        intervalMs: 3000,
-        onProgress: status => setState(prev => ({
-          ...prev,
-          pollingProgress: status === 'pending' ? 'Job queued…' : 'Tailoring your resume…',
-        })),
-      });
-      if (result.status === 'failed' || !result.result) {
-        throw new Error(result.error || 'No result returned from tailoring');
-      }
-      const response = result.result;
-      const revisions = response.resumeId
-        ? (await getResumeRevisions(response.resumeId).catch(() => null))?.revisions
-        : undefined;
-
-      const originalResume = {
-        ...response.originalCanonicalResume,
-        education: normalizeResumeEducation(response.originalCanonicalResume.education),
-      };
-      const draft = structuredClone(originalResume);
-      draft.experience = draft.experience.map(entry => resumeEntry(entry, true));
-      draft.projects = draft.projects.map(entry => resumeEntry(entry, true));
-      draft.skills = uniqueResumeSkills(draft.skills);
-
-
-      setState(prev => ({
-        ...prev,
-        step: 'preview',
-        draft,
-        tailoredResponse: response,
-        generatedDocId: response.generatedDocumentId,
-        templateHtml: template.htmlTemplate,
-        templateCss: template.cssTemplate,
-        loading: false,
-        acceptedChanges: new Set(),
-        rejectedChanges: new Set(),
-        originalResume,
-        uploadedResume: uploadedResume && { id: uploadedResume.id, originalFilename: uploadedResume.originalFilename },
-        pollingRunId: undefined,
-        pollingProgress: undefined,
-        revisions,
-        selectedRevision: undefined,
-        stages: response.stages,
-        activeTab: 'changes',
-        reviewSection: 'contact',
-        finalizedSections: new Set(),
-      }));
-    } catch (err) {
-      setState(prev => ({
-        ...prev,
-        step: 'select',
-        loading: false,
-        pollingRunId: undefined,
-        pollingProgress: undefined,
-        error: err instanceof Error ? err.message : 'Failed to generate tailored resume',
-      }));
+      const nextRun = { runId, templateId };
+      sessionStorage.setItem(runKey, JSON.stringify(nextRun));
+      window.dispatchEvent(new CustomEvent(TAILOR_RUN_EVENT, { detail: { key: runKey, run: nextRun } }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to start resume tailoring';
+      window.dispatchEvent(new CustomEvent(TAILOR_RUN_EVENT, { detail: { key: runKey, error: message } }));
+    } finally {
+      startingTailorRuns.delete(runKey);
     }
   };
+
+  useEffect(() => {
+    const run = runToPoll;
+    if (!run) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let checking = false;
+    let finished = false;
+    setState(prev => ({ ...prev, templateId: run.templateId, step: 'polling', loading: true, error: null }));
+
+    const check = async () => {
+      if (checking || finished || signal.aborted) return;
+      clearTimeout(timer);
+      checking = true;
+      try {
+        const result = await getTailorResult(run.runId, signal);
+        if (signal.aborted) return;
+        if (result.status === 'pending' || result.status === 'running') {
+          setState(prev => ({ ...prev, pollingProgress: result.status === 'pending' ? 'Job queued…' : 'Tailoring your resume…' }));
+          return;
+        }
+        if (result.status === 'failed' || !result.result) throw new Error(result.error || 'No result returned from tailoring');
+
+        const response = result.result;
+        const [template, history] = await Promise.all([
+          getResumeTemplate(run.templateId).catch(error => {
+            if (error instanceof ApiResponseError && error.status === 404) return null;
+            throw error;
+          }),
+          response.resumeId ? getResumeRevisions(response.resumeId).catch(() => null) : null,
+        ]);
+        if (signal.aborted) return;
+        if (!template) throw new Error('The selected template is unavailable. Choose another template.');
+
+        const originalResume = {
+          ...response.originalCanonicalResume,
+          education: normalizeResumeEducation(response.originalCanonicalResume.education),
+        };
+        const draft = structuredClone(originalResume);
+        draft.experience = draft.experience.map(entry => resumeEntry(entry, true));
+        draft.projects = draft.projects.map(entry => resumeEntry(entry, true));
+        draft.skills = uniqueResumeSkills(draft.skills);
+
+        finished = true;
+        setState(prev => ({
+          ...prev,
+          step: 'preview', draft, originalResume, tailoredResponse: response, generatedDocId: response.generatedDocumentId,
+          templateHtml: template.htmlTemplate, templateCss: template.cssTemplate, loading: false,
+          acceptedChanges: new Set(), rejectedChanges: new Set(), pollingProgress: undefined,
+          revisions: history?.revisions, selectedRevision: undefined, stages: response.stages,
+          activeTab: 'changes', reviewSection: 'contact', finalizedSections: new Set(),
+        }));
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof TypeError || (error instanceof ApiResponseError && error.status >= 500)) {
+          setState(prev => ({ ...prev, pollingProgress: 'Connection lost. Reconnecting…' }));
+          return;
+        }
+        finished = true;
+        if (readTailorRun(runKey)?.runId === run.runId) sessionStorage.removeItem(runKey);
+        setRun(null);
+        setState(prev => ({
+          ...prev, step: 'select', loading: false, pollingProgress: undefined,
+          error: error instanceof ApiResponseError && error.status === 404
+            ? 'This tailoring run is no longer available. Start a new run or check Tailored documents for a saved draft.'
+            : error instanceof Error ? error.message : 'Failed to load the tailored resume',
+        }));
+      } finally {
+        checking = false;
+        if (!finished && !signal.aborted) timer = setTimeout(check, 3000);
+      }
+    };
+    const refresh = () => { if (!document.hidden) void check(); };
+    void check();
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener('pageshow', refresh);
+      window.removeEventListener('online', refresh);
+    };
+  }, [runToPoll, runKey]);
 
   const decideChange = (index: number, accept: boolean) => {
     setState(previous => {
@@ -375,6 +457,7 @@ export function ResumeTailorPage() {
 
     try {
       const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume, corrections);
+      clearRun();
       const saved = 'basics' in approved.canonicalContent ? approved.canonicalContent : reviewedResume;
       setState(prev => ({
         ...prev,
@@ -423,37 +506,29 @@ export function ResumeTailorPage() {
 
   const handleBack = () => {
     if (state.step === 'preview') {
+      clearRun();
       setState(prev => ({ ...prev, step: 'select', tailoredResponse: undefined }));
     } else if (state.step === 'approved') {
       setState(prev => ({ ...prev, step: 'select', tailoredResponse: undefined }));
     } else {
-      navigate(-1);
+      navigate('/jobs');
     }
   };
-
-  if (!jobId) {
-    return (
-      <div className="p-6 text-center text-gray-500">
-        No job ID provided
-      </div>
-    );
-  }
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 sm:p-6">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <button
-            type="button"
-            onClick={() => navigate(-1)}
+          <Link
+            to="/jobs"
             className="text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 mb-2 inline-flex items-center gap-1"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
             Back to Jobs
-          </button>
+          </Link>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Tailor Resume</h1>
           <p className="text-gray-500 dark:text-gray-400 mt-1">
             Create a job-specific version of your resume for <strong>{[job?.title, job?.companyName].filter(Boolean).join(', ') || 'this position'}</strong>
@@ -515,115 +590,34 @@ export function ResumeTailorPage() {
             <div className="text-sm text-gray-400 dark:text-gray-500">
               This may take 60-120 seconds with Ollama. You can navigate away and check back later.
             </div>
-            {state.pollingRunId && (
+            {run && (
               <div className="mt-4 text-xs text-gray-500 dark:text-gray-400 font-mono">
-                Run ID: {state.pollingRunId}
+                Run ID: {run.runId}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Step 1: Select Resume, Match Report, Template */}
+      {/* Step 1: Confirm the profile and choose a template */}
       {state.step === 'select' && job && <ResumeKeywordGuide keywords={postingKeywords} education={job.derivedEducation} />}
       {state.step === 'select' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Resume Selection */}
           <div className="lg:col-span-2 space-y-6">
-            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Select Base Resume</h2>
-              {documents.length === 0 ? (
-                <div className="text-center py-8 text-gray-500 dark:text-gray-400">
-                  <svg className="mx-auto h-12 w-12 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                  </svg>
-                  <p className="mt-2">No resumes uploaded yet</p>
-                  <p className="text-sm">Upload a resume on the Documents page first</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {documents.map(doc => (
-                    <label
-                      key={doc.id}
-                      className={`flex items-center p-4 rounded-lg border-2 cursor-pointer transition-colors ${
-                        state.resumeId === doc.id
-                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                          : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="resume"
-                        value={doc.id}
-                        checked={state.resumeId === doc.id}
-                        onChange={() => setState(prev => ({ ...prev, resumeId: doc.id, matchReportId: undefined }))}
-                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300"
-                      />
-                      <div className="ml-4 flex-1 min-w-0">
-                        <div className="font-medium text-gray-900 dark:text-white truncate">{doc.originalFilename}</div>
-                        <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-2">
-                          <span>{(doc.size / 1024).toFixed(1)} KB</span>
-                          <span className="px-2 py-0.5 text-xs bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 rounded">
-                            Text Extracted
-                          </span>
-                        </div>
-                      </div>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Match Report Selection */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Match Report (Optional)</h2>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">
-                Using a match report helps the AI emphasize matched skills and address gaps.
-              </p>
-              <label className="flex items-center p-4 rounded-lg border-2 cursor-pointer transition-colors border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600">
-                <input
-                  type="radio"
-                  name="matchReport"
-                  value=""
-                  checked={!state.matchReportId}
-                  onChange={() => setState(prev => ({ ...prev, matchReportId: undefined }))}
-                  className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300"
-                />
-                <div className="ml-4">
-                  <div className="font-medium text-gray-900 dark:text-white">No match report (use job description only)</div>
-                  <div className="text-sm text-gray-500 dark:text-gray-400">AI will analyze the job description directly</div>
-                </div>
-              </label>
-              {matchReports.filter(report => report.resumeId === state.resumeId).map(report => (
-                <label
-                  key={report.id}
-                  className={`flex items-center p-4 rounded-lg border-2 cursor-pointer transition-colors ${
-                    state.matchReportId === report.id
-                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                      : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="matchReport"
-                    value={report.id}
-                    checked={state.matchReportId === report.id}
-                    onChange={() => setState(prev => ({ ...prev, matchReportId: report.id }))}
-                    className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300"
-                  />
-                  <div className="ml-4 flex-1 min-w-0">
-                    <div className="font-medium text-gray-900 dark:text-white">Match Report — Score: {report.matchScore}/100</div>
-                    <div className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-2">
-                      <span>Generated {new Date(report.generatedAt).toLocaleDateString()}</span>
-                      <span className="px-2 py-0.5 text-xs bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300 rounded">
-                        {report.provider}
-                      </span>
-                    </div>
-                    <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">{report.matchReport.fitSummary as string}</div>
+            <section className="layer-panel space-y-3 p-4 sm:p-6">
+              <h2 className="text-lg font-semibold">Resume source</h2>
+              {profileError ? <p role="alert" className="text-sm text-red-700 dark:text-red-300">Could not load your saved profile.</p>
+                : profile === undefined ? <p role="status" className="text-sm">Loading profile?</p>
+                : profile?.ready ? (
+                  <div className="text-sm">
+                    <p className="font-medium">{profile.resume.basics.name}</p>
+                    <p className="mt-1 text-slate-600 dark:text-slate-400">Tailoring uses your saved profile and this job description.</p>
                   </div>
-                </label>
-              ))}
-            </div>
+                ) : <p className="text-sm">Import a resume or enter your details in Profile, then save them to enable tailoring.</p>}
+              <Link to="/profile" className="workspace-touch-target inline-flex items-center text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+                {profile?.ready ? 'Edit profile' : 'Set up profile'}
+              </Link>
+            </section>
 
             {/* Instructions */}
             <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6">
@@ -654,7 +648,7 @@ export function ResumeTailorPage() {
             <button
               type="button"
               onClick={handleGenerate}
-              disabled={state.loading || !state.resumeId || !state.templateId}
+              disabled={state.loading || !profile?.ready || !state.templateId}
               className="w-full py-3 px-4 text-lg font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
             >
               {state.loading ? 'Generating…' : 'Generate Tailored Resume'}
@@ -843,11 +837,10 @@ export function ResumeTailorPage() {
                     </details>}
                     <TemplatePreviewSideBySide
                       originalResume={state.selectedRevision?.canonicalResume ?? state.originalResume}
-                      uploadedResume={state.selectedRevision?.canonicalResume ? undefined : state.uploadedResume}
                       tailoredResume={reviewedResume}
                       htmlTemplate={state.templateHtml}
                       cssTemplate={state.templateCss ?? ''}
-                      originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Original Resume'}
+                      originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Source resume'}
                       tailoredLabel="Reviewed draft"
                     />
                   </div>
@@ -920,11 +913,10 @@ export function ResumeTailorPage() {
             )}
             <TemplatePreviewSideBySide
               originalResume={state.selectedRevision?.canonicalResume ?? state.originalResume}
-              uploadedResume={state.selectedRevision?.canonicalResume ? undefined : state.uploadedResume}
               tailoredResume={reviewedResume}
               htmlTemplate={state.templateHtml}
               cssTemplate={state.templateCss ?? ''}
-              originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Original Resume'}
+              originalLabel={state.selectedRevision?.canonicalResume ? state.selectedRevision.name : 'Source resume'}
               tailoredLabel="Approved resume comparison"
             />
           </details>

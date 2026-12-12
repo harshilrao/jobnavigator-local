@@ -7,7 +7,7 @@ const tabs = [
   { ...workspaceLinks.dashboard, label: 'Home' },
   workspaceLinks.jobs,
   workspaceLinks.applications,
-  { ...workspaceLinks.documents, label: 'Documents' },
+  workspaceLinks.profile,
 ];
 const moreLinks = [workspaceLinks.discover, workspaceLinks.tailored, workspaceLinks.settings];
 

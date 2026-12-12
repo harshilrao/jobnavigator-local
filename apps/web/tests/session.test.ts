@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAuthToken, getCurrentUser, getJobs, listApplications, logout, setSession } from '@/lib/api';
+import { getAuthToken, getCurrentUser, getJobs, getResumeProfile, listApplications, logout, setSession } from '@/lib/api';
 
 const user = { id: '42', email: 'test@example.invalid' };
 const expired = { accessToken: 'expired', user };
@@ -51,6 +51,20 @@ describe('Browser session', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('retries a profile read when the API is temporarily unavailable', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 502 }))
+      .mockResolvedValueOnce(Response.json(null));
+
+    await expect(getResumeProfile()).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, options] of fetchMock.mock.calls) {
+      expect(url).toBe('/api/persona/resume-profile');
+      expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer expired');
+      expect(options?.method).toBeUndefined();
+    }
+  });
+
   it('cannot revive a signed-out session with a late refresh response', async () => {
     let respond: (response: Response) => void = () => {};
     const pending = new Promise<Response>(resolve => { respond = resolve; });
@@ -70,7 +84,7 @@ describe('Browser session', () => {
 
     expect(getAuthToken()).toBeNull();
     expect(getCurrentUser()).toBeNull();
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname))
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url), window.location.href).pathname))
       .toEqual(['/api/applications', '/api/auth/refresh', '/api/auth/logout']);
   });
 });

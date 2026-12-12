@@ -3,7 +3,7 @@ import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@job
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://localhost:3000';
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
 type SessionUser = { id: string; email: string };
 type Session = { accessToken: string; user: SessionUser };
@@ -125,10 +125,16 @@ async function fetchWithSession(path: string, init?: RequestInit, token?: string
   return retry;
 }
 
+export class ApiResponseError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 async function requireOk(response: Response): Promise<void> {
   if (response.ok) return;
   const text = await response.text().catch(() => '');
-  throw new Error(`API ${response.status} ${response.statusText}${text ? ': ' + text : ''}`);
+  throw new ApiResponseError(response.status, `API ${response.status} ${response.statusText}${text ? ': ' + text : ''}`);
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit, token?: string | null): Promise<T> {
@@ -611,8 +617,8 @@ export async function createScrapeSession(body: CreateSessionRequest): Promise<{
   }, getAuthToken());
 }
 
-export async function getScrapeSession(id: string): Promise<ScrapeSession> {
-  return fetchJson<ScrapeSession>(`/api/scrape/sessions/${encodeURIComponent(id)}`, undefined, getAuthToken());
+export async function getScrapeSession(id: string, signal?: AbortSignal): Promise<ScrapeSession> {
+  return fetchJson<ScrapeSession>(`/api/scrape/sessions/${encodeURIComponent(id)}`, { signal });
 }
 
 export async function listScrapeSessions(): Promise<{ sessions: ScrapeSession[] }> {
@@ -669,7 +675,10 @@ export function scrapeEventStream(
     try {
       while (!closed) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          if (!closed) onError?.(new Error('Scrape event connection closed.'));
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         let idx: number;
         while ((idx = buffer.indexOf('\n\n')) >= 0) {
@@ -1195,8 +1204,8 @@ export async function checkTailorStatus(baseResumeId: string, jobId?: string): P
 }
 
 /** Get the result of a background tailoring job by runId */
-export async function getTailorResult(runId: string): Promise<JobResultResponse<TailoredResumeResponse>> {
-  return fetchJson<JobResultResponse<TailoredResumeResponse>>(`/api/resumes/tailor/result/${encodeURIComponent(runId)}`, undefined, getAuthToken());
+export async function getTailorResult(runId: string, signal?: AbortSignal): Promise<JobResultResponse<TailoredResumeResponse>> {
+  return fetchJson<JobResultResponse<TailoredResumeResponse>>(`/api/resumes/tailor/result/${encodeURIComponent(runId)}`, { signal });
 }
 
 /** Launch background cover letter generation (returns runId immediately) */
@@ -1411,6 +1420,43 @@ export interface ApplicantProfile {
   email?: string;
   phone?: string;
   qaBank?: Array<{ question: string; answer: string }>;
+}
+
+export interface ResumeProfile {
+  details: import('@jobnavigator/shared').ResumeProfileDetails;
+  resume: CanonicalResume;
+  ready?: boolean;
+}
+
+export async function getResumeProfile(): Promise<ResumeProfile | null> {
+  const path = '/api/persona/resume-profile';
+  const version = sessionVersion;
+  try {
+    return await fetchJson(path);
+  } catch (error) {
+    const unavailable = error instanceof TypeError ||
+      (error instanceof ApiResponseError && [502, 503, 504].includes(error.status));
+    if (!unavailable || version !== sessionVersion) throw error;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    if (version !== sessionVersion) throw error;
+    return fetchJson(path);
+  }
+}
+
+export function saveResumeProfile(profile: ResumeProfile): Promise<ResumeProfile> {
+  return fetchJson('/api/persona/resume-profile', { method: 'PUT', body: JSON.stringify(profile) });
+}
+
+export function categorizeProfileSkills(text: string): Promise<{ skills: CanonicalResume['skills'] }> {
+  return fetchJson('/api/persona/resume-profile/skill-categories', { method: 'POST', body: JSON.stringify({ text }) });
+}
+
+export async function importResumeProfile(file: File): Promise<ResumeProfile> {
+  const data = new FormData();
+  data.append('file', file);
+  const response = await fetchWithSession('/api/persona/resume-profile/import', { method: 'POST', body: data });
+  await requireOk(response);
+  return response.json();
 }
 
 export function getApplicantProfile(): Promise<ApplicantProfile | null> {

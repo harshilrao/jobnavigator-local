@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { WorkspaceDialog } from '@/components/WorkspaceDialog';
 import { WorkspaceIcon } from '@/layout/WorkspaceIcon';
+import { lastTailorPath } from '@/lib/tailorWorkspace';
 import {
   getJobs,
   addJob,
@@ -53,9 +54,6 @@ export interface User {
 
 const DEFAULT_LIMIT = 10;
 
-// Key for persisting active scrape session ID across navigation
-const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
-
 export function Jobs() {
   const user = getCurrentUser();
   const { jobId } = useParams();
@@ -74,13 +72,7 @@ export function Jobs() {
   const [newJobsCount, setNewJobsCount] = useState(0);
 
   // SSE for real-time job_saved events
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
-    // Restore active session from localStorage on mount
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(ACTIVE_SESSION_KEY);
-    }
-    return null;
-  });
+  const activeSessionId = useRef<string | null>(null);
   const streamRef = useRef<StreamController | null>(null);
 
   // Job detail modal
@@ -125,20 +117,34 @@ export function Jobs() {
   const clearStream = useCallback(() => {
     streamRef.current?.close();
     streamRef.current = null;
+    activeSessionId.current = null;
   }, []);
 
+  const fetchJobsInternal = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await getJobs(filter);
+      setJobs(result.jobs);
+      setTotal(result.total);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load jobs.');
+    } finally {
+      setLoading(false);
+    }
+  }, [filter]);
+
   // Subscribe to SSE for the active scrape session
-  const subscribeToActiveSession = useCallback(async () => {
+  const subscribeToActiveSession = useCallback(async (signal: AbortSignal) => {
     try {
       const data = await listScrapeSessionsApi();
+      if (signal.aborted) return;
       const active = data.sessions.find(
-        (s) => s.status === 'queued' || s.status === 'running' || s.status === 'paused',
+        (s) => s.status === 'queued' || s.status === 'running',
       );
-      console.log('[Jobs] subscribeToActiveSession check:', active ? { id: active.id.slice(-8), status: active.status } : 'none', 'activeSessionId:', activeSessionId?.slice(-8));
-      if (active && active.id !== activeSessionId) {
-        console.log('[Jobs] Setting up SSE for session:', active.id.slice(-8));
-        setActiveSessionId(active.id);
+      if (active && active.id !== activeSessionId.current) {
         clearStream();
+        activeSessionId.current = active.id;
         const ctrl = scrapeEventStream(
           active.id,
           (event: ScrapeEvent) => {
@@ -148,6 +154,7 @@ export function Jobs() {
               // Fetch the full job data and prepend it
               getJob(event.jobId)
                 .then((fullJob) => {
+                  if (signal.aborted) return;
                   console.log('[Jobs] job_saved - prepending job:', fullJob.title);
                   setJobs((prev) => {
                     // Avoid duplicates
@@ -168,7 +175,7 @@ export function Jobs() {
                 })
                 .catch(() => {
                   // Fallback: refetch page 1 if individual fetch fails
-                  if (filter.page === 1) fetchJobsInternal();
+                  if (!signal.aborted && filter.page === 1) void fetchJobsInternal();
                 });
             }
             // On job_skipped, just increment total (no new job to show)
@@ -178,34 +185,18 @@ export function Jobs() {
           },
           (err) => {
             console.warn('[Jobs SSE error]', err);
+            clearStream();
           },
         );
         streamRef.current = ctrl;
-      } else if (!active && activeSessionId) {
-        // Session ended (completed) - refetch to show all saved jobs
-        console.log('[Jobs] No active session, clearing and refetching');
-        setActiveSessionId(null);
+      } else if (!active && activeSessionId.current) {
         clearStream();
-        fetchJobsInternal();
+        void fetchJobsInternal();
       }
     } catch {
       /* ignore */
     }
-  }, [activeSessionId, clearStream, filter.page]);
-
-  const fetchJobsInternal = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await getJobs(filter);
-      setJobs(result.jobs);
-      setTotal(result.total);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load jobs.');
-    } finally {
-      setLoading(false);
-    }
-  }, [filter]);
+  }, [clearStream, fetchJobsInternal, filter.page]);
 
   const fetchJobs = useCallback(async () => {
     await fetchJobsInternal();
@@ -282,24 +273,23 @@ export function Jobs() {
 
   // Subscribe to SSE for real-time updates
   useEffect(() => {
-    subscribeToActiveSession();
-    const interval = setInterval(subscribeToActiveSession, 5000);
+    const controller = new AbortController();
+    const subscribe = () => void subscribeToActiveSession(controller.signal);
+    const refresh = () => {
+      if (document.hidden) return;
+      subscribe();
+      void fetchJobsInternal();
+    };
+    subscribe();
+    const interval = setInterval(subscribe, 5000);
+    window.addEventListener('online', refresh);
     return () => {
+      controller.abort();
       clearInterval(interval);
       clearStream();
+      window.removeEventListener('online', refresh);
     };
-  }, [subscribeToActiveSession, clearStream]);
-
-  // Persist active session ID when it changes
-  useEffect(() => {
-    if (typeof localStorage !== 'undefined') {
-      if (activeSessionId) {
-        localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
-      } else {
-        localStorage.removeItem(ACTIVE_SESSION_KEY);
-      }
-    }
-  }, [activeSessionId]);
+  }, [subscribeToActiveSession, clearStream, fetchJobsInternal]);
 
   // Load jobs on mount and whenever the filter changes.
   useEffect(() => {
@@ -433,6 +423,7 @@ export function Jobs() {
   }, [filter.page]);
 
   if (!user) return null;
+  const tailorPath = lastTailorPath(user.id);
 
   return (
     <div className="space-y-5">
@@ -442,6 +433,11 @@ export function Jobs() {
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{total} saved postings</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {tailorPath && (
+            <Link to={tailorPath} className="workspace-touch-target inline-flex items-center rounded-lg border border-indigo-300 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:text-indigo-300 dark:hover:bg-indigo-950">
+              Continue tailoring
+            </Link>
+          )}
           {newJobsCount > 0 && filter.page !== 1 && (
             <button
               onClick={() => setFilter((f) => ({ ...f, page: 1 }))}
@@ -722,7 +718,7 @@ export function Jobs() {
             <div className="workspace-dialog-body space-y-4 p-4">
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/30">
                 {selectedJob.description?.trim() && !selectedJob.isClosed && (
-                  <Link to={`/jobs/${selectedJob.id}/tailor${selectedResumeId ? `?resume=${selectedResumeId}` : ''}`}
+                  <Link to={`/jobs/${selectedJob.id}/tailor`}
                     className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
                     Tailor resume
                   </Link>

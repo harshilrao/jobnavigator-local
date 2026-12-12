@@ -14,7 +14,7 @@ import { resumeRouter } from './modules/resumes/resume.route';
 import settingsRouter from './modules/settings/settings.route';
 import { applicationRouter } from './modules/applications/application.route';
 import { monitorRouter } from './modules/jobs/monitor';
-import { getEnv } from './config/env';
+import { getEnv, getWebOrigins } from './config/env';
 
 export function createApp(): Application {
   const env = getEnv();
@@ -22,10 +22,10 @@ export function createApp(): Application {
 
   app.set('trust proxy', 1);
 
-  // CORS restricted to the local web origin (credentials enabled for auth).
+  // Restrict credentialed requests to the configured web origins.
   app.use(
     cors({
-      origin: env.WEB_ORIGIN ?? 'http://localhost:5173',
+      origin: getWebOrigins(),
       credentials: true,
       exposedHeaders: ['Content-Disposition'],
     })

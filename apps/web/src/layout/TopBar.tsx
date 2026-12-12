@@ -10,7 +10,7 @@ const routeLabels: Record<string, string> = {
   jobs: 'Jobs',
   scrape: 'Discover jobs',
   applications: 'Applications',
-  documents: 'My documents',
+  profile: 'Profile',
   'generated-documents': 'Tailored documents',
   settings: 'Settings',
 };

@@ -10,6 +10,8 @@ export interface UpsertPersonaInput {
   eligibilityAnswers?: Record<string, string>;
   qaBank?: Array<{ question: string; answer: string }>;
   summary?: string;
+  resumeContent?: PersonaDoc['resumeContent'];
+  resumeProfileDetails?: PersonaDoc['resumeProfileDetails'];
 }
 
 export async function upsertPersona(ownerId: string, input: UpsertPersonaInput): Promise<PersonaDoc> {

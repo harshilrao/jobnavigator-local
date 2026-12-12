@@ -264,6 +264,8 @@ async function emitEvent(
       if (opts.jobTitle) payload.jobTitle = opts.jobTitle;
       if (opts.counts) payload.counts = opts.counts;
       if (opts.progress !== undefined) payload.progress = opts.progress;
+      if (opts.elapsedMs !== undefined) payload.elapsedMs = opts.elapsedMs;
+      if (opts.eta !== undefined) payload.eta = opts.eta;
       for (const cb of callbacks) {
         try { cb(payload); } catch { /* ignore subscriber errors */ }
       }
@@ -798,6 +800,8 @@ export function subscribeToScrapeSession(
         jobTitle: ev.jobTitle,
         counts: ev.counts,
         progress: ev.progress,
+        elapsedMs: ev.elapsedMs,
+        eta: ev.eta,
         timestamp: ev.timestamp,
       });
     }

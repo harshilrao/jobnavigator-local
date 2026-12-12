@@ -2,7 +2,7 @@ import { Router, type CookieOptions, type Request, type RequestHandler, type Res
 import { z } from 'zod';
 import { register, login, refresh, logout, getMe, type AuthResult } from './auth.service';
 import { REFRESH_TTL_SECONDS } from '../../config/auth';
-import { getEnv } from '../../config/env';
+import { getWebOrigins } from '../../config/env';
 import { requireAuth } from './auth.middleware';
 import { rateLimiter } from '../../config/rate-limit';
 
@@ -11,7 +11,7 @@ const authRouter = Router();
 const refreshCookieName = 'jn_refresh';
 
 function isWebOrigin(req: Request): boolean {
-  return req.get('origin') === (getEnv().WEB_ORIGIN ?? 'http://localhost:5173');
+  return getWebOrigins().includes(req.get('origin') ?? '');
 }
 
 function refreshCookieOptions(req: Request): CookieOptions {

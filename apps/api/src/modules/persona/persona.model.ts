@@ -1,4 +1,5 @@
 import mongoose, { Schema, type Document, type Model } from 'mongoose';
+import type { CanonicalResume as ProfileResume, ResumeProfileDetails } from '@jobnavigator/shared';
 
 export interface QAPair {
   question: string;
@@ -96,7 +97,8 @@ export interface PersonaDoc extends Document {
   qaBank: QAPair[];
   summary?: string;
   /** Full canonical resume content for use as tailoring/letter base */
-  resumeContent?: CanonicalResume;
+  resumeContent?: ProfileResume;
+  resumeProfileDetails?: ResumeProfileDetails;
   /** Preferences for cover letter generation */
   preferences?: PersonaPreferences;
   createdAt: Date;
@@ -116,6 +118,7 @@ const personaSchema = new Schema<PersonaDoc>(
     qaBank: [{ question: String, answer: String }],
     summary: { type: String, trim: true },
     resumeContent: { type: Schema.Types.Mixed, default: null },
+    resumeProfileDetails: { type: Schema.Types.Mixed },
     preferences: { type: Schema.Types.Mixed, default: null },
   },
   { timestamps: true }

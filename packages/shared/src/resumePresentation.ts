@@ -97,20 +97,29 @@ export function resumeSkillCategory(value?: string | null): string {
   return /^(?:general|other(?: skills)?|skills|technical skills|imported skills|uncategorized)$/i.test(category) ? '' : category;
 }
 const skillCategories = [
-  { label: 'Salesforce Development', matches: /^(?:lwc|lightning web components(?: \(lwc\))?|apex|batch apex|apex test classes|soql|salesforce|visualforce)$/i },
+  { label: 'Salesforce Development', matches: /^(?:lwc|lightning web components(?: \(lwc\))?|apex|batch apex|apex test classes|soql|sosl|salesforce|visualforce|(?:salesforce )?flow builder|salesforce flows?|salesforce cli(?: \(sfdx\))?|sfdx)$/i },
   { label: 'Salesforce Security and Administration', matches: /^salesforce (?:profiles?|permission sets?|record types?|multi[- ]currency|sharing rules?|field.level security|administration)$/i },
-  { label: 'Cloud and Infrastructure', matches: /^(?:aws|amazon web services|aws (?:iam|s3|lambda|vpc|dynamodb)|azure|google cloud(?: platform)?|gcp|docker|kubernetes|k8s)$/i },
+  { label: 'Cloud and Infrastructure', matches: /^(?:aws|amazon web services|aws (?:iam|lambda|dynamodb)|(?:aws )?(?:ec2|s3|vpc|cloudwatch|ecs|eks|rds)|azure|google cloud(?: platform)?|gcp|docker|kubernetes|k8s|heroku|vms?|virtual machines?)(?: \([^()]+\))?$/i },
+  { label: 'Operating Systems', matches: /^(?:windows|macos|mac os(?: x)?|linux)$/i },
+  { label: 'Infrastructure as Code', matches: /^(?:terraform|opentofu|pulumi|(?:aws )?cloudformation|ansible|bicep)$/i },
+  { label: 'DevOps and CI/CD', matches: /^(?:ci\/cd|github actions|gitlab ci(?:\/cd)?|jenkins|azure (?:devops|pipelines)|circleci|argo ?cd|travis ci)$/i },
   { label: 'Identity and Access Management', matches: /^(?:iam|identity and access management|permission sets?)$/i },
-  { label: 'Programming Languages', matches: /^(?:javascript|typescript|java|python|go|golang|c(?:\+\+|#)?|ruby|rust|swift|kotlin|php|dart)$/i },
-  { label: 'Databases and Query Languages', matches: /^(?:sql|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb)$/i },
-  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
-  { label: 'Backend Frameworks and Runtimes', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|spring(?: boot)?|django|flask|fastapi)$/i },
-  { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml)$/i },
+  { label: 'Programming Languages', matches: /^(?:javascript|typescript|java|python|go|golang|c(?:\+\+|#)?|ruby|rust|swift|kotlin|php|dart|scala|r|bash|powershell)$/i },
+  { label: 'Databases and Query Languages', matches: /^(?:sql|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb|sql server|mariadb|cassandra)$/i },
+  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|react(?:\.js|js)?|angular(?:js)?|vue(?:\.js|js)?|next(?:\.js|js)|nuxt(?:\.js|js)?|svelte(?:kit)?|tailwind(?: css)?|bootstrap|jquery|sass|scss|ejs)$/i },
+  { label: 'Backend Frameworks and Runtimes', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|nest(?:\.js|js)|spring(?: boot)?|django|flask|fastapi|asp\.net(?: core)?|\.net(?: core)?|laravel|ruby on rails|deno|bun)$/i },
+  { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml|ajax)$/i },
+  { label: 'Development Tools', matches: /^(?:vs code|visual studio(?: code)?|eclipse(?: ide)?|bluej|sublime text)$/i },
   { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|pull requests?)$/i },
-  { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|ci\/cd|salesforce deployments?)$/i },
-  { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing)$/i },
+  { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|salesforce deployments?)$/i },
+  { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing|jest|vitest|playwright|cypress|selenium|pytest|junit|mocha|react testing library)$/i },
 ];
 const categoryOrder = new Map(skillCategories.map(({ label }, index) => [label.toLowerCase(), index]));
+
+export function defaultResumeSkillCategory(name: string): string | undefined {
+  const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
+  return skillCategories.find(({ matches }) => matches.test(technology))?.label;
+}
 
 export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
   const seen = new Set<string>();
@@ -119,8 +128,7 @@ export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
     const key = comparison(jobKeywordSpellings(name)[0]);
     if (!key || seen.has(key)) return [];
     seen.add(key);
-    const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
-    const category = resumeSkillCategory(skill.category) || skillCategories.find(({ matches }) => matches.test(technology))?.label;
+    const category = resumeSkillCategory(skill.category) || defaultResumeSkillCategory(name);
     return [{ ...skill, name, category }];
   });
 }

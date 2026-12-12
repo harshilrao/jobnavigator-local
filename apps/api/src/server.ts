@@ -25,7 +25,6 @@ dotenvConfig({ path: findEnvFile(), override: true });
 // eslint-disable-next-line no-console
 console.log('[api] dotenv MONGODB_URI present:', !!process.env.MONGODB_URI);
 
-import { createApp } from './app';
 import { connectDB, closeDB } from './config/mongodb';
 import { getEnv } from './config/env';
 import { startGmailScheduler } from './modules/applications/gmail.service';
@@ -33,6 +32,8 @@ import { startGmailScheduler } from './modules/applications/gmail.service';
 const env = getEnv();
 
 async function start(): Promise<void> {
+  // Some routes read configuration when imported. Load them after dotenv runs.
+  const { createApp } = await import('./app');
   await connectDB();
   const stopGmailScheduler = startGmailScheduler();
   const app = createApp();
