@@ -7,11 +7,11 @@ import type { ResumeWritingSection } from './resumeReviewSections';
 const batchSize = 3;
 const entryId = (target: EditTarget) => target.id.slice(0, target.id.lastIndexOf(':'));
 
-function availablePoints(draft: CanonicalResume, section: ResumeWritingSection) {
+function availablePoints(draft: CanonicalResume, section: ResumeWritingSection, hasJob = false) {
   const allTargets = editTargets(draft);
   if (section === 'summary') {
     return allTargets.filter(target => target.id === 'summary' && target.original.length <= 5000
-      && (resumeText(target.original) || target.evidence.some(line => resumeText(line))));
+      && (hasJob || resumeText(target.original) || target.evidence.some(line => resumeText(line))));
   }
   const visibleEntries = new Set(draft[section].flatMap((entry, index) => {
     if ('name' in entry && !resumeText(entry.name)) return [];
@@ -59,9 +59,9 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
   const [status, setStatus] = useState('');
   const activeRequest = useRef<AbortController>();
   const nextPoint = useRef(0);
-  const points = availablePoints(draft, section);
+  const points = availablePoints(draft, section, Boolean(jdText?.trim()));
   const context = section === 'summary' && points[0] && jdText
-    ? summaryContext(jdText, points[0].evidence, jobTerms, undefined, points[0].original)
+    ? summaryContext(jdText, points[0].evidence, jobTerms)
     : undefined;
 
   useEffect(() => () => activeRequest.current?.abort(), []);
@@ -111,7 +111,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
 
   const apply = ({ target, text }: PointSuggestion) => {
     onApply(current => {
-      const latest = availablePoints(current, section).find(point => point.id === target.id);
+      const latest = availablePoints(current, section, Boolean(jdText?.trim())).find(point => point.id === target.id);
       if (!latest || !samePoint(latest, target)) return { draft: current };
       return { draft: latest.apply(current, text), replaces: latest.replaces ? [latest.replaces] : undefined };
     });
@@ -122,8 +122,8 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
   return (
     <section aria-label="AI suggestions" className="space-y-3">
       {context && <p className="text-sm text-slate-600 dark:text-slate-300">
-        {context.focus.length ? 'Job terms supported by your resume · ' + context.focus.join(', ')
-          : 'No matching skills detected. Add relevant experience before suggesting a summary.'}
+        {context.focus.length ? 'Job description keywords · ' + context.focus.join(', ')
+          : 'The summary will use the job description.'}
       </p>}
       <button type="button" disabled={disabled || Boolean(progress) || !points.length} onClick={() => void generate()}
         className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">

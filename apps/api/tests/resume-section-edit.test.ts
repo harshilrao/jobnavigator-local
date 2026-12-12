@@ -80,18 +80,24 @@ const webAnswer = 'I customized Shopify themes using HTML, CSS and JavaScript. I
 it('retries an unrelated summary and accepts a web-focused rewrite without old Salesforce metrics', async () => {
   draft.mockResolvedValueOnce({ text: webSummary.original }).mockResolvedValueOnce({ text: webAnswer });
   expect(await suggestResumeSectionEdit('owner', webSummary)).toEqual({ text: webAnswer });
-  expect(JSON.parse(draft.mock.calls[0][0][1].content).focus.sort()).toEqual(['CSS', 'HTML', 'JavaScript', 'Testing']);
+  expect(JSON.parse(draft.mock.calls[0][0][1].content).focus).toEqual(expect.arrayContaining(['CSS', 'HTML', 'JavaScript', 'Testing', 'PHP']));
   expect(draft).toHaveBeenCalledTimes(2);
 });
 
-it.each(['I wrote Java and PHP.', 'I used MySQL.', 'I performed quality assurance.', 'I managed 12 stores.',
-  'I wrote SQL queries.', 'I used Linux.', 'I handled customer service.', 'I administered Oracle.'])(
-  'blocks an unsupported addition to the summary: %s', async extra => {
-    draft.mockResolvedValue({ text: webAnswer + ' ' + extra });
-    expect(await suggestResumeSectionEdit('owner', webSummary)).toHaveProperty('error');
-    expect(draft).toHaveBeenCalledTimes(2);
-  },
-);
+it('can draft from the posting alone, including a term missing from the resume', async () => {
+  const text = 'I am looking for a web development role focused on PHP and MySQL.';
+  draft.mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', {
+    ...webSummary, evidence: '', original: '', keyword: 'PHP',
+  })).toEqual({ text });
+  expect(draft).toHaveBeenCalledTimes(1);
+});
+
+it('retries for a selected keyword even if the resume does not mention it', async () => {
+  const text = 'I want to apply my web development experience to PHP projects.';
+  draft.mockResolvedValueOnce({ text: webAnswer }).mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', { ...webSummary, keyword: 'PHP' })).toEqual({ text });
+});
 
 it('does not return a keyword-free Salesforce summary when the retry also misses the job', async () => {
   draft.mockResolvedValue({ text: 'I developed Salesforce billing interfaces.' });

@@ -583,10 +583,8 @@ Propose a tailored resume. For each change, include: section, field, original (i
       highlights: role.highlights.map((bullet, index) => grounded(bullet, edit.highlights[index], evidence) ?? bullet),
     };
   });
-  const summary = grounded(canonicalResume.basics.summary, canonicalResumeResult.basics.summary, [
-    ...canonicalResume.skills.map(skill => skill.name),
-    ...canonicalResume.experience.flatMap(role => [role.title, role.company, role.description ?? '', ...role.highlights, ...role.technologies]),
-  ], 'summary') || suggestSourceSummary(canonicalResume, originalText);
+  const summary = canonicalResumeResult.basics.summary?.trim() || canonicalResume.basics.summary
+    || suggestSourceSummary(canonicalResume, originalText);
   const proposed = { ...canonicalResume, basics: { ...canonicalResume.basics, summary }, experience };
   const changes = resumeChanges(canonicalResume, proposed);
   const validation = validateResume(proposed, canonicalResume);
