@@ -1,3 +1,4 @@
+import { useTabActive } from '@/layout/WorkspaceTabs';
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApplicationDraftSchema, RecordedApplicationStatusSchema, type ApplicationDraft, type RecordedApplicationStatus } from '@jobnavigator/shared';
@@ -101,11 +102,13 @@ export function Applications() {
 }
 
 function ApplicationList() {
+  const visible = useTabActive();
   const [items, setItems] = useState<ApplicationView[]>();
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<'all' | ApplicationStatus>('all');
 
   useEffect(() => {
+    if (!visible) return;
     let mounted = true;
     const refresh = () => listApplications().then(result => {
       if (mounted) {
@@ -116,7 +119,7 @@ function ApplicationList() {
     void refresh();
     const timer = window.setInterval(refresh, 5_000);
     return () => { mounted = false; window.clearInterval(timer); };
-  }, []);
+  }, [visible]);
 
   const metrics = [
     { label: 'Tracked', count: items?.length },
@@ -186,6 +189,7 @@ function ApplicationList() {
 }
 
 function ApplicationDetail({ jobId }: { jobId: string }) {
+  const visible = useTabActive();
   const [query] = useSearchParams();
   const [workspace, setWorkspace] = useState<ApplicationWorkspace>();
   const [resume, setResume] = useState('');
@@ -195,6 +199,7 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!visible) return;
     let mounted = true;
     const refresh = () => getApplicationWorkspace(jobId).then(data => {
       if (!mounted) return;
@@ -205,7 +210,7 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
     }).catch(err => { if (mounted) setError(err instanceof Error ? err.message : 'Could not load the job.'); });
     void refresh();
     return () => { mounted = false; };
-  }, [jobId, query]);
+  }, [jobId, query, visible]);
 
   const record = workspace?.application;
   const update = async (action: () => Promise<ApplicationView>) => {

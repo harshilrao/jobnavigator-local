@@ -1,3 +1,4 @@
+import { useTabReturn } from '@/layout/WorkspaceTabs';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { DocumentPreview } from '../components/TemplatePreview';
@@ -45,6 +46,7 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
   const requestedResume = searchParams.get('resume');
   const requestedMatch = searchParams.get('match');
   const [job, setJob] = useState<JobView>();
+  const [optionsVersion, refreshOptions] = useState(0);
   const [resumes, setResumes] = useState<ResumeOption[]>([]);
   const [reports, setReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<CoverLetterTemplateView[]>([]);
@@ -56,6 +58,10 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
   const [busy, setBusy] = useState<'generating' | 'approving' | 'exporting'>();
   const [progress, setProgress] = useState('Generating your cover letter…');
   const [error, setError] = useState<string>();
+
+  useTabReturn(() => {
+    if (!loading && !resumes.length) refreshOptions(version => version + 1);
+  });
 
   useEffect(() => {
     let active = true;
@@ -91,7 +97,7 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
       if (active) setLoading(false);
     });
     return () => { active = false; };
-  }, [jobId, requestedResume, requestedMatch]);
+  }, [jobId, requestedResume, requestedMatch, optionsVersion]);
 
   const selectedResume = resumes.find(option => option.id === resumeId);
   const eligibleReports = reports.filter(report => report.resumeId === selectedResume?.originalId);

@@ -1,3 +1,4 @@
+import { useTabReturn } from '@/layout/WorkspaceTabs';
 import { useState, useEffect, useMemo } from 'react';
 import { reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -115,6 +116,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const [highlight, setHighlight] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [ready, setReady] = useState(false);
+  const [optionsVersion, refreshOptions] = useState(0);
   const [documents, setDocuments] = useState<DocumentView[]>([]);
   const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
@@ -126,6 +128,11 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     error: null,
     activeTab: 'changes',
     reviewSection: 'summary',
+  });
+  useTabReturn(() => {
+    if (ready && state.step === 'select' && (!documents.length || !job?.description?.trim())) {
+      refreshOptions(version => version + 1);
+    }
   });
   const { reviewSection } = state;
   const reviewSections = getResumeReviewSections(state.draft);
@@ -164,7 +171,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       })
       .finally(() => { if (!cancelled) setReady(true); });
     return () => { cancelled = true; };
-  }, [jobId, searchParams]);
+  }, [jobId, searchParams, optionsVersion]);
 
   const reviewedResume = useMemo(() => {
     if (!state.draft) return undefined;
@@ -484,7 +491,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       {state.step === 'polling' && <section role="status" className={panel + ' py-16 text-center'}>
         <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-4 border-indigo-100 border-t-indigo-700" />
         <h2 className="font-semibold">{state.pollingProgress}</h2>
-        <p className={muted}>Keep this page open while your draft is prepared.</p>
+        <p className={muted}>You can switch tabs. Return to this job to review your draft.</p>
       </section>}
       {state.step === 'preview' && state.tailoredResponse && renderedHtml && <>
         <div className="flex flex-wrap items-center gap-2">
@@ -501,7 +508,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         </div>
         {state.activeTab === 'preview' && <section className={panel + ' space-y-3'}>{comparison}</section>}
         {state.activeTab === 'revisions' && history}
-        {state.activeTab === 'changes' && (reviewSection ? <>
+        <div hidden={state.activeTab !== 'changes'} className="space-y-4">{reviewSection ? <>
           <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <section aria-label={reviewSections.find(s => s.id === reviewSection)?.label} className={panel + ' space-y-4'}>
               <label className="grid gap-1 text-sm font-semibold">Edit section
@@ -579,7 +586,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
             <ul className="list-disc pl-5">{checks.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
           </section>}
           <DocumentPreview title="Final resume preview" html={renderedHtml} />
-        </div>)}
+        </div>}</div>
       </>}
       {approved && renderedHtml && <>
         <div className={panel + ' flex flex-wrap items-center gap-2'}>
