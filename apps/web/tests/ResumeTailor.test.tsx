@@ -139,6 +139,10 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   }), expect.anything());
   expect(summary.getByText('Review this draft.')).toBeTruthy();
   fireEvent.change(summary.getByLabelText('Suggested summary'), { target: { value: 'Developed internal dashboards.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+  expect(screen.queryByRole('region', { name: 'Summary' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(overlay('Summary').getByDisplayValue('Developed internal dashboards.')).toBeTruthy();
   expect(summary.queryByText('Review this draft.')).toBeNull();
   expect(previewText()).not.toContain('Developed internal dashboards.');
   fireEvent.click(overlay('Summary').getByRole('button', { name: 'Apply to resume' }));

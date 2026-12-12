@@ -1,3 +1,4 @@
+import { useTabActive } from '@/layout/WorkspaceTabs';
 import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -57,6 +58,7 @@ function getTypeBadge(type: GeneratedDocumentType) {
 }
 
 export function GeneratedDocuments() {
+  const visible = useTabActive();
   const navigate = useNavigate();
   const { jobId } = useParams<{ jobId?: string }>();
   const [docs, setDocs] = useState<GeneratedDocumentView[]>([]);
@@ -73,7 +75,6 @@ export function GeneratedDocuments() {
   const [previewLoading, setPreviewLoading] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const data = await listGeneratedDocuments(jobId);
@@ -86,8 +87,8 @@ export function GeneratedDocuments() {
   }, [jobId]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (visible) void load();
+  }, [load, visible]);
 
   const handleApprove = async (id: string) => {
     setError(null);

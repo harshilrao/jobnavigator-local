@@ -1,3 +1,4 @@
+import { useTabActive } from '@/layout/WorkspaceTabs';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ApplicationView } from '@jobnavigator/shared';
@@ -22,10 +23,12 @@ const workflow: { icon: WorkspaceIconName; title: string; path: string; descript
 ];
 
 export function Dashboard() {
+  const visible = useTabActive();
   const [data, setData] = useState<DashboardData | null>(null);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
+    if (!visible) return;
     let active = true;
     void Promise.allSettled([
       getJobs({ page: 1, limit: 1, sort: 'createdAt', order: 'desc' }),
@@ -39,7 +42,7 @@ export function Dashboard() {
       });
     });
     return () => { active = false; };
-  }, [reload]);
+  }, [reload, visible]);
 
   const applications = data?.applications;
   const latest = applications
