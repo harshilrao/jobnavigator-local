@@ -12,7 +12,7 @@ import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMConfig } from '../../ai/llm/llmClient';
 import {
-  auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
+  summaryFocus, auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { isGroundedRewrite, summaryInstructions } from './resumeRewritePolicy';
@@ -219,12 +219,7 @@ function applyTailoredOutput(
   const skills = requiredKeywords
     ? [...baseResume.skills].sort((left, right) => relevance(right.name) - relevance(left.name))
     : baseResume.skills;
-  const summaryEvidence = [
-    ...baseResume.skills.map(skill => skill.name),
-    ...baseResume.experience.flatMap(role => [role.title, role.company, role.description ?? '', ...role.highlights, ...role.technologies]),
-    ...baseResume.projects.flatMap(project => [project.description ?? '', ...project.highlights, ...project.technologies]),
-  ];
-  const summary = keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence, 'summary');
+  const summary = output.summary?.trim() || baseResume.basics.summary;
   const conciseSummary = summary &&
     !/\b(?:we|our|you|your)\b/i.test(summary) && !/(?:^|[.!?]\s+)hands-on experience\b/i.test(summary)
     ? selectSummarySentences(summary, jobKeywords) : undefined;
@@ -447,8 +442,7 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
   const priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
   const requiredKeywords = supportedKeywords.filter(term => priorities.get(term) === 'Critical');
 
-  const summaryTerms = [...new Set([...requiredKeywords, ...supportedKeywords])]
-    .filter(term => priorities.get(term) !== 'Low').slice(0, 4);
+  const summaryTerms = summaryFocus(job.jdText, jobKeywords).focus;
   const customRewrite = useMultiStage
     ? await getStagePrompt(ownerId, 'rewrite')
     : await getSetting(ownerId, baseResumeId === 'persona' ? SETTING_KEYS.PERSONA_TAILOR_PROMPT : SETTING_KEYS.CV_TAILOR_PROMPT);
@@ -468,7 +462,7 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
       `${customRewrite}
 
 ${rewriteInstructions}
-In the summary, prioritize the supplied SUMMARY FOCUS TERMS in natural sentences about documented work, including relevant earlier roles. Omit unrelated durations or technology lists. Do not attribute a listed skill to a particular job without evidence.
+In the summary, choose relevant SUMMARY FOCUS TERMS from the posting. Where a skill is new, describe it as a career goal rather than prior experience. Omit unrelated durations or technology lists. Do not attribute a listed skill to a particular job without evidence.
 ${keywordInstructions}
 Leave the skills section as supplied. Return JSON with summary, experience [{ company, title, description, bullets }], and projects [{ name, description, bullets }].`,
       guidance,

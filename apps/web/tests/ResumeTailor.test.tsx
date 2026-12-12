@@ -131,12 +131,15 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   fireEvent.click(summary.getByRole('button', { name: 'Keep original' }));
   expect(previewText()).not.toContain('Developed dashboards.');
   fireEvent.change(summary.getByLabelText('Professional summary'), { target: { value: 'Built internal dashboards.' } });
-  suggest.mockResolvedValueOnce({ text: 'Developed internal dashboards.' });
+  suggest.mockResolvedValueOnce({ text: 'Developed useful internal dashboards.', notice: 'Review this draft.' });
   fireEvent.click(summary.getByRole('button', { name: 'Suggest a summary' }));
   await summary.findByRole('button', { name: 'Apply to resume' });
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
     kind: 'summary', original: 'Built internal dashboards.', evidence: expect.stringContaining('Checked invoices.'), jdText: 'Build dashboards with TypeScript.',
   }), expect.anything());
+  expect(summary.getByText('Review this draft.')).toBeTruthy();
+  fireEvent.change(summary.getByLabelText('Suggested summary'), { target: { value: 'Developed internal dashboards.' } });
+  expect(summary.queryByText('Review this draft.')).toBeNull();
   expect(previewText()).not.toContain('Developed internal dashboards.');
   fireEvent.click(overlay('Summary').getByRole('button', { name: 'Apply to resume' }));
   expect(focus()?.textContent).toContain('Developed internal dashboards.');

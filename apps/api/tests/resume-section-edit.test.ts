@@ -80,20 +80,63 @@ const webAnswer = 'I customized Shopify themes using HTML, CSS and JavaScript. I
 it('retries an unrelated summary and accepts a web-focused rewrite without old Salesforce metrics', async () => {
   draft.mockResolvedValueOnce({ text: webSummary.original }).mockResolvedValueOnce({ text: webAnswer });
   expect(await suggestResumeSectionEdit('owner', webSummary)).toEqual({ text: webAnswer });
-  expect(JSON.parse(draft.mock.calls[0][0][1].content).focus.sort()).toEqual(['CSS', 'HTML', 'JavaScript', 'Testing']);
+  expect(JSON.parse(draft.mock.calls[0][0][1].content).focus).toEqual(expect.arrayContaining(['CSS', 'HTML', 'JavaScript', 'Testing', 'PHP']));
   expect(draft).toHaveBeenCalledTimes(2);
 });
 
-it.each(['I wrote Java and PHP.', 'I used MySQL.', 'I performed quality assurance.', 'I managed 12 stores.',
-  'I wrote SQL queries.', 'I used Linux.', 'I handled customer service.', 'I administered Oracle.'])(
-  'blocks an unsupported addition to the summary: %s', async extra => {
-    draft.mockResolvedValue({ text: webAnswer + ' ' + extra });
-    expect(await suggestResumeSectionEdit('owner', webSummary)).toHaveProperty('error');
-    expect(draft).toHaveBeenCalledTimes(2);
-  },
-);
+it('can draft from the posting alone, including a term missing from the resume', async () => {
+  const text = 'I am looking for a web development role focused on PHP and MySQL.';
+  draft.mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', {
+    ...webSummary, evidence: '', original: '', keyword: 'PHP',
+  })).toEqual({ text });
+  expect(draft).toHaveBeenCalledTimes(1);
+});
+
+it('retries for a selected keyword even if the resume does not mention it', async () => {
+  const text = 'I want to apply my web development experience to PHP projects.';
+  draft.mockResolvedValueOnce({ text: webAnswer }).mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', { ...webSummary, keyword: 'PHP' })).toEqual({ text });
+});
 
 it('does not return a keyword-free Salesforce summary when the retry also misses the job', async () => {
   draft.mockResolvedValue({ text: 'I developed Salesforce billing interfaces.' });
   expect(await suggestResumeSectionEdit('owner', webSummary)).toHaveProperty('error');
+});
+
+it('keeps a relevant fourth sentence when shortening a draft instead of rejecting the whole summary', async () => {
+  draft.mockResolvedValue({ text: 'I build websites. I enjoy debugging. I work with design teams. I use JavaScript to build forms.' });
+  const result = await suggestResumeSectionEdit('owner', { ...webSummary, keyword: 'JavaScript' });
+  expect(result.text).toContain('I use JavaScript to build forms.');
+  expect(result.text?.split('. ').length).toBeLessThanOrEqual(3);
+  expect(draft).toHaveBeenCalledTimes(1);
+});
+
+it('keeps an overlong single sentence editable after the retry and explains the actual issue', async () => {
+  const text = 'I use JavaScript to build forms ' + 'and improve accessibility '.repeat(18) + 'for customers.';
+  draft.mockResolvedValueOnce({ text }).mockResolvedValueOnce({ text: null });
+  expect(await suggestResumeSectionEdit('owner', webSummary)).toMatchObject({
+    text, notice: expect.stringContaining('55 words'),
+  });
+  expect(draft.mock.calls[1][0][0].content).toContain('shorten');
+});
+
+it('recognizes relevant job terms outside the first twelve prompt hints', async () => {
+  const jdText = 'Angular AWS Azure CSS Docker Excel Git HTML Java Linux MySQL PHP Python React SQL TypeScript';
+  const text = 'I use TypeScript to build web applications.';
+  draft.mockResolvedValue({ text });
+  expect(await suggestResumeSectionEdit('owner', { ...webSummary, jdText })).toEqual({ text });
+  expect(draft).toHaveBeenCalledTimes(1);
+});
+
+it('explains a missed selected term while preserving an otherwise relevant draft', async () => {
+  draft.mockResolvedValue({ text: webAnswer });
+  expect(await suggestResumeSectionEdit('owner', { ...webSummary, keyword: 'PHP' })).toMatchObject({
+    text: webAnswer, notice: expect.stringContaining('PHP'),
+  });
+});
+
+it('identifies unchanged output separately from a missing keyword', async () => {
+  draft.mockResolvedValue({ text: webSummary.original });
+  expect(await suggestResumeSectionEdit('owner', webSummary)).toEqual({ error: expect.stringContaining('repeated') });
 });

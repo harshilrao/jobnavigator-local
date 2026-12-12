@@ -13,10 +13,13 @@ it('preserves evidence from an earlier job and skills at the end of a long resum
   expect(context.jdText.length).toBeLessThanOrEqual(6000);
   expect(context.evidence).toContain('Shopify');
   expect(context.evidence).toContain('testing');
-  expect(context.focus.sort()).toEqual(['CSS', 'HTML', 'JavaScript', 'Testing']);
+  expect(context.focus.slice(0, 4).sort()).toEqual(['CSS', 'HTML', 'JavaScript', 'Testing']);
 });
 
-it('does not turn a near match or a skill gap into supported experience', () => {
-  const { focus } = summaryFocus('Java, JavaScript, Linux, SQL, MySQL, PHP', ['JavaScript', 'SOQL', 'No experience with Linux'], ['PHP']);
-  expect(focus).toEqual(['JavaScript']);
+it('offers job keywords without matching resume evidence and prioritizes a selected term', () => {
+  const jd = 'Java, JavaScript, Linux, SQL, MySQL, PHP';
+  const { focus } = summaryFocus(jd, [], 'PHP');
+  expect(focus[0]).toBe('PHP');
+  expect(focus).toEqual(expect.arrayContaining(['SQL', 'Java', 'Linux', 'MySQL']));
+  expect(summaryContext(jd, []).focus).toEqual(summaryContext(jd, ['SOQL']).focus);
 });

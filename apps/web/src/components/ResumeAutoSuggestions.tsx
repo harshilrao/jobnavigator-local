@@ -7,11 +7,11 @@ import type { ResumeWritingSection } from './resumeReviewSections';
 const batchSize = 3;
 const entryId = (target: EditTarget) => target.id.slice(0, target.id.lastIndexOf(':'));
 
-function availablePoints(draft: CanonicalResume, section: ResumeWritingSection) {
+function availablePoints(draft: CanonicalResume, section: ResumeWritingSection, hasJob = false) {
   const allTargets = editTargets(draft);
   if (section === 'summary') {
     return allTargets.filter(target => target.id === 'summary' && target.original.length <= 5000
-      && (resumeText(target.original) || target.evidence.some(line => resumeText(line))));
+      && (hasJob || resumeText(target.original) || target.evidence.some(line => resumeText(line))));
   }
   const visibleEntries = new Set(draft[section].flatMap((entry, index) => {
     if ('name' in entry && !resumeText(entry.name)) return [];
@@ -36,6 +36,7 @@ function availablePoints(draft: CanonicalResume, section: ResumeWritingSection) 
 interface PointSuggestion {
   target: EditTarget;
   text: string;
+  notice?: string;
 }
 
 function samePoint(current: EditTarget | undefined, generated: EditTarget) {
@@ -59,9 +60,9 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
   const [status, setStatus] = useState('');
   const activeRequest = useRef<AbortController>();
   const nextPoint = useRef(0);
-  const points = availablePoints(draft, section);
+  const points = availablePoints(draft, section, Boolean(jdText?.trim()));
   const context = section === 'summary' && points[0] && jdText
-    ? summaryContext(jdText, points[0].evidence, jobTerms, undefined, points[0].original)
+    ? summaryContext(jdText, points[0].evidence, jobTerms)
     : undefined;
 
   useEffect(() => () => activeRequest.current?.abort(), []);
@@ -94,7 +95,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
         });
         if (controller.signal.aborted) return;
         const text = resumeText(response?.text).replace(/^[-*•]\s+/, '');
-        if (text && text !== resumeText(target.original)) results.push({ target, text });
+        if (text && text !== resumeText(target.original)) results.push({ target, text, notice: response?.notice });
       }
       nextPoint.current = start + batch.length;
       setSuggestions(results);
@@ -111,7 +112,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
 
   const apply = ({ target, text }: PointSuggestion) => {
     onApply(current => {
-      const latest = availablePoints(current, section).find(point => point.id === target.id);
+      const latest = availablePoints(current, section, Boolean(jdText?.trim())).find(point => point.id === target.id);
       if (!latest || !samePoint(latest, target)) return { draft: current };
       return { draft: latest.apply(current, text), replaces: latest.replaces ? [latest.replaces] : undefined };
     });
@@ -122,8 +123,8 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
   return (
     <section aria-label="AI suggestions" className="space-y-3">
       {context && <p className="text-sm text-slate-600 dark:text-slate-300">
-        {context.focus.length ? 'Job terms supported by your resume · ' + context.focus.join(', ')
-          : 'No matching skills detected. Add relevant experience before suggesting a summary.'}
+        {context.focus.length ? 'Job description keywords · ' + context.focus.join(', ')
+          : 'The summary will use the job description.'}
       </p>}
       <button type="button" disabled={disabled || Boolean(progress) || !points.length} onClick={() => void generate()}
         className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
@@ -140,9 +141,20 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
           return <li key={target.id} className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-900">
             <p className="font-medium">{target.label}</p>
             {target.original && <p className="text-slate-600 dark:text-slate-300"><span className="font-medium">Original wording</span><br />{target.original}</p>}
-            <p>{text}</p>
+            {suggestion.notice && <p role="status" className="text-amber-800 dark:text-amber-200">{suggestion.notice}</p>}
+            {section === 'summary' ? <label className="grid gap-1">
+              Suggested summary
+              <textarea aria-label="Suggested summary" className="w-full rounded-lg border p-2 dark:bg-slate-900" rows={6}
+                maxLength={5000} disabled={disabled || Boolean(progress) || stale} value={text}
+                onChange={event => {
+                  const value = event.target.value;
+                  setSuggestions(items => items.map(item => item.target.id === target.id
+                    ? { ...item, text: value, notice: undefined } : item));
+                }} />
+              <span className="text-xs">{text.trim().split(/\s+/).filter(Boolean).length} words</span>
+            </label> : <p>{text}</p>}
             {stale && <p className="text-slate-600 dark:text-slate-300">This entry changed. Generate a new point to apply it.</p>}
-            <button type="button" disabled={disabled || Boolean(progress) || stale} onClick={() => apply(suggestion)}
+            <button type="button" disabled={disabled || Boolean(progress) || stale || !text.trim()} onClick={() => apply({ ...suggestion, text: text.trim() })}
               className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium disabled:opacity-50 dark:border-slate-600">
               Apply to resume
             </button>
