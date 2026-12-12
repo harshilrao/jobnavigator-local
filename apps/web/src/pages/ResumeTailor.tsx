@@ -527,10 +527,10 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                 )}
                 {state.draft && state.generatedDocId && writingSection && <>
                   {wording && <ResumeSectionSuggestions key={wording.revision} draft={state.draft} source={state.originalResume}
-                    documentId={state.generatedDocId} topic={wording.topic} jdText={job?.description} disabled={state.loading}
+                    documentId={state.generatedDocId} topic={wording.topic} jdText={job?.description} jobTerms={reviewKeywords} disabled={state.loading}
                     onApply={applyWordingUpdate} onClose={() => setWording(undefined)} />}
                   <ResumeAutoSuggestions draft={state.draft} section={writingSection} documentId={state.generatedDocId}
-                    jdText={job?.description} disabled={state.loading} onApply={applyWordingUpdate} />
+                    jdText={job?.description} jobTerms={reviewKeywords} disabled={state.loading} onApply={applyWordingUpdate} />
                 </>}
                 {sectionChanges.length > 0 && (
                   <details className={panel}>

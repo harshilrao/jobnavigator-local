@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { containsJobKeyword, experienceHeading, parseResumeSectionWording, removeResumeHighlight, roleTitle } from '@jobnavigator/shared';
+import { summaryContext, containsJobKeyword, experienceHeading, parseResumeSectionWording, removeResumeHighlight, roleTitle } from '@jobnavigator/shared';
 import { ResumeSectionSuggestionError, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import type { ResumeWritingSection } from './resumeReviewSections';
 
@@ -121,12 +121,13 @@ export function editTargets(resume: CanonicalResume, source?: CanonicalResume) {
 
 const control = 'w-full rounded-lg border border-slate-300 bg-white p-2 text-sm dark:border-slate-600 dark:bg-slate-900';
 
-export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdText, disabled, onApply, onClose }: {
+export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdText, jobTerms, disabled, onApply, onClose }: {
   draft: CanonicalResume;
   source?: CanonicalResume;
   documentId: string;
   topic: ResumeWordingTopic;
   jdText?: string | null;
+  jobTerms?: string[];
   disabled: boolean;
   onApply: (update: (draft: CanonicalResume) => WordingUpdate) => void;
   onClose: () => void;
@@ -192,8 +193,11 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
           ? [...entry.evidence.filter(line => containsJobKeyword(line, keyword, true)),
             ...entry.evidence.filter(line => !containsJobKeyword(line, keyword, true))]
           : entry.evidence;
+        const context = entry.kind === 'summary' && jdText
+          ? summaryContext(jdText, entry.evidence, jobTerms, keyword, entry.original)
+          : undefined;
         const response = await suggestResumeSectionEdit(documentId, {
-          kind: entry.kind, original: entry.original, evidence: evidence.join('\n').slice(0, 4000),
+          kind: entry.kind, original: entry.original, evidence: context?.evidence ?? evidence.join('\n').slice(0, 4000),
           facts: entryFacts, existingWording: entry.existingWording?.slice(0, 5000),
           previousSuggestions: previousSuggestions[index].length ? previousSuggestions[index] : undefined,
           hint: target.entries
@@ -202,7 +206,8 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
             ).slice(-12).join(', ')).slice(0, 500)
             : topic.hint?.slice(0, 500),
           keyword: target.entries ? undefined : keyword,
-          jdText: fromJobDescription ? jdText?.trim().slice(0, 6000) : undefined,
+          jdText: context?.jdText ?? (fromJobDescription ? jdText?.trim().slice(0, 6000) : undefined),
+          jobTerms: context?.jobTerms,
         }, controller.signal).catch(err => {
           if (!target.entries || !(err instanceof ResumeSectionSuggestionError) || err.status !== 422) throw err;
           skipped.push(entry.label);

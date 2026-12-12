@@ -28,6 +28,7 @@ export interface JobKeywordCoverage {
 export type JobKeywordPriority = 'Critical' | 'High' | 'Medium' | 'Low';
 
 const skillNames = [
+  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Microsoft Access', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
   'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
   'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
   'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
@@ -145,7 +146,9 @@ const priorityCues = [
 
 export function classifyJobKeywords(description: string, terms: string[], required: string[] = []) {
   let section = -1;
-  const passages = description.split(/\r?\n/).flatMap(line => {
+  // Imported listings often flatten every heading onto a single line.
+  const alternatives = description.match(/\(any language\b[^)]*\)/gi) ?? [];
+  const passages = description.replace(/\s+(?=(?:nice to have\s*:|required skills\s*\/\s*experience\b))/gi, '\n').split(/\r?\n/).flatMap(line => {
     const [heading, content] = line.trim().split(/:(.*)/s);
     const headingPriority = priorityCues.findIndex(cue => cue.test(heading));
     if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
@@ -160,7 +163,13 @@ export function classifyJobKeywords(description: string, terms: string[], requir
   });
   return new Map(terms.map(term => {
     const matches = passages.filter(passage => containsJobKeyword(passage.text, term));
-    const priority = required.some(hint => containsJobKeyword(hint, term))
+    // A language listed as one of several examples is not individually mandatory.
+    if (alternatives.some(group => containsJobKeyword(group, term))
+        && !containsJobKeyword(description.replace(/\(any language\b[^)]*\)/gi, ''), term)) {
+      return [term, 'High'] as const;
+    }
+    const optional = matches.length > 0 && matches.every(passage => passage.priority === 3);
+    const priority = !optional && required.some(hint => containsJobKeyword(hint, term))
       ? 0 : matches.reduce((best, passage) => Math.min(best, passage.priority), 3);
     return [term, priorities[priority]] as const;
   }));

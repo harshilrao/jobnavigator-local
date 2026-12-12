@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { resumeText } from '@jobnavigator/shared';
+import { resumeText, summaryContext } from '@jobnavigator/shared';
 import { ResumeSectionSuggestionError, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import { editTargets, type EditTarget, type WordingUpdate } from './ResumeSectionSuggestions';
 import type { ResumeWritingSection } from './resumeReviewSections';
@@ -44,11 +44,12 @@ function samePoint(current: EditTarget | undefined, generated: EditTarget) {
     && (Boolean(current.original) || current.evidence.join('\n') === generated.evidence.join('\n'));
 }
 
-export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disabled, onApply }: {
+export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobTerms, disabled, onApply }: {
   draft: CanonicalResume;
   section: ResumeWritingSection;
   documentId: string;
   jdText?: string | null;
+  jobTerms?: string[];
   disabled: boolean;
   onApply: (update: (draft: CanonicalResume) => WordingUpdate) => void;
 }) {
@@ -59,6 +60,9 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disa
   const activeRequest = useRef<AbortController>();
   const nextPoint = useRef(0);
   const points = availablePoints(draft, section);
+  const context = section === 'summary' && points[0] && jdText
+    ? summaryContext(jdText, points[0].evidence, jobTerms, undefined, points[0].original)
+    : undefined;
 
   useEffect(() => () => activeRequest.current?.abort(), []);
 
@@ -67,6 +71,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disa
     const controller = new AbortController();
     activeRequest.current = controller;
     setError('');
+    if (section === 'summary') setSuggestions([]);
     setStatus('');
 
     const start = nextPoint.current % points.length;
@@ -78,12 +83,13 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disa
         const previous = suggestions.find(suggestion => suggestion.target.id === target.id && samePoint(target, suggestion.target));
         const response = await suggestResumeSectionEdit(documentId, {
           kind: target.kind === 'section' ? 'bullet' : target.kind, original: target.original,
-          evidence: target.kind === 'summary' || !target.original ? target.evidence.join('\n').slice(0, 4000) : '',
+          evidence: context?.evidence ?? (target.kind === 'summary' || !target.original ? target.evidence.join('\n').slice(0, 4000) : ''),
           facts: '', existingWording: target.existingWording?.slice(0, 5000),
           previousSuggestions: previous ? [previous.text] : undefined,
-          jdText: jdText?.trim().slice(0, 6000) || undefined,
+          jdText: context?.jdText || jdText?.trim().slice(0, 6000) || undefined,
+          jobTerms: context?.jobTerms,
         }, controller.signal).catch(err => {
-          if (!(err instanceof ResumeSectionSuggestionError) || err.status !== 422) throw err;
+          if (section === 'summary' || !(err instanceof ResumeSectionSuggestionError) || err.status !== 422) throw err;
           return undefined;
         });
         if (controller.signal.aborted) return;
@@ -115,6 +121,10 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disa
 
   return (
     <section aria-label="AI suggestions" className="space-y-3">
+      {context && <p className="text-sm text-slate-600 dark:text-slate-300">
+        {context.focus.length ? 'Job terms supported by your resume · ' + context.focus.join(', ')
+          : 'No matching skills detected. Add relevant experience before suggesting a summary.'}
+      </p>}
       <button type="button" disabled={disabled || Boolean(progress) || !points.length} onClick={() => void generate()}
         className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
         {section === 'summary' ? 'Suggest a summary' : 'Suggest bullet points'}

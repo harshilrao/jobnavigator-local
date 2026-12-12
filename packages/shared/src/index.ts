@@ -136,3 +136,4 @@ export {
   type JobKeywordCoverage,
 } from './resumeKeywords';
 export { reviewResumeFacts, type ResumeFactCorrection } from './resumeFactReview';
+export { summaryContext, summaryFocus } from './resumeSummaryFocus';
