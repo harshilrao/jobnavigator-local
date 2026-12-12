@@ -9,7 +9,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('finalizes sections in order, generates wording for the active section, and approves the reviewed resume', async () => {
+it('opens the tailored draft, supports direct edits in any order and approves the reviewed content', async () => {
   const original: api.CanonicalResume = {
     basics: { name: 'Morgan Chen' },
     experience: [
@@ -93,81 +93,85 @@ it('finalizes sections in order, generates wording for the active section, and a
   const generate = await screen.findByRole('button', { name: 'Generate Tailored Resume' });
   expect(await screen.findByText('Developer, Westline')).toBeTruthy();
   await waitFor(() => expect(generate.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(screen.getByText('Explore job keywords'));
   expect(screen.getByRole('heading', { name: 'Keywords by resume section' })).toBeTruthy();
   expect(screen.getByRole('list', { name: 'Experience keyword suggestions' }).textContent).toContain('TypeScript');
   fireEvent.click(generate);
   const overlay = (name: string) => within(screen.getByRole('region', { name }));
-  const finalize = () => fireEvent.click(screen.getByRole('button', { name: /^Finalize section/ }));
-  const editSection = () => fireEvent.click(screen.getByText('Edit section', { selector: 'summary' }));
+  const jump = (value: string) => fireEvent.change(screen.getByLabelText('Edit section'), { target: { value } });
+  const highlight = () => fireEvent.click(screen.getByLabelText('Highlight edits and keywords'));
+  const finish = () => fireEvent.click(screen.getByRole('button', { name: 'Review & finish' }));
   const approveButton = () => screen.queryByRole('button', { name: /^Approve (corrected )?resume$/ });
   const preview = () => screen.getByTitle('Live resume preview').getAttribute('srcdoc') ?? '';
   const previewDocument = () => new DOMParser().parseFromString(preview(), 'text/html');
   const previewText = () => previewDocument().body.textContent ?? '';
   const focus = () => previewDocument().querySelector('[data-resume-review-focus]');
 
-  await screen.findByRole('region', { name: 'Contact details' });
+  await screen.findByRole('region', { name: 'Summary' });
+  expect(previewText()).toContain('Developed dashboards.');
+  expect(previewText()).toContain('Maintained a changelog.');
+  expect(previewText()).toContain('Checked invoices.');
+  expect(focus()).toBeNull();
+  finish();
+  expect(approveButton()).toBeTruthy();
+  expect(screen.getByText(/Add an email or phone/)).toBeTruthy();
+  expect(approve).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  jump('contact');
+  highlight();
   expect(focus()?.querySelector('h1')?.textContent).toBe('Morgan Chen');
-  expect(screen.queryByRole('region', { name: 'Summary' })).toBeNull();
-  expect(approveButton()).toBeNull();
-  editSection();
   fireEvent.change(overlay('Contact details').getByLabelText('Name'), { target: { value: 'Morgan A. Chen' } });
   expect(previewText()).toContain('Morgan A. Chen');
-  finalize();
-
+  jump('summary');
   const summary = overlay('Summary');
-  expect(previewText()).not.toContain('Developed dashboards.');
-  fireEvent.click(summary.getByRole('button', { name: 'Use suggestion' }));
+  fireEvent.click(summary.getByText(/Original and suggested wording/));
+  expect(summary.getByRole('button', { name: 'Use suggestion' }).hasAttribute('disabled')).toBe(true);
   expect(focus()?.querySelector('h2')?.textContent).toBe('Professional Summary');
   expect(previewDocument().querySelector('[data-resume-review-context] h2')?.textContent).toBe('Skills');
   fireEvent.click(summary.getByRole('button', { name: 'Keep original' }));
   expect(previewText()).not.toContain('Developed dashboards.');
-  editSection();
   fireEvent.change(summary.getByLabelText('Professional summary'), { target: { value: 'Built internal dashboards.' } });
   suggest.mockResolvedValueOnce({ text: 'Developed internal dashboards.' });
-  fireEvent.click(summary.getByRole('button', { name: 'Auto generate' }));
+  fireEvent.click(summary.getByRole('button', { name: 'Suggest a summary' }));
   await summary.findByRole('button', { name: 'Apply to resume' });
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
-    kind: 'summary', original: 'Built internal dashboards.', jdText: 'Build dashboards with TypeScript.',
+    kind: 'summary', original: 'Built internal dashboards.', evidence: expect.stringContaining('Checked invoices.'), jdText: 'Build dashboards with TypeScript.',
   }), expect.anything());
   expect(previewText()).not.toContain('Developed internal dashboards.');
-  fireEvent.click(summary.getByRole('button', { name: 'Minimize editor' }));
-  expect(screen.queryByRole('region', { name: 'Summary' })).toBeNull();
-  expect(focus()).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Return to section review' }));
   fireEvent.click(overlay('Summary').getByRole('button', { name: 'Apply to resume' }));
   expect(focus()?.textContent).toContain('Developed internal dashboards.');
-  finalize();
-
+  jump('skills');
   const skills = overlay('Skills');
-  fireEvent.click(skills.getByRole('button', { name: 'Minimize editor' }));
-  expect(screen.queryByRole('region', { name: 'Skills' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Return to section review' }));
   fireEvent.click(skills.getByRole('button', { name: 'Auto categorize skills' }));
   const applyCategories = await skills.findByRole('button', { name: 'Apply categories' });
-  expect(categorize).toHaveBeenCalledWith('draft', ['SQL', 'TypeScript'], expect.anything());
+  expect(categorize).toHaveBeenCalledWith('draft', ['TypeScript', 'SQL'], expect.anything());
   expect(previewText()).not.toContain('Data and Query Languages');
   fireEvent.click(applyCategories);
   expect(previewText()).toContain('Data and Query Languages: SQL');
   expect(previewText()).toContain('Programming Languages: TypeScript');
-  finalize();
+  jump('experience');
 
   const experience = overlay('Experience');
   expect(focus()?.querySelector('h2')?.textContent).toBe('Work Experience');
   expect(previewText()).toContain('Developer, Northline');
   expect(previewText()).not.toContain('Developer at Northline');
   expect(experience.queryByText('Developed dashboards.')).toBeNull();
+  fireEvent.click(experience.getByText(/Original and suggested wording/));
   fireEvent.click(experience.getByRole('button', { name: 'Next' }));
+  fireEvent.click(experience.getByRole('button', { name: 'Keep original' }));
+  expect(previewText()).toContain('Kept a changelog.');
   fireEvent.click(experience.getByRole('button', { name: 'Use suggestion' }));
 
   suggest.mockResolvedValueOnce({ text: 'Prepared reports.' })
     .mockResolvedValueOnce({ text: 'Verified invoices.' })
     .mockResolvedValueOnce({ text: 'Validated audit records.' });
-  fireEvent.click(experience.getByRole('button', { name: 'Auto generate' }));
+  fireEvent.click(experience.getByRole('button', { name: 'Suggest bullet points' }));
   const point = await experience.findByText('Prepared reports.');
   expect(previewText()).not.toContain('Prepared reports.');
-  editSection();
   const analyst = within(experience.getByText('Analyst, Southline', { selector: 'summary' }).closest('details')!);
   fireEvent.change(analyst.getByLabelText('Accomplishment bullets, one per line'), { target: { value: 'Reviewed supplier invoices.' } });
+  fireEvent.change(analyst.getByLabelText('Rewrite with AI'), { target: { value: 'experience:1:0' } });
+  expect(experience.getByLabelText<HTMLSelectElement>('Resume section').value).toBe('experience:1:0');
   const reviewer = within(experience.getByText('Reviewer, Eastline', { selector: 'summary' }).closest('details')!);
   expect(reviewer.getByLabelText<HTMLTextAreaElement>('Role context (optional)').value).toBe('Supported monthly audits.');
   expect(reviewer.getByLabelText<HTMLTextAreaElement>('Accomplishment bullets, one per line').value.match(/Validated records\./g)).toHaveLength(1);
@@ -208,11 +212,10 @@ it('finalizes sections in order, generates wording for the active section, and a
   expect(previewText()).not.toContain('Validated records');
   expect(previewText()).toContain('Supported monthly audits.');
   expect(previewText()).toContain('Maintained a changelog.');
-  finalize();
+  jump('projects');
 
   const projects = overlay('Projects');
-  expect(projects.getByRole('button', { name: 'Auto generate' }).hasAttribute('disabled')).toBe(true);
-  editSection();
+  expect(projects.getByRole('button', { name: 'Suggest bullet points' }).hasAttribute('disabled')).toBe(true);
   fireEvent.click(projects.getByRole('button', { name: 'Add project' }));
   fireEvent.change(projects.getByLabelText('Project name'), { target: { value: 'Reporting Dashboard' } });
   fireEvent.change(projects.getByLabelText('Accomplishment bullets, one per line'), { target: { value: 'Designed a reporting dashboard.' } });
@@ -221,7 +224,7 @@ it('finalizes sections in order, generates wording for the active section, and a
   suggest.mockClear();
   suggest.mockRejectedValueOnce(new api.ResumeSectionSuggestionError('No distinct wording for the first point.', 422))
     .mockResolvedValueOnce({ text: newPoint });
-  fireEvent.click(projects.getByRole('button', { name: 'Auto generate' }));
+  fireEvent.click(projects.getByRole('button', { name: 'Suggest bullet points' }));
   await projects.findByText(newPoint);
   expect(suggest).toHaveBeenCalledTimes(2);
   expect(suggest).toHaveBeenNthCalledWith(1, 'draft', expect.objectContaining({ original: 'Designed a reporting dashboard.' }), expect.anything());
@@ -232,26 +235,19 @@ it('finalizes sections in order, generates wording for the active section, and a
   fireEvent.click(projects.getByRole('button', { name: 'Apply to resume' }));
   expect(focus()?.textContent).toContain(newPoint);
   expect(focus()?.textContent).toContain('Designed a reporting dashboard.');
-  finalize();
+  jump('education');
 
-  expect(overlay('Education').getByRole('button', { name: 'Auto generate' }).hasAttribute('disabled')).toBe(true);
+  expect(overlay('Education').getByRole('button', { name: 'Suggest bullet points' }).hasAttribute('disabled')).toBe(true);
   expect(overlay('Education').queryByRole('list', { name: 'Schools and colleges' })).toBeNull();
   expect(focus()?.querySelectorAll('h3')).toHaveLength(1);
   expect(focus()?.querySelector('h3')?.textContent).toBe(original.education[0].degree);
   expect(focus()?.querySelector('p')?.textContent).toBe(original.education[0].institution);
-  editSection();
   expect(overlay('Education').getAllByLabelText('School or college name')).toHaveLength(1);
-  finalize();
+  jump('languages');
   expect(focus()?.querySelector('h2')?.textContent).toBe('Languages');
-  expect(approveButton()).toBeNull();
+  finish();
+  expect(screen.getByTitle('Final resume preview').getAttribute('srcdoc')).not.toContain('data-resume-');
   expect(approve).not.toHaveBeenCalled();
-  finalize();
-  expect(focus()).toBeNull();
-  expect(screen.getByText('7 of 7 sections finalized')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Reopen Summary' }));
-  expect(approveButton()).toBeNull();
-  finalize();
-
   fireEvent.click(screen.getByRole('button', { name: 'Approve corrected resume' }));
   await screen.findByTitle('Approved resume');
   const approvedHtml = screen.getByTitle('Approved resume').getAttribute('srcdoc');
@@ -264,7 +260,7 @@ it('finalizes sections in order, generates wording for the active section, and a
   expect(approve).toHaveBeenCalledWith('draft', expect.objectContaining({
     basics: expect.objectContaining({ summary: 'Developed internal dashboards.' }),
     languages: original.languages,
-    skills: [{ name: 'SQL', category: 'Data and Query Languages' }, { name: 'TypeScript', category: 'Programming Languages' }],
+    skills: [{ name: 'TypeScript', category: 'Programming Languages' }, { name: 'SQL', category: 'Data and Query Languages' }],
     education: [{ institution: original.education[0].institution, degree: 'Diploma in Data Analysis', fieldOfStudy: undefined, highlights: [] }],
     experience: [
       expect.objectContaining({ company: 'Northline', highlights: ['Prepared reports.', nextSuggestion] }),

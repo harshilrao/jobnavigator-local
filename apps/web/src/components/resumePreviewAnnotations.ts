@@ -143,13 +143,11 @@ export function annotateResumePreview(html: string, originalHtml: string | undef
     });
   }
   if (section) {
-    document.body.setAttribute('data-resume-review-overlay', '');
     focusResumeSection(document, section);
   }
   const style = document.createElement('style');
   style.textContent = '[data-resume-keyword]{background:#fef08a;color:inherit}[data-resume-edit]{color:#1d4ed8;font-weight:600}'
-    + '[data-resume-review-focus]{outline:2px solid #6366f1;outline-offset:4px}[data-resume-review-context]{display:none!important}'
-    + '@media (min-height:25rem){body[data-resume-review-overlay]{padding-bottom:27rem!important}}';
+    + '[data-resume-review-focus]{outline:2px solid #6366f1;outline-offset:4px}';
   document.head.append(style);
   return '<!doctype html>' + document.documentElement.outerHTML;
 }

@@ -17,17 +17,19 @@ function PolishPoints({ prefix, highlights, description, onPolish }: {
   prefix: string; highlights: string[]; description?: string; onPolish: Props['onPolish'];
 }) {
   const points = highlights.flatMap((bullet, index) => bullet.trim() ? [{ bullet, index }] : []);
+  if (!description?.trim() && !points.length) return null;
   return (
-    <div className="flex flex-wrap gap-2">
-      {(description?.trim() || points.length > 0) && (
-        <button type="button" className={polish} onClick={() => onPolish(prefix + ':whole')}>Humanize entry</button>
-      )}
-      {description?.trim() && <button type="button" className={polish} onClick={() => onPolish(prefix + ':description')}>Humanize description</button>}
-      {points.map(({ bullet, index }) => (
-        <button type="button" className={polish} key={index} title={bullet}
-          onClick={() => onPolish(prefix + ':' + index)}>Humanize bullet {index + 1}</button>
-      ))}
-    </div>
+    <label className="grid gap-1 text-sm font-medium">
+      Rewrite with AI
+      <select className={control + ' dark:bg-slate-900'} value="" onChange={event => onPolish(event.target.value)}>
+        <option disabled value="">Choose what to rewrite</option>
+        <option value={prefix + ':whole'}>Entire entry</option>
+        {description?.trim() && <option value={prefix + ':description'}>Description</option>}
+        {points.map(({ bullet, index }) => (
+          <option key={index} value={prefix + ':' + index}>Bullet {index + 1} · {bullet.slice(0, 44)}</option>
+        ))}
+      </select>
+    </label>
   );
 }
 

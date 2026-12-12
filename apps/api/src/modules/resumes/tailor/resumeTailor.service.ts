@@ -18,7 +18,7 @@ import { fence } from './promptUtils';
 import { isGroundedRewrite, summaryInstructions } from './resumeRewritePolicy';
 import { resumeChanges } from './resumeChanges';
 import { validateResume } from '../resumeValidation';
-import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './sourceResumeFacts';
+import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, selectSummarySentences, suggestSourceSummary } from './sourceResumeFacts';
 import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
 
 const texts = z.array(z.string().trim().min(1));
@@ -225,13 +225,15 @@ function applyTailoredOutput(
     ...baseResume.projects.flatMap(project => [project.description ?? '', ...project.highlights, ...project.technologies]),
   ];
   const summary = keepGrounded(baseResume.basics.summary, output.summary?.trim(), summaryEvidence, 'summary');
-  const conciseSummary = summary && summary.trim().split(/\s+/).length <= 55 &&
-    !/\b(?:we|our|you|your)\b/i.test(summary) && !/(?:^|[.!?]\s+)hands-on experience\b/i.test(summary);
+  const conciseSummary = summary &&
+    !/\b(?:we|our|you|your)\b/i.test(summary) && !/(?:^|[.!?]\s+)hands-on experience\b/i.test(summary)
+    ? selectSummarySentences(summary, jobKeywords) : undefined;
   const resume: CanonicalResume = {
     ...baseResume,
     basics: {
       ...baseResume.basics,
-      summary: conciseSummary ? summary : suggestSourceSummary({ experience: baseResume.experience, skills }, originalText),
+      summary: conciseSummary
+        ?? suggestSourceSummary({ experience: baseResume.experience, skills }, originalText),
     },
     experience,
     projects,
