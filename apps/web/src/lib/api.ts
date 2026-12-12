@@ -1260,7 +1260,7 @@ export async function suggestResumeSectionEdit(id: string, input: {
   previousSuggestions?: string[];
   jdText?: string;
   jobTerms?: string[];
-}, signal?: AbortSignal): Promise<{ text: string }> {
+}, signal?: AbortSignal): Promise<{ text: string; notice?: string }> {
   const response = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/section-suggestion`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
   });
@@ -1271,7 +1271,7 @@ export async function suggestResumeSectionEdit(id: string, input: {
       response.status,
     );
   }
-  return { text: data.text };
+  return { text: data.text, notice: typeof data.notice === 'string' ? data.notice : undefined };
 }
 
 export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal) {

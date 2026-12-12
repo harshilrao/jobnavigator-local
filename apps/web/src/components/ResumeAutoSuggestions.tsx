@@ -36,6 +36,7 @@ function availablePoints(draft: CanonicalResume, section: ResumeWritingSection, 
 interface PointSuggestion {
   target: EditTarget;
   text: string;
+  notice?: string;
 }
 
 function samePoint(current: EditTarget | undefined, generated: EditTarget) {
@@ -94,7 +95,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
         });
         if (controller.signal.aborted) return;
         const text = resumeText(response?.text).replace(/^[-*•]\s+/, '');
-        if (text && text !== resumeText(target.original)) results.push({ target, text });
+        if (text && text !== resumeText(target.original)) results.push({ target, text, notice: response?.notice });
       }
       nextPoint.current = start + batch.length;
       setSuggestions(results);
@@ -140,9 +141,20 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
           return <li key={target.id} className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-900">
             <p className="font-medium">{target.label}</p>
             {target.original && <p className="text-slate-600 dark:text-slate-300"><span className="font-medium">Original wording</span><br />{target.original}</p>}
-            <p>{text}</p>
+            {suggestion.notice && <p role="status" className="text-amber-800 dark:text-amber-200">{suggestion.notice}</p>}
+            {section === 'summary' ? <label className="grid gap-1">
+              Suggested summary
+              <textarea aria-label="Suggested summary" className="w-full rounded-lg border p-2 dark:bg-slate-900" rows={6}
+                maxLength={5000} disabled={disabled || Boolean(progress) || stale} value={text}
+                onChange={event => {
+                  const value = event.target.value;
+                  setSuggestions(items => items.map(item => item.target.id === target.id
+                    ? { ...item, text: value, notice: undefined } : item));
+                }} />
+              <span className="text-xs">{text.trim().split(/\s+/).filter(Boolean).length} words</span>
+            </label> : <p>{text}</p>}
             {stale && <p className="text-slate-600 dark:text-slate-300">This entry changed. Generate a new point to apply it.</p>}
-            <button type="button" disabled={disabled || Boolean(progress) || stale} onClick={() => apply(suggestion)}
+            <button type="button" disabled={disabled || Boolean(progress) || stale || !text.trim()} onClick={() => apply({ ...suggestion, text: text.trim() })}
               className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium disabled:opacity-50 dark:border-slate-600">
               Apply to resume
             </button>
