@@ -1,3 +1,4 @@
+import { suggestJobSummary } from './summarySuggestion';
 import { z } from 'zod';
 import { summaryFocus, containsJobKeyword, findJobKeywords, parseResumeSectionWording, resumeContributionKey, resumeText } from '@jobnavigator/shared';
 import { callLLMWithJson, getLLMConfig } from '../../ai/llm/llmClient';
@@ -29,15 +30,15 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
   if (!targetedSummary && input.keyword && !containsJobKeyword(evidence, input.keyword, true)) {
     return { error: `The selected field and its supporting details don’t show how you used ${input.keyword}. Choose a field that documents it or describe how you used it.` };
   }
-  const { focus } = targetedSummary
+  const { terms, focus } = targetedSummary
     ? summaryFocus(input.jdText!, input.jobTerms, input.keyword)
-    : { focus: [] };
+    : { terms: [], focus: [] };
   const config = await getLLMConfig(ownerId, 'cv_tailor');
   const existing = new Set(statements(input.existingWording ?? '').map(wordingKey).filter(Boolean));
   const existingContributions = new Set(statements(input.existingWording ?? '').map(resumeContributionKey));
   const suggestionKey = (value: string) => wordingKey(statements(value).join(' '));
   const previous = new Set(input.previousSuggestions?.map(suggestionKey));
-  const draft = (instruction = '') => callLLMWithJson([
+  const draft = (instruction = '', previousAttempt?: string) => callLLMWithJson([
     {
       role: 'system',
       content: (targetedSummary ? [
@@ -60,10 +61,12 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
       ]).join(' '),
     },
     { role: 'user', content: JSON.stringify({
-      ...input, jobTerms: undefined, focus: targetedSummary ? focus : undefined,
+      ...input, previousAttempt, jobTerms: undefined, focus: targetedSummary ? focus : undefined,
       evidence: input.facts && !targetedSummary ? '' : input.evidence,
     }) },
   ], config, { schema: z.object({ text: text(5000).min(1).nullable() }), temperature: previous.size ? 0.5 : 0.2, maxTokens: input.kind === 'section' ? 1500 : 500 });
+  if (targetedSummary) return suggestJobSummary({ ...input, terms }, draft);
+
   const newBullet = input.kind === 'bullet' && !input.original && existing.size > 0;
   const withoutRepeatedStatements = (value: string) => statements(value).filter(part => !existing.has(wordingKey(part))).join(' ');
   const repeatsExistingClaim = (value: string) => statements(value).some(statement => {
@@ -78,27 +81,14 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
     return [description, ...highlights.map(bullet => '- ' + bullet)].filter(Boolean).join('\n');
   };
   const originalKeywords = findJobKeywords(input.original).filter(term => containsJobKeyword(input.original, term, true));
-  const passesChecks = (value: string) => {
-    if (!targetedSummary) return isFaithfulResumeEdit(input.original, facts, value, input.keyword)
-      && originalKeywords.every(term => containsJobKeyword(value, term, true));
-    // Check the suggestion against the posting only. The applicant reviews it before applying.
-    return value.split(/\s+/).length <= 55 && statements(value).length <= 3
-      && (input.keyword ? containsJobKeyword(value, input.keyword)
-        : !focus.length || focus.some(term => containsJobKeyword(value, term)));
-  };
+  const passesChecks = (value: string) => isFaithfulResumeEdit(input.original, facts, value, input.keyword)
+    && originalKeywords.every(term => containsJobKeyword(value, term, true));
   const first = (await draft()).text;
   let proposed = first ? clean(first) : '';
   const repeatsClaim = proposed && repeatsExistingClaim(proposed);
   const repeatsSuggestion = previous.has(suggestionKey(proposed));
   const failedChecks = Boolean(proposed) && !passesChecks(proposed);
-  if (targetedSummary && (!proposed || failedChecks || repeatsSuggestion || repeatsClaim || proposed === input.original)) {
-    proposed = clean((await draft(
-      'The last summary did not meet the request. Rewrite it in two or three short sentences. Choose relevant terms from the posting and include the selected keyword if present. Use a career goal for new skills.',
-    )).text ?? '');
-    if (!proposed || !passesChecks(proposed) || proposed === input.original) {
-      return { error: 'The suggested summary did not meet the job relevance or length checks. Try again or edit it directly.' };
-    }
-  } else if (repeatsClaim || repeatsSuggestion) {
+  if (repeatsClaim || repeatsSuggestion) {
     const instruction = repeatsClaim
       ? 'The previous attempt repeated wording already in this entry. Preserve only the distinct facts of the requested field, or return null.'
       : 'The previous attempt repeated a prior suggestion. Change the opening and sentence structure while keeping the supported facts.';

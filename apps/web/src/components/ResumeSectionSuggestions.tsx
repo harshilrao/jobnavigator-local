@@ -26,6 +26,7 @@ export type EditTarget = {
 };
 
 type WordingResult = {
+  notice?: string;
   texts: string[];
   original: string;
   label: string;
@@ -177,6 +178,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
     setError('');
     const texts: string[] = [];
     const skipped: string[] = [];
+    let notice: string | undefined;
     const entries = target.entries ?? [target];
     const previousSuggestions = entries.map((_, index) => changed ? [] : result?.previousSuggestions[index] ?? []);
     try {
@@ -217,10 +219,11 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
           texts.push(result && !changed ? result.texts[index] : entry.original);
           continue;
         }
+        notice = response.notice;
         texts.push(response.text);
         previousSuggestions[index] = [...previousSuggestions[index], response.text].slice(-3);
       }
-      setResult({ texts, previousSuggestions, original: target.original, label: target.label });
+      setResult({ texts, notice, previousSuggestions, original: target.original, label: target.label });
       if (skipped.length) setError(`Kept the previous wording for ${skipped.join(', ')}. You can edit it below.`);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -347,11 +350,12 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
       {result && (
         <div className="space-y-2">
           {target?.kind === 'section' && <p className="text-sm text-slate-600 dark:text-slate-300">Start bullet lines with a dash. Other lines become the description.</p>}
+          {result.notice && <p role="status" className="text-sm text-amber-800 dark:text-amber-200">{result.notice}</p>}
           {result.texts.map((text, index) => (
             <label key={index} className="grid gap-1 text-sm font-medium">
               {target?.entries?.[index] ? 'Suggested wording · ' + target.entries[index].label : 'Suggested wording'}
               <textarea className={control} rows={target?.kind === 'section' ? 6 : 3} value={text} disabled={busy || disabled}
-                onChange={event => setResult({ ...result, texts: result.texts.map((value, at) => at === index ? event.target.value : value) })} />
+                onChange={event => setResult({ ...result, notice: undefined, texts: result.texts.map((value, at) => at === index ? event.target.value : value) })} />
             </label>
           ))}
           {changed && <p role="status" className="text-sm">This section changed. Draft new wording before applying it.</p>}
