@@ -194,7 +194,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
             ...entry.evidence.filter(line => !containsJobKeyword(line, keyword, true))]
           : entry.evidence;
         const context = entry.kind === 'summary' && jdText
-          ? summaryContext(jdText, entry.evidence, jobTerms, keyword, entry.original)
+          ? summaryContext(jdText, entry.evidence, jobTerms, keyword)
           : undefined;
         const response = await suggestResumeSectionEdit(documentId, {
           kind: entry.kind, original: entry.original, evidence: context?.evidence ?? evidence.join('\n').slice(0, 4000),

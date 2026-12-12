@@ -1,22 +1,20 @@
 import { classifyJobKeywords, containsJobKeyword, findJobKeywords } from './resumeKeywords';
 
-/** Rank only terms found in both documents. Hints help detect uncommon skills, never prove them. */
-export function summaryFocus(description: string, evidence: string[], hints: string[] = [], keyword?: string) {
+// Rank the posting independently of the applicant's existing skill list.
+export function summaryFocus(description: string, hints: string[] = [], keyword?: string) {
   const terms = findJobKeywords(description, hints);
   const priority = classifyJobKeywords(description, terms);
   const weights = { Critical: 4, High: 3, Medium: 2, Low: 1 };
-  const supports = (term: string) => evidence.some(line => containsJobKeyword(line, term, true));
-  const supported = terms.filter(supports).sort((a, b) =>
-    weights[priority.get(b)!] - weights[priority.get(a)!]);
-  const focus = keyword && supports(keyword)
-    ? [keyword, ...supported.filter(term => !containsJobKeyword(term, keyword))]
-    : supported;
-  return { terms, focus: focus.slice(0, 4) };
+  const ranked = [...terms].sort((a, b) => weights[priority.get(b)!] - weights[priority.get(a)!]);
+  const focus = keyword
+    ? [keyword, ...ranked.filter(term => term.toLowerCase() !== keyword.toLowerCase())]
+    : ranked;
+  return { terms, focus: focus.slice(0, 12) };
 }
 
-/** Put matching lines ahead of unrelated roles before enforcing the section request limit. */
-export function summaryContext(description: string, evidence: string[], hints: string[] = [], keyword?: string, original = '') {
-  const { terms, focus } = summaryFocus(description, [...evidence, original], hints, keyword);
+/** Resume lines provide optional writing context, never a filter on posting terms. */
+export function summaryContext(description: string, evidence: string[], hints: string[] = [], keyword?: string) {
+  const { terms, focus } = summaryFocus(description, hints, keyword);
   const score = (line: string) => focus.filter(term => containsJobKeyword(line, term, true)).length;
   const ranked = [...new Set(evidence)].map(line => ({ line, score: score(line) }))
     .sort((a, b) => b.score - a.score);
