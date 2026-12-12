@@ -78,7 +78,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disa
         const previous = suggestions.find(suggestion => suggestion.target.id === target.id && samePoint(target, suggestion.target));
         const response = await suggestResumeSectionEdit(documentId, {
           kind: target.kind === 'section' ? 'bullet' : target.kind, original: target.original,
-          evidence: target.original ? '' : target.evidence.join('\n').slice(0, 4000),
+          evidence: target.kind === 'summary' || !target.original ? target.evidence.join('\n').slice(0, 4000) : '',
           facts: '', existingWording: target.existingWording?.slice(0, 5000),
           previousSuggestions: previous ? [previous.text] : undefined,
           jdText: jdText?.trim().slice(0, 6000) || undefined,
@@ -114,19 +114,11 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, disa
   };
 
   return (
-    <section aria-labelledby="resume-auto-suggestions" className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h4 id="resume-auto-suggestions" className="font-semibold">{section === 'summary' ? 'AI summary' : 'AI resume points'}</h4>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            {section === 'summary' ? 'Generate a summary from your resume and the job posting.' : 'Generate job-specific points for this section.'}
-          </p>
-        </div>
-        <button type="button" disabled={disabled || Boolean(progress) || !points.length} onClick={() => void generate()}
-          className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-          Auto generate
-        </button>
-      </div>
+    <section aria-label="AI suggestions" className="space-y-3">
+      <button type="button" disabled={disabled || Boolean(progress) || !points.length} onClick={() => void generate()}
+        className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+        {section === 'summary' ? 'Suggest a summary' : 'Suggest bullet points'}
+      </button>
       {!points.length && <p className="text-sm text-slate-600 dark:text-slate-300">Add a detail to your resume to generate wording.</p>}
       {(progress || status) && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">{progress || status}</p>}
       {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}

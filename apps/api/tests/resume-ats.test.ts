@@ -1,7 +1,7 @@
 import { auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, resumeEntry, resumeKeywordEvidence } from '@jobnavigator/shared';
 import { describe, expect, it } from 'vitest';
 import { isGroundedRewrite } from '../src/modules/resumes/tailor/resumeRewritePolicy';
-import { sourceResumeFacts, suggestSourceSummary } from '../src/modules/resumes/tailor/sourceResumeFacts';
+import { sourceResumeFacts, selectSummarySentences, suggestSourceSummary } from '../src/modules/resumes/tailor/sourceResumeFacts';
 
 it('retains colleges documented in the education section when the model misses them', () => {
   const parsed = CanonicalResumeSchema.parse({
@@ -301,4 +301,12 @@ it('allows a personal voice in summaries without accepting new claims or weakeni
   expect(edit('I built 10 dashboards for support teams.')).toBe(false);
   expect(edit('I built dashboards with Kubernetes.')).toBe(false);
   expect(isGroundedRewrite('', 'I built dashboards.', [], facts)).toBe(false);
+});
+
+it('keeps the introduction and relevant complete source sentences without duplicating claims', () => {
+  const source = 'I build internal tools. I helped with events. I built SQL reports. I built SQL reports. I tested APIs.';
+  expect(selectSummarySentences(source, ['SQL', 'APIs'])).toBe('I build internal tools. I built SQL reports. I tested APIs.');
+  expect(selectSummarySentences('I build tools. ' + 'Long '.repeat(60) + 'sentence. I maintain SQL reports.', ['SQL']))
+    .toBe('I build tools. I maintain SQL reports.');
+  expect(selectSummarySentences('', [])).toBeUndefined();
 });

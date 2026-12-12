@@ -213,6 +213,28 @@ function recoverProjects(lines: string[]): CanonicalResume['projects'] {
   return projects;
 }
 
+// A blocked rewrite should not turn a detailed summary into a list of tools.
+// Keep complete source sentences in their original order, including the introduction.
+export function selectSummarySentences(summary: string, jobTerms: string[]): string | undefined {
+  const sentences = Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(summary),
+    item => item.segment.trim()).filter(Boolean);
+  const candidates = sentences.map((text, index) => ({
+    text, index, words: text.split(/\s+/).length,
+    relevance: jobTerms.filter(term => containsJobKeyword(text, term, true)).length,
+  }));
+  const first = candidates.shift();
+  if (!first || first.words > 55) return undefined;
+  const selected = [first];
+  let remaining = 55 - first.words;
+  for (const sentence of candidates.sort((a, b) => b.relevance - a.relevance)) {
+    if (selected.length === 3) break;
+    if (sentence.words > remaining || selected.some(s => s.text === sentence.text)) continue;
+    selected.push(sentence);
+    remaining -= sentence.words;
+  }
+  return selected.sort((a, b) => a.index - b.index).map(s => s.text).join(' ');
+}
+
 export function suggestSourceSummary(resume: { experience: { title: string }[]; skills: { name: string }[] }, originalText?: string) {
   const inSource = (wording: string) => !originalText || sourcePhrasePattern(wording).test(originalText);
   const title = resume.experience.map(role => role.title.trim()).find(name => name && inSource(name));

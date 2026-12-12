@@ -38,9 +38,8 @@ export function editTargets(resume: CanonicalResume, source?: CanonicalResume) {
   const targets: EditTarget[] = [{
     id: 'summary', label: 'Professional summary', kind: 'summary',
     original: resume.basics.summary ?? '', replaces: 'summary',
-    evidence: [source?.basics.summary ?? '', ...resume.skills.map(skill => skill.name),
-      ...resume.experience.flatMap(role => [roleTitle(role.title, role.company), ...details(role)]),
-      ...resume.projects.flatMap(project => [project.name, ...details(project)])].filter(Boolean),
+    evidence: [source?.basics.summary ?? '', ...resume.experience.flatMap(role => [roleTitle(role.title, role.company), role.company, ...details(role)]),
+      ...resume.projects.flatMap(project => [project.name, ...details(project)]), ...resume.skills.map(skill => skill.name)].filter(Boolean),
     apply: (draft: CanonicalResume, text: string): CanonicalResume => ({ ...draft, basics: { ...draft.basics, summary: text } }),
   }];
   for (const section of ['experience', 'projects', 'education'] as const) {
