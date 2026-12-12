@@ -293,3 +293,12 @@ describe('Resume rewrite safeguards', () => {
     )).toBe(false);
   });
 });
+
+it('allows a personal voice in summaries without accepting new claims or weakening bullet checks', () => {
+  const facts = ['Built dashboards for support teams.'];
+  const edit = (text: string) => isGroundedRewrite('', text, ['Kubernetes'], facts, undefined, 'summary');
+  expect(edit('I built dashboards for support teams.')).toBe(true);
+  expect(edit('I built 10 dashboards for support teams.')).toBe(false);
+  expect(edit('I built dashboards with Kubernetes.')).toBe(false);
+  expect(isGroundedRewrite('', 'I built dashboards.', [], facts)).toBe(false);
+});

@@ -217,7 +217,10 @@ export function suggestSourceSummary(resume: { experience: { title: string }[]; 
   const inSource = (wording: string) => !originalText || sourcePhrasePattern(wording).test(originalText);
   const title = resume.experience.map(role => role.title.trim()).find(name => name && inSource(name));
   const skills = unique(resume.skills.map(skill => skill.name.trim()).filter(name => name && inSource(name))).slice(0, 3);
-  if (title && skills.length) return `Professional experience includes work as ${/^[aeiou]/i.test(title) ? 'an' : 'a'} ${title.replace(/\.$/, '')}. Technical skills include ${skills.join(', ')}.`;
+  if (title && skills.length) {
+    const tools = new Intl.ListFormat('en', { type: 'conjunction' }).format(skills);
+    return `${title.replace(/\.$/, '')} with experience in ${tools}.`;
+  }
   return skills.length ? `Skills include ${skills.join(', ')}.` : undefined;
 }
 
