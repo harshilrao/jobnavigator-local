@@ -1,5 +1,7 @@
 import { containsJobKeyword, findJobKeywords } from '@jobnavigator/shared';
 
+export const summaryInstructions = `Write the summary in the candidate's voice, in up to three short sentences (55 words total). Lead with the documented role and relevant background. Choose one specific contribution or promotion and explain a problem the candidate solved or how they did the work. First person is welcome where natural. Use fewer sentences when evidence is thin. Avoid generic praise, keyword lists and claims about the target employer. Preserve documented numbers exactly and never estimate experience or outcomes.`;
+
 const connectiveWords = new Set('a an and as at by for from in into of on or the to using via with'.split(' '));
 const negation = /\b(?:no|not|never|without|lacked?|unable)\b/i;
 
@@ -28,6 +30,7 @@ export function isGroundedRewrite(
   jobKeywords: string[],
   evidence: string[],
   originalText?: string,
+  field: 'summary' | 'entry' = 'entry',
 ): boolean {
   if (negation.test(original) && original !== proposed) return false;
   const originalClaims = numericClaims(original);
@@ -68,6 +71,11 @@ export function isGroundedRewrite(
       }
     }
   }
+  // Narrative pronouns add no new qualification. Keep entry checks unchanged.
+  if (field === 'summary') {
+    vocabulary.add('i');
+    vocabulary.add('my');
+  }
   if (!original.trim() && evidence.length) vocabulary.add('experience');
   return claimWords(proposed).every(word => vocabulary.has(word));
 }
@@ -78,7 +86,7 @@ export function isFaithfulResumeEdit(original: string, facts: string, proposed: 
   const claims = numericClaims(proposed);
   const allowed = numericClaims(evidence);
   if (claims.some(claim => !allowed.includes(claim)) || numericClaims(original).some(claim => !claims.includes(claim))) return false;
-  if (negation.test(evidence) && !negation.test(proposed)) return false;
+  if (negation.test(original || facts) && !negation.test(proposed)) return false;
   if (keyword && containsJobKeyword(evidence, keyword, true) && !containsJobKeyword(proposed, keyword, true)) return false;
   return findJobKeywords(proposed, keyword ? [keyword] : []).every(term =>
     !containsJobKeyword(proposed, term, true) || containsJobKeyword(evidence, term, true),

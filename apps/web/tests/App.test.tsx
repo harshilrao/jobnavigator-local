@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { App } from '@/App';
 import * as api from '@/lib/api';
 
@@ -22,14 +22,33 @@ describe('App', () => {
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy();
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Mobile navigation' })).toBeNull();
   });
 
   it('shows the application workflow to signed-in visitors', async () => {
     api.setSession({ accessToken: 'access', user });
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Your job search' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Applications' }).getAttribute('href')).toBe('/applications');
+    const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+    expect(navigation.getByRole('link', { name: 'Applications' }).getAttribute('href')).toBe('/applications');
     expect(await screen.findByText('No applications yet')).toBeTruthy();
+  });
+
+  it('opens More and closes it after selecting another destination', async () => {
+    api.setSession({ accessToken: 'access', user });
+    vi.spyOn(api, 'listGeneratedDocuments').mockResolvedValue([]);
+    render(<App />);
+    await screen.findByText('No applications yet');
+    const navigation = within(screen.getByRole('navigation', { name: 'Mobile navigation' }));
+    expect(navigation.getByRole('link', { name: 'Home' }).getAttribute('aria-current')).toBe('page');
+
+    fireEvent.click(navigation.getByRole('button', { name: 'More' }));
+    const menu = screen.getByRole<HTMLDialogElement>('dialog', { name: 'More' });
+    expect(menu.open).toBe(true);
+    fireEvent.click(within(menu).getByRole('link', { name: 'Tailored documents' }));
+
+    expect(await screen.findByRole('heading', { name: 'Tailored documents' })).toBeTruthy();
+    expect(menu.open).toBe(false);
   });
 
   it('returns to the same job after an expired session requires sign-in', async () => {

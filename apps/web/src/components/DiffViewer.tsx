@@ -58,11 +58,11 @@ export function DiffViewer({
           <h4 className="font-medium capitalize">{heading}</h4>
           <span className="text-sm text-gray-600 dark:text-gray-300">{accepted ? 'Accepted' : rejected ? 'Rejected' : 'Pending'}</span>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-900">
+        <div className="grid gap-3">
+          {!skills && <div className="min-w-0 rounded-lg bg-slate-50 p-3 dark:bg-slate-900">
             <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Original</h5>
-            {skills ? <ResumeSkillGroups skills={skills.original} /> : <p className="whitespace-pre-wrap break-words text-sm">{change.original || '—'}</p>}
-          </div>
+            <p className="whitespace-pre-wrap break-words text-sm">{change.original || '—'}</p>
+          </div>}
           <div className="min-w-0 rounded-lg bg-blue-50 p-3 dark:bg-blue-950/50">
             <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">Proposed</h5>
             {skills ? <ResumeSkillGroups skills={skills.proposed} baseline={skills.original} /> : <p className="whitespace-pre-wrap break-words text-sm">{change.proposed || '—'}</p>}
@@ -71,9 +71,9 @@ export function DiffViewer({
         {change.reason && <p className="text-sm text-gray-600 dark:text-gray-300">{change.reason}</p>}
         <div className="flex flex-wrap gap-2">
           <button type="button" className={buttonClass + ' border-green-700 bg-green-700 text-white'}
-            onClick={() => onAcceptChange(selectedIndex)} disabled={disabled || accepted}>Accept change</button>
+            onClick={() => onAcceptChange(selectedIndex)} disabled={disabled || accepted}>Use suggestion</button>
           <button type="button" className={buttonClass}
-            onClick={() => onRejectChange(selectedIndex)} disabled={disabled || rejected}>Reject change</button>
+            onClick={() => onRejectChange(selectedIndex)} disabled={disabled || rejected}>Keep original</button>
         </div>
       </article>
     </div>

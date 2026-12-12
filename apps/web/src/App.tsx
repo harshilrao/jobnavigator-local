@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Sidebar } from '@/layout/Sidebar';
+import { MobileNavigation } from '@/layout/MobileNavigation';
 import { TopBar, type Theme } from '@/layout/TopBar';
 import { Dashboard } from '@/pages/Dashboard';
 import { Jobs } from '@/pages/Jobs';
@@ -41,10 +42,18 @@ function SignInRoute({ signedIn }: { signedIn: boolean }) {
   return signedIn ? <Navigate to={destination} replace /> : <Login />;
 }
 
+function WorkspaceMain({ children }: { children: ReactNode }) {
+  const main = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+
+  useEffect(() => { if (main.current) main.current.scrollTop = 0; }, [pathname]);
+
+  return <main ref={main} id="workspace-main" className="workspace-main" tabIndex={-1}>{children}</main>;
+}
+
 export function App() {
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const user = useSyncExternalStore(subscribeToSession, getCurrentUser);
-  const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
     const preference = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -65,8 +74,6 @@ export function App() {
       await logout();
     } catch {
       /* The API client clears local credentials even when the server is unavailable. */
-    } finally {
-      setMobileOpen(false);
     }
   }, []);
 
@@ -78,18 +85,9 @@ export function App() {
           theme={theme}
           onThemeToggle={cycleTheme}
           signedIn={!!user}
-          mobileOpen={mobileOpen}
-          onMenuToggle={() => setMobileOpen(open => !open)}
         />
-        {user && (
-          <Sidebar
-            user={user}
-            mobileOpen={mobileOpen}
-            onNavigate={() => setMobileOpen(false)}
-            onLogout={handleLogout}
-          />
-        )}
-        <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+        {user && <Sidebar user={user} onLogout={handleLogout} />}
+        <WorkspaceMain>
           <div className="workspace-content">
             <Routes>
               <Route path="/login" element={<SignInRoute signedIn={!!user} />} />
@@ -109,6 +107,7 @@ export function App() {
                   </ProtectedRoute>
                 }
               />
+              <Route path="/jobs/:jobId" element={<ProtectedRoute><Jobs /></ProtectedRoute>} />
               <Route path="/applications" element={<ProtectedRoute><Applications /></ProtectedRoute>} />
               <Route path="/applications/:jobId" element={<ProtectedRoute><Applications /></ProtectedRoute>} />
               <Route
@@ -171,7 +170,8 @@ export function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </div>
-        </main>
+        </WorkspaceMain>
+        {user && <MobileNavigation user={user} onLogout={handleLogout} />}
       </div>
     </BrowserRouter>
   );

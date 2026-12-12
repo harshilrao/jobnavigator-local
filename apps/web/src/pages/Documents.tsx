@@ -180,30 +180,15 @@ export function Documents() {
   };
 
   return (
-    <div className="layer-panel p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200">Documents</h2>
-        <label className="btn-primary">
-          <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-          </svg>
-          <input
-            type="file"
-            accept=".pdf,.docx"
-            className="sr-only"
-            onChange={(e) => handleFileSelect(e.target.files)}
-            disabled={uploading}
-          />
-          {uploading ? 'Uploading…' : 'Upload'}
-        </label>
-      </div>
+    <div className="space-y-4">
+      <h1 className="workspace-heading">My documents</h1>
 
       {/* Drop zone */}
       <div
-        className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
+        className={`layer-panel !border-dashed text-center transition-colors ${
           dragActive
-            ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
-            : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+            ? '!border-indigo-500 !bg-indigo-50 dark:!bg-indigo-950/50'
+            : 'hover:!border-indigo-400'
         }`}
         onDragEnter={handleDrag}
         onDragLeave={handleDrag}
@@ -213,21 +198,20 @@ export function Documents() {
         <input
           type="file"
           accept=".pdf,.docx"
-          className="sr-only"
+          className="peer sr-only"
           onChange={(e) => handleFileSelect(e.target.files)}
           disabled={uploading}
           id="doc-upload"
         />
-        <label htmlFor="doc-upload" className="cursor-pointer">
-          <svg className="w-10 h-10 mx-auto text-slate-400 dark:text-slate-500 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <label htmlFor="doc-upload" className="block cursor-pointer rounded-xl p-4 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-indigo-600 peer-disabled:cursor-wait sm:p-7">
+          <svg aria-hidden="true" className="mx-auto mb-2 size-9 rounded-xl bg-indigo-100 p-2 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
           </svg>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {dragActive ? 'Drop PDF or DOCX here' : 'Drag & drop a résumé or cover letter (PDF/DOCX), or click to browse'}
+          <p className="text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+            {uploading ? 'Uploading and extracting text…' : dragActive ? 'Drop your file here' : 'Upload a document'}
           </p>
-          <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">Max 10 MB • Text will be extracted for AI scoring</p>
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Résumé or cover letter · PDF or DOCX · Up to 10 MB</p>
         </label>
-        {uploading && <div className="mt-3 text-sm text-indigo-600 dark:text-indigo-400">Uploading and extracting text…</div>}
       </div>
 
       {/* Messages */}
@@ -254,31 +238,31 @@ export function Documents() {
           <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">Upload a résumé (PDF/DOCX) to enable AI job scoring.</p>
         </div>
       ) : (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 dark:bg-slate-800/50">
-              <tr>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">File</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Type</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Size</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Text Status</th>
-                <th className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Uploaded</th>
-                <th className="px-4 py-2 text-right text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Actions</th>
+        <div className="workspace-records-frame layer-panel overflow-x-auto">
+          <table role="table" aria-label="Uploaded documents" className="workspace-records w-full text-sm">
+            <thead role="rowgroup" className="bg-slate-50 dark:bg-slate-800/50">
+              <tr role="row">
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">File</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Type</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Size</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Text Status</th>
+                <th role="columnheader" className="px-4 py-2 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Uploaded</th>
+                <th role="columnheader" className="px-4 py-2 text-right text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody role="rowgroup">
               {docs.map((doc) => (
-                <tr key={doc.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
-                  <td className="px-4 py-3">
+                <tr key={doc.id} role="row" className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                  <td role="cell" className="workspace-record-title px-4 py-3">
                     <div className="font-medium text-slate-700 dark:text-slate-200 truncate max-w-xs">{doc.originalFilename}</div>
-                    <div className="text-xs text-slate-400 dark:text-slate-500 font-mono">{doc.id.slice(0, 8)}…</div>
+                    <div className="hidden font-mono text-xs text-slate-500 lg:block dark:text-slate-400">{doc.id.slice(0, 8)}…</div>
                   </td>
-                  <td className="px-4 py-3">{getTypeBadge(doc.documentType)}</td>
-                  <td className="px-4 py-3 text-slate-600 dark:text-slate-400 font-mono">{formatBytes(doc.size)}</td>
-                  <td className="px-4 py-3">{getStatusBadge(doc.textExtractionStatus)}</td>
-                  <td className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">{formatDate(doc.createdAt)}</td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-2">
+                  <td role="cell" data-label="Type" className="px-4 py-3">{getTypeBadge(doc.documentType)}</td>
+                  <td role="cell" data-label="Size" className="px-4 py-3 text-slate-600 dark:text-slate-400 font-mono">{formatBytes(doc.size)}</td>
+                  <td role="cell" data-label="Text status" className="px-4 py-3">{getStatusBadge(doc.textExtractionStatus)}</td>
+                  <td role="cell" data-label="Uploaded" className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">{formatDate(doc.createdAt)}</td>
+                  <td role="cell" className="workspace-record-actions px-4 py-3 text-right">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
                       {doc.textExtractionStatus === 'complete' && doc.extractedText && (
                         <button
                           onClick={() => navigator.clipboard.writeText(doc.extractedText!)}
@@ -290,20 +274,20 @@ export function Documents() {
                       )}
                       <button
                         onClick={() => handlePreview(doc.id)}
-                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 hover:bg-blue-200 dark:hover:bg-blue-900/50 transition"
+                        className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
                       >
                         Preview
                       </button>
                       <button
                         onClick={() => handleDownload(doc.id, doc.originalFilename)}
-                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400 hover:bg-indigo-200 dark:hover:bg-indigo-900/50 transition"
+                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-800"
                       >
                         Download
                       </button>
                       <button
                         onClick={() => handleDelete(doc.id, doc.originalFilename)}
                         disabled={uploading}
-                        className="px-2.5 py-1.5 rounded text-xs font-medium bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-900/50 transition disabled:opacity-50"
+                        className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:text-red-300 dark:hover:bg-red-950/50"
                       >
                         Delete
                       </button>

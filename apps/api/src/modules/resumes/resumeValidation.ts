@@ -64,7 +64,7 @@ export function validateResume(value: unknown, source?: CanonicalResume) {
   });
   for (const [index, entry] of [...resume.experience, ...resume.projects].entries()) {
     const cleaned = resumeEntry(entry);
-    if (cleaned.highlights.length < entry.highlights.length || (entry.description.trim() && !cleaned.description)) {
+    if (cleaned.highlights.length < entry.highlights.filter(line => line.trim()).length || (entry.description.trim() && !cleaned.description)) {
       warnings.push(`Remove repeated or empty wording from work or project entry ${index + 1}.`);
     }
     if (new Set(entry.technologies.map(term => normalize(jobKeywordSpellings(term)[0]))).size < entry.technologies.length) {
@@ -73,6 +73,5 @@ export function validateResume(value: unknown, source?: CanonicalResume) {
   }
   const skillKeys = resume.skills.map(skill => normalize(jobKeywordSpellings(skill.name)[0]));
   if (new Set(skillKeys).size < skillKeys.length) warnings.push('Merge duplicate skills and equivalent abbreviations.');
-  if (/\b(?:I|my|mine|me)\b/.test(resume.basics.summary ?? '')) warnings.push('Rewrite the professional summary without first-person pronouns.');
   return { critical, warnings };
 }

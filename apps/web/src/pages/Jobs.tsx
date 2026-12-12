@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { WorkspaceDialog } from '@/components/WorkspaceDialog';
+import { WorkspaceIcon } from '@/layout/WorkspaceIcon';
 import {
   getJobs,
   addJob,
@@ -56,6 +58,8 @@ const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
 
 export function Jobs() {
   const user = getCurrentUser();
+  const { jobId } = useParams();
+  const navigate = useNavigate();
   const [addError, setAddError] = useState('');
   const [adding, setAdding] = useState(false);
   const [descriptionError, setDescriptionError] = useState('');
@@ -81,6 +85,7 @@ export function Jobs() {
 
   // Job detail modal
   const [selectedJob, setSelectedJob] = useState<JobView | null>(null);
+  const [postingError, setPostingError] = useState('');
   const [retryClock, setRetryClock] = useState(Date.now);
   const descriptionRetryAt = selectedJob?.descriptionRetryAt;
   const retryDate = descriptionRetryAt ? new Date(descriptionRetryAt) : undefined;
@@ -351,16 +356,30 @@ export function Jobs() {
     fetchJobs();
   };
 
-  const openJobDetail = (job: JobView) => {
+  const openJobDetail = useCallback((job: JobView) => {
     setSelectedJob(job);
     setDescriptionError('');
     setMatches([]);
     setScoreError(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    setPostingError('');
+    if (!jobId) {
+      setSelectedJob(null);
+      return;
+    }
+    let active = true;
+    void getJob(jobId).then(job => { if (active) openJobDetail(job); }).catch(() => {
+      if (active) setPostingError('Could not open this posting. It may have been removed.');
+    });
+    return () => { active = false; };
+  }, [jobId, openJobDetail]);
 
   const closeJobDetail = () => {
     setSelectedJob(null);
     setScoreError(null);
+    if (jobId) navigate('/jobs', { replace: true });
   };
 
   const handleScoreJob = async (
@@ -419,10 +438,10 @@ export function Jobs() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-semibold tracking-tight text-slate-950 dark:text-white">Jobs</h1>
+          <h1 className="workspace-heading">Jobs</h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{total} saved postings</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {newJobsCount > 0 && filter.page !== 1 && (
             <button
               onClick={() => setFilter((f) => ({ ...f, page: 1 }))}
@@ -435,7 +454,7 @@ export function Jobs() {
           <button
             onClick={handleRefresh}
             disabled={loading}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-60 transition"
+            className="workspace-touch-target px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-60 transition"
           >
             {loading ? 'Loading…' : 'Refresh'}
           </button>
@@ -458,7 +477,7 @@ export function Jobs() {
                   alert('Failed to delete all jobs');
                 }
               }}
-              className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 transition mr-2"
+              className="workspace-touch-target rounded-lg px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/50"
             >
               Delete All
             </button>
@@ -502,15 +521,15 @@ export function Jobs() {
             <textarea name="description" maxLength={50_000} className="mt-1 block min-h-24 w-full rounded-lg border border-slate-300 bg-transparent p-2 dark:border-slate-700" />
           </label>
           {addError && <p role="alert" className="text-sm text-red-700 dark:text-red-300 sm:col-span-2">{addError}</p>}
-          <button type="submit" disabled={adding} className="w-fit rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+          <button type="submit" disabled={adding} className="workspace-touch-target w-fit rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
             {adding ? 'Saving…' : 'Save posting'}
           </button>
         </form>
       </details>
 
-      {error && (
-        <div className="p-3 rounded text-sm text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30">
-          {error}
+      {(postingError || error) && (
+        <div role="alert" className="p-3 rounded text-sm text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30">
+          {postingError || error}
         </div>
       )}
 
@@ -531,24 +550,23 @@ export function Jobs() {
         </div>
       )}
 
-      <div className="layer-panel p-4">
-        <div className="flex items-center gap-3 mb-4">
-          <input
-            type="text"
-            value={filter.q ?? ''}
-            onChange={handleSearch}
-            placeholder="Search jobs…"
-            className="w-full sm:w-72 rounded border border-slate-300 dark:border-slate-600 px-3 py-2 text-sm bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
+      <div className="layer-panel p-3 sm:p-4">
+        <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
+          <div className="relative min-w-0 flex-1 basis-full min-[360px]:basis-0 sm:max-w-72">
+            <WorkspaceIcon name="search" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
+            <input type="search" aria-label="Search jobs" value={filter.q ?? ''} onChange={handleSearch} placeholder="Search jobs…"
+              className="workspace-touch-target w-full rounded-lg border border-slate-300 bg-transparent py-2 pl-9 pr-2 text-sm dark:border-slate-600" />
+          </div>
           <select
+            aria-label="Filter jobs by saved status"
             value={filter.savedState ?? 'none'}
             onChange={(e) => {
               const v = e.target.value;
               setFilter({ ...filter, page: 1, savedState: (v === 'none' ? undefined : v) as JobFilter['savedState'] | undefined });
             }}
-            className="rounded border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="workspace-touch-target w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm min-[360px]:w-auto dark:border-slate-600 dark:bg-slate-900"
           >
-            <option value="none">All saved statuses</option>
+            <option value="none">All statuses</option>
             <option value="saved">Saved</option>
             <option value="ignored">Ignored</option>
             <option value="viewed">Viewed</option>
@@ -563,47 +581,42 @@ export function Jobs() {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-700">
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Title</th>
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Company</th>
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Location</th>
-                  <th className="text-left pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Status</th>
-                  <th className="text-right pb-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">Action</th>
+          <>
+            <table role="table" aria-label="Saved postings" className="workspace-records w-full text-sm border-collapse">
+              <thead role="rowgroup">
+                <tr role="row" className="border-b border-slate-200 dark:border-slate-700">
+                  <th role="columnheader" className="text-left pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Title</th>
+                  <th role="columnheader" className="text-left pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Company</th>
+                  <th role="columnheader" className="text-left pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Location</th>
+                  <th role="columnheader" className="text-left pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Status</th>
+                  <th role="columnheader" className="text-right pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Actions</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 {jobs.map((job) => (
                   <tr
                     key={job.id}
+                    role="row"
                     className="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50 dark:hover:bg-slate-800/30 group cursor-pointer"
                     onClick={() => openJobDetail(job)}
                   >
-                    <td className="py-2">
-                      <div className="font-medium text-slate-700 dark:text-slate-200">{job.title}</div>
+                    <td role="cell" className="workspace-record-title py-2 pr-2">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">{job.title}</div>
                       {job.descriptionStatus === 'missing' && (
-                        <span className="ml-2 text-[10px] rounded border px-1.5 py-0 bg-amber-100 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400 border-amber-200 dark:border-amber-900/40">
-                          missing JD
+                        <span className="inline-block rounded border border-amber-200 bg-amber-100 px-1.5 text-[11px] text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-300">
+                          Missing description
                         </span>
                       )}
                     </td>
-                    <td className="py-2 text-slate-600 dark:text-slate-400">
+                    <td role="cell" data-label="Company" className="py-2 pr-2 text-slate-600 dark:text-slate-400">
                       {job.companyName ?? '—'}
                     </td>
-                    <td className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">
+                    <td role="cell" data-label="Location" className="py-2 pr-2 text-slate-600 dark:text-slate-400">
                       {job.location.city || (job.location.remoteType !== 'unspecified' ? job.location.remoteType : '—')}
                     </td>
-                    <td className="py-2">
-                      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                        job.savedState === 'saved'
-                          ? 'bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 border border-green-200 dark:border-green-900/40'
-                          : job.savedState === 'ignored'
-                          ? 'bg-red-100 text-red-700 dark:bg-red-900/20 dark:text-red-400 border border-red-200 dark:border-red-900/40'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-                      }`}>
-                        {job.savedState}
+                    <td role="cell" className="py-2">
+                      <span className={`workspace-status ${job.savedState === 'saved' ? 'workspace-status-teal' : job.savedState === 'ignored' ? 'workspace-status-red' : 'workspace-status-neutral'}`}>
+                        {job.savedState === 'none' ? 'Not saved' : job.savedState === 'saved' ? 'Saved' : job.savedState === 'ignored' ? 'Ignored' : 'Viewed'}
                       </span>
                       {job.aiScore !== undefined && (
                         <span className="ml-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
@@ -611,91 +624,82 @@ export function Jobs() {
                         </span>
                       )}
                     </td>
-                    <td className="py-2 text-right">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSavedState(
-                            job.id,
-                            job.savedState === 'saved' ? 'none' : 'saved',
-                          );
-                        }}
-                        className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
-                          job.savedState === 'saved'
-                            ? 'bg-green-600 text-white hover:bg-green-700'
-                            : 'bg-indigo-600 text-white hover:bg-indigo-700'
-                        }`}
-                      >
-                        {job.savedState === 'saved' ? 'Unsave' : 'Save'}
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openJobDetail(job);
-                        }}
-                        className="ml-2 px-2.5 py-1 rounded text-xs font-semibold bg-slate-600 text-white hover:bg-slate-700 transition"
-                      >
-                        Details
-                      </button>
-                      <button
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          if (!window.confirm('Delete this job? This cannot be undone.')) return;
-                          try {
-                            await deleteJob(job.id);
-                            setJobs((prev) => prev.filter((j) => j.id !== job.id));
-                            setTotal((prev) => prev - 1);
-                          } catch (err) {
-                            console.error('Failed to delete job:', err);
-                            alert('Failed to delete job');
-                          }
-                        }}
-                        className="ml-2 px-2.5 py-1 rounded text-xs font-semibold bg-red-600 text-white hover:bg-red-700 transition"
-                      >
-                        Delete
-                      </button>
+                    <td role="cell" className="workspace-record-actions py-2 text-right">
+                      <div className="inline-flex flex-wrap justify-end gap-2">
+                        <button
+                          onClick={(event) => { event.stopPropagation(); openJobDetail(job); }}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                        >
+                          Details
+                        </button>
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            handleSavedState(job.id, job.savedState === 'saved' ? 'none' : 'saved');
+                          }}
+                          className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          {job.savedState === 'saved' ? 'Unsave' : 'Save'}
+                        </button>
+                        <button
+                          onClick={async (event) => {
+                            event.stopPropagation();
+                            if (!window.confirm('Delete this job? This cannot be undone.')) return;
+                            try {
+                              await deleteJob(job.id);
+                              setJobs((prev) => prev.filter((item) => item.id !== job.id));
+                              setTotal((prev) => prev - 1);
+                            } catch (err) {
+                              console.error('Failed to delete job:', err);
+                              alert('Failed to delete job');
+                            }
+                          }}
+                          className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/50"
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
             {/* Pagination - Load more (triggers incremental scrape) */}
-            <div className="mt-4 flex items-center justify-between">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Showing {jobs.length} of {total} job(s)
               </p>
               <button
                 onClick={handleLoadMore}
                 disabled={loading || loadMoreDisabled}
-                className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                className="workspace-touch-target px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
               >
                 {loading ? 'Loading…' : loadMoreDisabled ? 'No more jobs' : 'Load more'}
               </button>
             </div>
-          </div>
+          </>
         )}
       </div>
 
       {/* Job detail modal with scoring */}
       {selectedJob && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-sm"
-            onClick={closeJobDetail}
-          />
-          <div className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-lg max-h-[90vh] flex flex-col">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-slate-700 dark:text-slate-200">
+        <WorkspaceDialog titleId="job-detail-title" onDismiss={closeJobDetail}>
+          <div className="flex min-h-0 flex-col">
+            <header className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-200 p-4 dark:border-slate-700">
+              <div className="min-w-0 break-words">
+                <h2 id="job-detail-title" className="text-lg font-semibold text-slate-900 dark:text-white">
                   {selectedJob.title}
-                </h3>
+                </h2>
                 {selectedJob.companyName && (
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {selectedJob.companyName}
                   </p>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1">
+                <button type="button" onClick={closeJobDetail} aria-label="Close job details" className="workspace-icon-button order-last">
+                  <WorkspaceIcon name="close" />
+                </button>
                 <button
                   onClick={async () => {
                     if (!window.confirm('Delete this job? This cannot be undone.')) return;
@@ -709,22 +713,13 @@ export function Jobs() {
                       alert('Failed to delete job');
                     }
                   }}
-                  className="px-2.5 py-1 rounded text-xs font-semibold bg-red-600 text-white hover:bg-red-700 transition mr-2"
+                  className="workspace-touch-target rounded-lg px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/50"
                 >
                   Delete
                 </button>
-                <button
-                  onClick={closeJobDetail}
-                  className="rounded p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 transition"
-                >
-                  <span className="sr-only">Close</span>
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
               </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            </header>
+            <div className="workspace-dialog-body space-y-4 p-4">
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/30">
                 {selectedJob.description?.trim() && !selectedJob.isClosed && (
                   <Link to={`/jobs/${selectedJob.id}/tailor${selectedResumeId ? `?resume=${selectedResumeId}` : ''}`}
@@ -1148,7 +1143,7 @@ export function Jobs() {
               </div>
             </div>
           </div>
-        </div>
+        </WorkspaceDialog>
       )}
     </div>
   );

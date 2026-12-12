@@ -1,3 +1,4 @@
+import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
@@ -908,6 +909,7 @@ export interface CanonicalCoverLetter {
 export interface TailoredResumeResponse {
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
+  originalText?: string;
   htmlPreview: string;
   changes: Array<{
     section: string;
@@ -1240,26 +1242,42 @@ export async function pollJobResult<T>(
   throw new Error(`Job polling timed out after ${timeoutMs}ms`);
 }
 
-export async function approveGeneratedDocument(id: string, canonicalResume?: CanonicalResume): Promise<GeneratedDocumentView> {
+export async function approveGeneratedDocument(id: string, canonicalResume?: CanonicalResume, confirmedCorrections?: ResumeFactCorrection[]): Promise<GeneratedDocumentView> {
   return fetchJson<GeneratedDocumentView>(`/api/resumes/generated/${encodeURIComponent(id)}/approve`, {
     method: 'POST',
-    body: canonicalResume ? JSON.stringify({ canonicalResume }) : undefined,
+    body: canonicalResume ? JSON.stringify({ canonicalResume, confirmedCorrections }) : undefined,
   }, getAuthToken());
+}
+
+export class ResumeSectionSuggestionError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
   previousSuggestions?: string[];
   jdText?: string;
-}): Promise<{ text: string }> {
+}, signal?: AbortSignal): Promise<{ text: string }> {
   const response = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/section-suggestion`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || typeof data?.text !== 'string') {
-    throw new Error(typeof data?.error === 'string' ? data.error : 'The AI wording request failed. You can edit the current wording directly.');
+    throw new ResumeSectionSuggestionError(
+      typeof data?.error === 'string' ? data.error : 'The AI wording request failed. You can edit the current wording directly.',
+      response.status,
+    );
   }
   return { text: data.text };
+}
+
+export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal) {
+  return fetchJson<{ skills: Array<{ name: string; category?: string | null }> }>(
+    `/api/resumes/generated/${encodeURIComponent(id)}/skill-categories`,
+    { method: 'POST', body: JSON.stringify({ skills }), signal }, getAuthToken(),
+  );
 }
 
 export async function exportGeneratedDocument(

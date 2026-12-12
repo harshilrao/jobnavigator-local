@@ -1,10 +1,10 @@
 import type { CanonicalResume } from '@/lib/api';
 import { experienceHeading } from '@jobnavigator/shared';
-import { ResumeSkillGroups } from './ResumeSkillGroups';
+import type { ResumeReviewSection } from './resumeReviewSections';
 
 type Props = {
   resume: CanonicalResume;
-  original?: CanonicalResume;
+  section: ResumeReviewSection;
   disabled: boolean;
   onChange: (resume: CanonicalResume) => void;
   onPolish: (targetId: string) => void;
@@ -20,7 +20,7 @@ function PolishPoints({ prefix, highlights, description, onPolish }: {
   return (
     <div className="flex flex-wrap gap-2">
       {(description?.trim() || points.length > 0) && (
-        <button type="button" className={polish} onClick={() => onPolish(prefix + ':whole')}>Polish whole entry</button>
+        <button type="button" className={polish} onClick={() => onPolish(prefix + ':whole')}>Humanize entry</button>
       )}
       {description?.trim() && <button type="button" className={polish} onClick={() => onPolish(prefix + ':description')}>Humanize description</button>}
       {points.map(({ bullet, index }) => (
@@ -48,7 +48,7 @@ function Field({ label, value, onChange, rows }: {
   );
 }
 
-export function ResumeEditor({ resume, original, disabled, onChange, onPolish }: Props) {
+export function ResumeEditor({ resume, section, disabled, onChange, onPolish }: Props) {
   const setBasic = (key: keyof CanonicalResume['basics'], value: string) => {
     onChange({ ...resume, basics: { ...resume.basics, [key]: value } });
   };
@@ -65,19 +65,20 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
 
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-4">
-      <legend className="mb-3 text-base font-semibold">Resume content</legend>
-      <details open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-        <summary className="cursor-pointer font-medium">Contact details</summary>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <legend className="sr-only">Resume content</legend>
+      {section === 'contact' && (
+        <div className="grid gap-3 sm:grid-cols-2">
           {basicFields.map(([key, label]) => (
             <Field key={key} label={label} value={resume.basics[key]} onChange={value => setBasic(key, value)} />
           ))}
         </div>
-      </details>
-      {resume.experience.some(role => role.description?.trim() || role.highlights.some(bullet => bullet.trim())) && (
-        <button type="button" className={polish} onClick={() => onPolish('experience:all')}>Polish Experience</button>
       )}
-      {resume.experience.map((role, index) => (
+      {section === 'summary' && <Field label="Professional summary" value={resume.basics.summary} rows={4}
+        onChange={summary => setBasic('summary', summary)} />}
+      {section === 'experience' && resume.experience.some(role => role.description?.trim() || role.highlights.some(bullet => bullet.trim())) && (
+        <button type="button" className={polish} onClick={() => onPolish('experience:all')}>Humanize experience</button>
+      )}
+      {section === 'experience' && resume.experience.map((role, index) => (
         <details key={index} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
           <summary className="cursor-pointer font-medium">{Object.values(experienceHeading(role.title, role.company)).filter(Boolean).join(', ') || 'Work experience'}</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -92,8 +93,8 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
             </label>
           </div>
           <div className="mt-3 space-y-3">
-            <Field label="Role description" value={role.description} rows={3} onChange={description => setRole(index, { description })} />
-            <Field label="Highlights, one per line" value={role.highlights.join('\n')} rows={4}
+            <Field label="Role context (optional)" value={role.description} rows={2} onChange={description => setRole(index, { description })} />
+            <Field label="Accomplishment bullets, one per line" value={role.highlights.join('\n')} rows={4}
               onChange={value => setRole(index, { highlights: value.split('\n') })} />
             <Field label="Technologies, one per line" value={role.technologies.join('\n')} rows={3}
               onChange={value => setRole(index, { technologies: value.split('\n') })} />
@@ -101,11 +102,10 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
           </div>
         </details>
       ))}
-      <section className="space-y-3" aria-labelledby="resume-projects">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 id="resume-projects" className="font-medium">Projects</h4>
+      {section === 'projects' && <section className="space-y-3" aria-label="Project entries">
+        <div className="flex flex-wrap items-center gap-2">
           {resume.projects.some(project => project.description.trim() || project.highlights.some(bullet => bullet.trim())) && (
-            <button type="button" className={polish} onClick={() => onPolish('projects:all')}>Polish Projects</button>
+            <button type="button" className={polish} onClick={() => onPolish('projects:all')}>Humanize projects</button>
           )}
           <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
             onClick={() => onChange({
@@ -124,8 +124,8 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
               <summary className="cursor-pointer font-medium">{project.name || 'New project'}</summary>
               <div className="mt-3 space-y-3">
                 <Field label="Project name" value={project.name} onChange={name => edit({ name })} />
-                <Field label="Description" value={project.description} rows={3} onChange={description => edit({ description })} />
-                <Field label="Highlights, one per line" value={project.highlights.join('\n')} rows={3}
+                <Field label="Project context (optional)" value={project.description} rows={2} onChange={description => edit({ description })} />
+                <Field label="Accomplishment bullets, one per line" value={project.highlights.join('\n')} rows={3}
                   onChange={value => edit({ highlights: value.split('\n') })} />
                 <Field label="Technologies, one per line" value={project.technologies.join('\n')} rows={3}
                   onChange={value => edit({ technologies: value.split('\n') })} />
@@ -135,28 +135,20 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
             </details>
           );
         })}
-      </section>
-      <details id="resume-skills-editor" open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-        <summary className="cursor-pointer font-medium">Skills</summary>
-        <div className="mt-3">
+      </section>}
+      {section === 'skills' && (
+        <div className="space-y-3">
           <Field label="Skills, one per line" value={resume.skills.map(skill => skill.name).join('\n')} rows={5}
             onChange={value => onChange({
               ...resume,
               skills: value.split('\n').map(name => resume.skills.find(skill => skill.name === name) ?? { name }),
             })} />
-          {original && (
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <div><p className="mb-2 text-xs font-semibold uppercase">Original skills</p><ResumeSkillGroups skills={original.skills} /></div>
-              <div><p className="mb-2 text-xs font-semibold uppercase">Skills in draft</p><ResumeSkillGroups skills={resume.skills} baseline={original.skills} /></div>
-            </div>
-          )}
         </div>
-      </details>
-      <section className="space-y-3" aria-labelledby="resume-education">
-        <div className="flex items-center justify-between gap-2">
-          <h4 id="resume-education" className="font-medium">Education</h4>
+      )}
+      {section === 'education' && <section className="space-y-3" aria-label="Education entries">
+        <div className="flex items-center gap-2">
           {resume.education.some(entry => entry.highlights.some(bullet => bullet.trim())) && (
-            <button type="button" className={polish} onClick={() => onPolish('education:all')}>Polish Education</button>
+            <button type="button" className={polish} onClick={() => onPolish('education:all')}>Humanize education</button>
           )}
           <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-600"
             onClick={() => onChange({ ...resume, education: [...resume.education, { institution: '', degree: '', highlights: [] }] })}>
@@ -169,9 +161,10 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
           });
           return (
             <details key={index} open className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-              <summary className="cursor-pointer font-medium">{entry.institution || 'New education entry'}</summary>
+              <summary className="cursor-pointer break-words font-semibold">{entry.institution || 'New education entry'}</summary>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <Field label="Institution" value={entry.institution} onChange={institution => edit({ institution })} />
+                <div className="min-w-0 sm:col-span-2"><Field label="School or college name" value={entry.institution} rows={2}
+                  onChange={institution => edit({ institution: institution.replace(/\r?\n/g, ' ') })} /></div>
                 <Field label="Degree" value={entry.degree} onChange={degree => edit({ degree })} />
                 <Field label="Field of study" value={entry.fieldOfStudy} onChange={fieldOfStudy => edit({ fieldOfStudy })} />
                 <Field label="Graduation date" value={entry.endDate} onChange={endDate => edit({ endDate })} />
@@ -184,7 +177,7 @@ export function ResumeEditor({ resume, original, disabled, onChange, onPolish }:
             </details>
           );
         })}
-      </section>
+      </section>}
     </fieldset>
   );
 }

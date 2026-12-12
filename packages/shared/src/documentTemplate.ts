@@ -1,5 +1,6 @@
 import Handlebars from 'handlebars';
 import { groupResumeSkills, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, uniqueResumeSkills } from './resumePresentation';
+import { normalizeResumeEducation } from './resumeEducation';
 
 const engine = Handlebars.create();
 
@@ -68,6 +69,7 @@ export function renderDocumentTemplate(
         website: webUrl(basics.website),
       },
       projects: withSafeUrl(content.projects).map(project => resumeEntry({ ...project, name: resumeText(project.name), highlights: project.highlights ?? [] })),
+      education: Array.isArray(content.education) ? normalizeResumeEducation(content.education) : content.education,
       certifications: withSafeUrl(content.certifications),
       awards: withSafeUrl(content.awards),
       skills,

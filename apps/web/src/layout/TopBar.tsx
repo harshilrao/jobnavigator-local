@@ -25,14 +25,10 @@ export function TopBar({
   theme,
   onThemeToggle,
   signedIn,
-  mobileOpen,
-  onMenuToggle,
 }: {
   theme: Theme;
   onThemeToggle: () => void;
   signedIn: boolean;
-  mobileOpen: boolean;
-  onMenuToggle: () => void;
 }) {
   const [, section, , jobRoute] = useLocation().pathname.split('/');
   const label = routeLabels[section] ?? 'Dashboard';
@@ -41,18 +37,6 @@ export function TopBar({
   return (
     <header className="workspace-topbar">
       <div className="workspace-topbar-context">
-        {signedIn && (
-          <button
-            type="button"
-            className="workspace-icon-button workspace-menu-button"
-            onClick={onMenuToggle}
-            aria-controls="workspace-navigation"
-            aria-expanded={mobileOpen}
-            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
-          >
-            <WorkspaceIcon name={mobileOpen ? 'close' : 'menu'} />
-          </button>
-        )}
         <BrandLink className={signedIn ? 'workspace-mobile-brand' : ''} />
         {signedIn && (
           <div className="workspace-route">

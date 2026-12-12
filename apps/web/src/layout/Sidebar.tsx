@@ -6,50 +6,42 @@ export interface User {
   email: string;
 }
 
-const navigation: { label: string; links: { label: string; path: string; icon: WorkspaceIconName }[] }[] = [
+export const workspaceLinks = {
+  dashboard: { label: 'Dashboard', path: '/', icon: 'dashboard' },
+  discover: { label: 'Discover jobs', path: '/scrape', icon: 'search' },
+  jobs: { label: 'Jobs', path: '/jobs', icon: 'jobs' },
+  applications: { label: 'Applications', path: '/applications', icon: 'applications' },
+  documents: { label: 'My documents', path: '/documents', icon: 'documents' },
+  tailored: { label: 'Tailored documents', path: '/generated-documents', icon: 'generated' },
+  settings: { label: 'Settings', path: '/settings', icon: 'settings' },
+} satisfies Record<string, { label: string; path: string; icon: WorkspaceIconName }>;
+
+const navigation = [
   {
     label: 'Workspace',
-    links: [
-      { label: 'Dashboard', path: '/', icon: 'dashboard' },
-      { label: 'Discover jobs', path: '/scrape', icon: 'search' },
-      { label: 'Jobs', path: '/jobs', icon: 'jobs' },
-      { label: 'Applications', path: '/applications', icon: 'applications' },
-    ],
+    links: [workspaceLinks.dashboard, workspaceLinks.discover, workspaceLinks.jobs, workspaceLinks.applications],
   },
   {
     label: 'Documents',
-    links: [
-      { label: 'My documents', path: '/documents', icon: 'documents' },
-      { label: 'Tailored documents', path: '/generated-documents', icon: 'generated' },
-    ],
+    links: [workspaceLinks.documents, workspaceLinks.tailored],
   },
 ];
 
-export function BrandLink({ className, onClick }: { className?: string; onClick?: () => void }) {
+export function BrandLink({ className }: { className?: string }) {
   return (
-    <Link to="/" className={`workspace-brand ${className ?? ''}`} onClick={onClick}>
+    <Link to="/" className={`workspace-brand ${className ?? ''}`}>
       <span className="workspace-brand-mark"><WorkspaceIcon name="logo" /></span>
       <span>JobNavigator Local</span>
     </Link>
   );
 }
 
-export function Sidebar({
-  user,
-  mobileOpen,
-  onNavigate,
-  onLogout,
-}: {
-  user: User;
-  mobileOpen: boolean;
-  onNavigate: () => void;
-  onLogout: () => void;
-}) {
+export function Sidebar({ user, onLogout }: { user: User; onLogout: () => void }) {
   const initials = user.email.slice(0, 1).toUpperCase();
 
   return (
-    <aside id="workspace-navigation" className={`workspace-sidebar ${mobileOpen ? 'workspace-sidebar-open' : ''}`}>
-      <BrandLink className="workspace-sidebar-brand" onClick={onNavigate} />
+    <aside className="workspace-sidebar">
+      <BrandLink className="workspace-sidebar-brand" />
       <nav aria-label="Main navigation" className="workspace-nav">
         {navigation.map(group => (
           <div key={group.label}>
@@ -57,7 +49,7 @@ export function Sidebar({
             <ul>
               {group.links.map(link => (
                 <li key={link.path}>
-                  <NavLink to={link.path} end={link.path === '/'} onClick={onNavigate} className="workspace-nav-link">
+                  <NavLink to={link.path} end={link.path === '/'} className="workspace-nav-link">
                     <WorkspaceIcon name={link.icon} />
                     {link.label}
                   </NavLink>
@@ -66,9 +58,9 @@ export function Sidebar({
             </ul>
           </div>
         ))}
-        <NavLink to="/settings" onClick={onNavigate} className="workspace-nav-link">
-          <WorkspaceIcon name="settings" />
-          Settings
+        <NavLink to={workspaceLinks.settings.path} className="workspace-nav-link">
+          <WorkspaceIcon name={workspaceLinks.settings.icon} />
+          {workspaceLinks.settings.label}
         </NavLink>
       </nav>
 

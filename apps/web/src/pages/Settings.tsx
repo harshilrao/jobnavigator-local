@@ -82,8 +82,8 @@ export function Settings({
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Settings</h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
+        <h1 className="workspace-heading">Settings</h1>
+        <p className="workspace-subtitle">
           Signed in as <span className="font-mono">{user.email}</span>.
         </p>
       </div>
@@ -92,11 +92,12 @@ export function Settings({
       <div className="layer-panel p-4">
         <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-3">Appearance</h3>
         <div>
-          <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Theme</label>
+          <label htmlFor="workspace-theme" className="block text-sm font-medium text-slate-600 dark:text-slate-400 mb-1">Theme</label>
           <select
+            id="workspace-theme"
             value={theme}
             onChange={(e) => setTheme(e.target.value as 'light' | 'dark' | 'system')}
-            className="w-full rounded border px-2 py-1.5 text-sm bg-white dark:bg-slate-800 dark:border-slate-600"
+            className="workspace-touch-target w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800"
           >
             <option value="system">System</option>
             <option value="light">Light</option>
@@ -120,10 +121,10 @@ export function Settings({
             {providers.map((p) => (
               <div
                 key={p.id}
-                className="rounded border p-3 flex items-center justify-between bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-800"
               >
                 <div>
-                  <div className="flex items-center gap-2 mb-1">
+                  <div className="mb-1 flex flex-wrap items-center gap-2">
                     <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
                       {p.name}
                     </span>
@@ -154,7 +155,7 @@ export function Settings({
                   <button
                     onClick={() => testProvider(p.id)}
                     disabled={testing[p.id]}
-                    className="text-xs px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-sm bg-white dark:bg-slate-800 disabled:bg-slate-200 dark:disabled:bg-slate-800/50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed"
+                    className="workspace-touch-target rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm disabled:opacity-60 dark:border-slate-600 dark:bg-slate-800"
                   >
                     {testing[p.id] ? 'Testing…' : 'Test'}
                   </button>

@@ -21,22 +21,22 @@ function sectionEvidence(resume?: CanonicalResume): Record<ResumeKeywordSection,
   };
 }
 
-export function ResumeKeywordGuide({ keywords, education, source, draft, onWording, onSkills }: {
+export function ResumeKeywordGuide({ keywords, education, source, draft, section, onWording }: {
   keywords: string[];
   education?: string;
   source?: CanonicalResume;
   draft?: CanonicalResume;
+  section?: ResumeKeywordSection;
   onWording?: (topic: ResumeWordingTopic) => void;
-  onSkills?: () => void;
 }) {
   const original = sectionEvidence(source);
   const current = sectionEvidence(draft);
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
-      <h3 className="font-semibold">Keywords by resume section</h3>
+      <h3 className="font-semibold">{section ? 'Job keywords for this section' : 'Keywords by resume section'}</h3>
       {!draft && <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Terms come from the job posting. Use the ones supported by your experience.</p>}
-      <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {sections.map(({ key, label, guidance, pattern }) => {
+      <div className={`mt-3 grid gap-3 ${section ? '' : 'sm:grid-cols-2 xl:grid-cols-5'}`}>
+        {sections.filter(({ key }) => !section || key === section).map(({ key, label, guidance, pattern }) => {
           const candidates = key === 'education' && education && education.length <= 120
             ? [...new Set([education, ...keywords])] : keywords;
           const supported = (term: string) => [...original[key], ...current[key]].some(line => containsJobKeyword(line, term, true));
@@ -62,7 +62,6 @@ export function ResumeKeywordGuide({ keywords, education, source, draft, onWordi
                 })}
               </ul>
               {!suggestions.length && <p className="mt-2 text-xs text-slate-500">No section-specific terms detected.</p>}
-              {key === 'skills' && onSkills && <button type="button" className="mt-2 text-xs font-semibold text-indigo-700 underline dark:text-indigo-300" onClick={onSkills}>Edit categorized skills</button>}
             </div>
           );
         })}
