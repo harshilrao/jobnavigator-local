@@ -67,3 +67,33 @@ it.each([
   draft.mockImplementationOnce(async (_messages, _config, options) => options?.schema?.parse({ groups: invalidGroups }));
   await expect(suggestResumeSkillCategories('owner', skillNames)).rejects.toThrow();
 });
+
+const webSummary = resumeSectionEditSchema.parse({
+  kind: 'summary',
+  original: 'I worked on Salesforce billing for 18 months and maintained Apex code.',
+  evidence: 'Customized Shopify themes using HTML, CSS and JavaScript.\nParticipated in testing and debugging e-commerce sites.',
+  facts: '',
+  jdText: 'Web Developer. Required Skills/Experience Quality Assurance Testing and Validation Experience. Development experience (any language ie Javascript, Java, PHP, CSS, HTML) Microsoft SQL Server and MySQL Nice to have: Linux and Unix Experience',
+});
+const webAnswer = 'I customized Shopify themes using HTML, CSS and JavaScript. I also helped with testing and debugging e-commerce sites.';
+
+it('retries an unrelated summary and accepts a web-focused rewrite without old Salesforce metrics', async () => {
+  draft.mockResolvedValueOnce({ text: webSummary.original }).mockResolvedValueOnce({ text: webAnswer });
+  expect(await suggestResumeSectionEdit('owner', webSummary)).toEqual({ text: webAnswer });
+  expect(JSON.parse(draft.mock.calls[0][0][1].content).focus.sort()).toEqual(['CSS', 'HTML', 'JavaScript', 'Testing']);
+  expect(draft).toHaveBeenCalledTimes(2);
+});
+
+it.each(['I wrote Java and PHP.', 'I used MySQL.', 'I performed quality assurance.', 'I managed 12 stores.',
+  'I wrote SQL queries.', 'I used Linux.', 'I handled customer service.', 'I administered Oracle.'])(
+  'blocks an unsupported addition to the summary: %s', async extra => {
+    draft.mockResolvedValue({ text: webAnswer + ' ' + extra });
+    expect(await suggestResumeSectionEdit('owner', webSummary)).toHaveProperty('error');
+    expect(draft).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('does not return a keyword-free Salesforce summary when the retry also misses the job', async () => {
+  draft.mockResolvedValue({ text: 'I developed Salesforce billing interfaces.' });
+  expect(await suggestResumeSectionEdit('owner', webSummary)).toHaveProperty('error');
+});
