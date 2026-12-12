@@ -1259,6 +1259,7 @@ export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
   previousSuggestions?: string[];
   jdText?: string;
+  jobTerms?: string[];
 }, signal?: AbortSignal): Promise<{ text: string }> {
   const response = await fetchWithSession(`/api/resumes/generated/${encodeURIComponent(id)}/section-suggestion`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,

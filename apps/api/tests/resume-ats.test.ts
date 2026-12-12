@@ -310,3 +310,19 @@ it('keeps the introduction and relevant complete source sentences without duplic
     .toBe('I build tools. I maintain SQL reports.');
   expect(selectSummarySentences('', [])).toBeUndefined();
 });
+
+it('distinguishes alternative languages and nice-to-have platforms in flattened job listings', () => {
+  const jd = 'Required Skills/Experience Customer Service and problem resolution skills Quality Assurance Testing and Validation Experience Development experience (any language ie Javascript, Java, PHP, CSS, HTML) Microsoft SQL Server, Oracle and MySQL Nice to have: IIS Server, Linux and Unix Experience';
+  const terms = findJobKeywords(jd);
+  expect(Object.fromEntries(classifyJobKeywords(jd, terms, terms))).toMatchObject({
+    Java: 'High', JavaScript: 'High', CSS: 'High', HTML: 'High', Testing: 'Critical',
+    'Customer service': 'Critical', MySQL: 'Critical', Linux: 'Low', Unix: 'Low',
+  });
+});
+
+it('allows old durations to be omitted from summaries but not fabricated or dropped from bullets', () => {
+  const original = 'Developer for 18 months.';
+  expect(isGroundedRewrite(original, 'Developer.', [], [], undefined, 'summary')).toBe(true);
+  expect(isGroundedRewrite(original, 'Developer for 3 years.', [], [], undefined, 'summary')).toBe(false);
+  expect(isGroundedRewrite(original, 'Developer.', [], [])).toBe(false);
+});

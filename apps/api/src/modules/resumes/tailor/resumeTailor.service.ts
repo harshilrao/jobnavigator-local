@@ -447,11 +447,14 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
   const priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
   const requiredKeywords = supportedKeywords.filter(term => priorities.get(term) === 'Critical');
 
+  const summaryTerms = [...new Set([...requiredKeywords, ...supportedKeywords])]
+    .filter(term => priorities.get(term) !== 'Low').slice(0, 4);
   const customRewrite = useMultiStage
     ? await getStagePrompt(ownerId, 'rewrite')
     : await getSetting(ownerId, baseResumeId === 'persona' ? SETTING_KEYS.PERSONA_TAILOR_PROMPT : SETTING_KEYS.CV_TAILOR_PROMPT);
   const guidance = [
     matchContext,
+    summaryTerms.length > 0 && fence(summaryTerms.join(', '), 'SUMMARY FOCUS TERMS'),
     input.instructions && fence(input.instructions, 'TAILORING INSTRUCTIONS'),
     supportedKeywords.length > 0 && fence(
       supportedKeywords.map(term => `${priorities.get(term)}: ${term}`).join('\n'),
@@ -465,6 +468,7 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
       `${customRewrite}
 
 ${rewriteInstructions}
+In the summary, prioritize the supplied SUMMARY FOCUS TERMS in natural sentences about documented work, including relevant earlier roles. Omit unrelated durations or technology lists. Do not attribute a listed skill to a particular job without evidence.
 ${keywordInstructions}
 Leave the skills section as supplied. Return JSON with summary, experience [{ company, title, description, bullets }], and projects [{ name, description, bullets }].`,
       guidance,
