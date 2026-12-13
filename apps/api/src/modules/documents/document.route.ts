@@ -7,7 +7,6 @@ import {
   getDocumentStream,
   listDocuments,
   deleteDocument,
-  type DocumentType,
 } from './document.service';
 import { getEnv } from '../../config/env';
 
@@ -36,17 +35,6 @@ const upload = multer({
 });
 
 const documentTypeSchema = z.enum(['resume', 'cover-letter']);
-
-function validateDocumentType(req: { query: Record<string, string> }, _res: unknown, next: (err?: unknown) => void) {
-  const result = documentTypeSchema.safeParse(req.query.type);
-  if (!result.success) {
-    const err: Error & { statusCode?: number } = new Error('Invalid document type (resume or cover-letter)');
-    err.statusCode = 400;
-    return next(err);
-  }
-  (req as { validatedType?: DocumentType }).validatedType = result.data;
-  next();
-}
 
 // POST /api/documents/upload — multipart/form-data, field name "file"
 documentsRouter.post(

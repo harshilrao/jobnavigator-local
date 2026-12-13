@@ -20,11 +20,6 @@ import {
   previewGeneratedDocument,
   deleteGeneratedDocument,
   getResumeRevisions,
-  type ResumeTemplateView,
-  type CoverLetterTemplateView,
-  type GeneratedDocumentView,
-  type TailoredResumeResponse,
-  type ResumeRevisionView,
 } from './resume.service';
 import {
   launchTailorResume,
