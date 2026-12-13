@@ -1110,6 +1110,8 @@ export class ResumeSectionSuggestionError extends Error {
 
 export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
+  experienceAction?: 'generate' | 'humanize';
+  role?: string;
   previousSuggestions?: string[];
   jdText?: string;
   jobTerms?: string[];

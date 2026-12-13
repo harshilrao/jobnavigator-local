@@ -1,5 +1,4 @@
 import type { CanonicalResume } from '@/lib/api';
-import { experienceHeading } from '@jobnavigator/shared';
 import type { ResumeReviewSection } from './resumeReviewSections';
 
 type Props = {
@@ -33,7 +32,7 @@ function PolishPoints({ prefix, highlights, description, onPolish }: {
   );
 }
 
-function Field({ label, value, onChange, rows }: {
+export function Field({ label, value, onChange, rows }: {
   label: string;
   value: string | null | undefined;
   onChange: (value: string) => void;
@@ -54,12 +53,6 @@ export function ResumeEditor({ resume, section, disabled, onChange, onPolish }: 
   const setBasic = (key: keyof CanonicalResume['basics'], value: string) => {
     onChange({ ...resume, basics: { ...resume.basics, [key]: value } });
   };
-  const setRole = (index: number, patch: Partial<CanonicalResume['experience'][number]>) => {
-    onChange({
-      ...resume,
-      experience: resume.experience.map((role, position) => position === index ? { ...role, ...patch } : role),
-    });
-  };
   const basicFields = [
     ['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['location', 'Location'],
     ['headline', 'Professional headline'], ['linkedin', 'LinkedIn URL'], ['github', 'GitHub URL'], ['website', 'Website URL'],
@@ -77,33 +70,6 @@ export function ResumeEditor({ resume, section, disabled, onChange, onPolish }: 
       )}
       {section === 'summary' && <Field label="Professional summary" value={resume.basics.summary} rows={4}
         onChange={summary => setBasic('summary', summary)} />}
-      {section === 'experience' && resume.experience.some(role => role.description?.trim() || role.highlights.some(bullet => bullet.trim())) && (
-        <button type="button" className={polish} onClick={() => onPolish('experience:all')}>Humanize experience</button>
-      )}
-      {section === 'experience' && resume.experience.map((role, index) => (
-        <details key={index} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-          <summary className="cursor-pointer font-medium">{Object.values(experienceHeading(role.title, role.company)).filter(Boolean).join(', ') || 'Work experience'}</summary>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <Field label="Job title" value={role.title} onChange={title => setRole(index, { title })} />
-            <Field label="Employer" value={role.company} onChange={company => setRole(index, { company })} />
-            <Field label="Location" value={role.location} onChange={location => setRole(index, { location })} />
-            <Field label="Start date" value={role.startDate} onChange={startDate => setRole(index, { startDate })} />
-            <Field label="End date" value={role.endDate} onChange={endDate => setRole(index, { endDate })} />
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={role.current} onChange={event => setRole(index, { current: event.target.checked })} />
-              Current role
-            </label>
-          </div>
-          <div className="mt-3 space-y-3">
-            <Field label="Role context (optional)" value={role.description} rows={2} onChange={description => setRole(index, { description })} />
-            <Field label="Accomplishment bullets, one per line" value={role.highlights.join('\n')} rows={4}
-              onChange={value => setRole(index, { highlights: value.split('\n') })} />
-            <Field label="Technologies, one per line" value={role.technologies.join('\n')} rows={3}
-              onChange={value => setRole(index, { technologies: value.split('\n') })} />
-            <PolishPoints prefix={`experience:${index}`} description={role.description} highlights={role.highlights} onPolish={onPolish} />
-          </div>
-        </details>
-      ))}
       {section === 'projects' && <section className="space-y-3" aria-label="Project entries">
         <div className="flex flex-wrap items-center gap-2">
           {resume.projects.some(project => project.description.trim() || project.highlights.some(bullet => bullet.trim())) && (

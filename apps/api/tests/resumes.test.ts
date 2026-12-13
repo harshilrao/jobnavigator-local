@@ -381,6 +381,13 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     });
     replies.push({ text: 'Ran the reporting service locally using Docker.' });
     expect(await (await request(sectionPath, sectionInput)).json()).toEqual({ text: 'Ran the reporting service locally using Docker.' });
+    replies.push({ bullets: ['Used Docker to run the reporting service locally.', 'Another alternative.'] });
+    const experience = await request(sectionPath, {
+      kind: 'bullet', experienceAction: 'generate', keyword: 'Docker', original: '', facts: '',
+      role: 'Developer', jdText: 'Maintain Docker services.',
+    });
+    expect(experience.status).toBe(200);
+    expect(await experience.json()).toEqual({ text: 'Used Docker to run the reporting service locally.' });
     const unsupportedKeyword = await request(sectionPath, { ...sectionInput, facts: '', evidence: 'Built reports.' });
     expect(unsupportedKeyword.status).toBe(422);
     expect((await unsupportedKeyword.json()).error).toContain('show how you used Docker');
