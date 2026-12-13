@@ -11,7 +11,6 @@ import {
   deleteJob,
   deleteAllJobs,
   updateUserJob,
-  listScrapeSessions,
   runScrapeSession,
   getScrapeSession,
   getDocuments,
@@ -26,7 +25,6 @@ import {
   type DocumentView,
   type AIProviderId,
   type ScrapeEvent,
-  type ScrapeSession,
   type StreamController,
 } from '@/lib/api';
 

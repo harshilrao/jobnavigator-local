@@ -297,24 +297,6 @@ export async function addJob(
   }, token);
 }
 
-export interface ImportResult {
-  imported: number;
-  skipped: number;
-  total: number;
-  errors: string[];
-}
-
-export async function importJobs(
-  format: 'csv' | 'json' | 'url',
-  data: string,
-  token?: string | null,
-): Promise<ImportResult> {
-  return fetchJson<ImportResult>('/api/jobs/import', {
-    method: 'POST',
-    body: JSON.stringify({ format, data }),
-  }, token);
-}
-
 export interface UserJobUpdate {
   savedState?: JobView['savedState'];
   notes?: string;
@@ -493,10 +475,6 @@ export async function login(credentials: Credentials): Promise<AuthResponse> {
 
 export async function register(credentials: Credentials): Promise<AuthResponse> {
   return requestAuth('register', credentials);
-}
-
-export async function getMe(): Promise<AuthResponse['user']> {
-  return fetchJson<AuthResponse['user']>('/api/auth/me', undefined, getAuthToken());
 }
 
 export async function logout(): Promise<{ ok: boolean }> {
@@ -822,11 +800,6 @@ export interface CoverLetterTemplateView {
   updatedAt: string;
 }
 
-export interface CoverLetterTemplateDetail extends CoverLetterTemplateView {
-  htmlTemplate: string;
-  cssTemplate: string;
-}
-
 export interface CanonicalResume {
   basics: {
     name: string;
@@ -981,27 +954,6 @@ export interface GeneratedCoverLetterResponse {
   tracerLinks?: Record<string, string>;
 }
 
-export interface TailorResumeInput {
-  originalResumeId: string;
-  jobId: string;
-  matchReportId?: string;
-  templateId?: string;
-  instructions?: string;
-}
-
-export interface GenerateCoverLetterInput {
-  originalResumeId: string;
-  jobId: string;
-  matchReportId?: string;
-  templateId?: string;
-  tone?: 'professional' | 'enthusiastic' | 'confident' | 'conversational';
-  length?: 'short' | 'medium' | 'long';
-  recipientName?: string;
-  recipientTitle?: string;
-  companyAddress?: string;
-  instructions?: string;
-}
-
 export type GeneratedDocumentType = 'resume' | 'cover-letter';
 export type GeneratedDocumentStatus = 'draft' | 'approved' | 'exported';
 
@@ -1051,85 +1003,8 @@ export async function listCoverLetterTemplates(): Promise<CoverLetterTemplateVie
   return fetchJson<CoverLetterTemplateView[]>('/api/resumes/templates/cover-letter', undefined, getAuthToken());
 }
 
-export async function createResumeTemplate(input: {
-  name: string;
-  description?: string;
-  htmlTemplate: string;
-  cssTemplate: string;
-  isDefault?: boolean;
-}): Promise<ResumeTemplateView> {
-  return fetchJson<ResumeTemplateView>('/api/resumes/templates/resume', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }, getAuthToken());
-}
-
-export async function createCoverLetterTemplate(input: {
-  name: string;
-  description?: string;
-  htmlTemplate: string;
-  cssTemplate: string;
-  isDefault?: boolean;
-}): Promise<CoverLetterTemplateView> {
-  return fetchJson<CoverLetterTemplateView>('/api/resumes/templates/cover-letter', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }, getAuthToken());
-}
-
-export async function updateResumeTemplate(
-  id: string,
-  input: Partial<{ name: string; description: string; htmlTemplate: string; cssTemplate: string; isDefault: boolean }>,
-): Promise<ResumeTemplateView | null> {
-  return fetchJson<ResumeTemplateView>(`/api/resumes/templates/resume/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(input),
-  }, getAuthToken());
-}
-
-export async function updateCoverLetterTemplate(
-  id: string,
-  input: Partial<{ name: string; description: string; htmlTemplate: string; cssTemplate: string; isDefault: boolean }>,
-): Promise<CoverLetterTemplateView | null> {
-  return fetchJson<CoverLetterTemplateView>(`/api/resumes/templates/cover-letter/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(input),
-  }, getAuthToken());
-}
-
-export async function deleteResumeTemplate(id: string): Promise<{ ok: boolean }> {
-  return fetchJson<{ ok: boolean }>(`/api/resumes/templates/resume/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }, getAuthToken());
-}
-
-export async function deleteCoverLetterTemplate(id: string): Promise<{ ok: boolean }> {
-  return fetchJson<{ ok: boolean }>(`/api/resumes/templates/cover-letter/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }, getAuthToken());
-}
-
 export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetail | null> {
   return fetchJson<ResumeTemplateDetail>(`/api/resumes/templates/resume/${encodeURIComponent(id)}`, undefined, getAuthToken());
-}
-
-export async function getCoverLetterTemplate(id: string): Promise<CoverLetterTemplateDetail | null> {
-  return fetchJson<CoverLetterTemplateDetail>(`/api/resumes/templates/cover-letter/${encodeURIComponent(id)}`, undefined, getAuthToken());
-}
-
-export async function tailorResume(input: TailorResumeInput): Promise<TailoredResumeResponse> {
-  console.log('[API] tailorResume called', { input, token: getAuthToken() ? 'present' : 'MISSING' });
-  return fetchJson<TailoredResumeResponse>('/api/resumes/tailor', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }, getAuthToken());
-}
-
-export async function generateCoverLetter(input: GenerateCoverLetterInput): Promise<GeneratedCoverLetterResponse> {
-  return fetchJson<GeneratedCoverLetterResponse>('/api/resumes/cover-letter', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  }, getAuthToken());
 }
 
 // ===== Async / Background Job API (Phase 6R.2) =====
@@ -1167,10 +1042,6 @@ export interface CoverLetterAsyncResponse {
   deduplicated: boolean;
 }
 
-export interface JobStatusResponse {
-  inFlight: boolean;
-}
-
 export interface JobResultResponse<T> {
   status: 'pending' | 'running' | 'completed' | 'failed';
   runId: string;
@@ -1186,14 +1057,6 @@ export async function tailorResumeAsync(input: TailorResumeAsyncInput): Promise<
   }, getAuthToken());
 }
 
-/** Check if resume tailoring is in-flight for a scope */
-export async function checkTailorStatus(baseResumeId: string, jobId?: string): Promise<JobStatusResponse> {
-  const params = new URLSearchParams();
-  params.set('baseResumeId', baseResumeId);
-  if (jobId) params.set('jobId', jobId);
-  return fetchJson<JobStatusResponse>(`/api/resumes/tailor/status?${params.toString()}`, undefined, getAuthToken());
-}
-
 /** Get the result of a background tailoring job by runId */
 export async function getTailorResult(runId: string): Promise<JobResultResponse<TailoredResumeResponse>> {
   return fetchJson<JobResultResponse<TailoredResumeResponse>>(`/api/resumes/tailor/result/${encodeURIComponent(runId)}`, undefined, getAuthToken());
@@ -1205,16 +1068,6 @@ export async function generateCoverLetterAsync(input: CoverLetterAsyncInput): Pr
     method: 'POST',
     body: JSON.stringify(input),
   }, getAuthToken());
-}
-
-/** Check if cover letter generation is in-flight for a scope */
-export async function checkCoverLetterStatus(resumeId: string, jobId?: string, voiceId?: string, length?: string): Promise<JobStatusResponse> {
-  const params = new URLSearchParams();
-  params.set('resumeId', resumeId);
-  if (jobId) params.set('jobId', jobId);
-  if (voiceId) params.set('voiceId', voiceId);
-  if (length) params.set('length', length);
-  return fetchJson<JobStatusResponse>(`/api/resumes/cover-letter/status?${params.toString()}`, undefined, getAuthToken());
 }
 
 /** Get the result of a background cover letter job by runId */

@@ -151,7 +151,7 @@ export async function launchBackgroundJob<
   jobEvents.emit('started', inFlight);
 
   // Run in background (fire and forget)
-  runJobBackground(runId, params.jobType, fullScopeKey, ownerIdStr, params.targetJobId, params.meta, params.func, params.funcArgs);
+  runJobBackground(runId, params.jobType, fullScopeKey, ownerIdStr, params.func, params.funcArgs);
 
   return { runId, deduplicated: false };
 }
@@ -162,8 +162,6 @@ async function runJobBackground<TArgs extends Record<string, unknown>, TResult>(
   jobType: JobType,
   scopeKey: string,
   ownerId: string,
-  targetJobId: string | undefined,
-  meta: Record<string, unknown> | undefined,
   func: (args: TArgs) => Promise<TResult>,
   funcArgs: TArgs
 ): Promise<void> {

@@ -1,5 +1,5 @@
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
-import mongoose, { type Document, type Model, type Schema } from 'mongoose';
+import mongoose, { type Document, type Model } from 'mongoose';
 
 /** Resume template document */
 export interface ResumeTemplateDoc extends Document {

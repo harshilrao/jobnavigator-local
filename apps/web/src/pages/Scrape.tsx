@@ -81,7 +81,6 @@ export function Scrape() {
   // Progress tracking
   const [elapsedMs, setElapsedMs] = useState(0);
   const [eta, setEta] = useState<string>('Calculating…');
-  const [lastProgressEvent, setLastProgressEvent] = useState<ScrapeEvent | null>(null);
 
   // Start-scrape form state.
   const [query, setQuery] = useState('');
@@ -274,7 +273,6 @@ export function Scrape() {
     // Reset progress tracking
     setElapsedMs(0);
     setEta('Calculating…');
-    setLastProgressEvent(null);
 
     const ctrl = scrapeEventStream(
       sessionId,
@@ -289,7 +287,6 @@ export function Scrape() {
           if (event.eta) {
             setEta(event.eta);
           }
-          setLastProgressEvent(event);
         }
 
         // Handle job_saved - fetch full job and add to live jobs

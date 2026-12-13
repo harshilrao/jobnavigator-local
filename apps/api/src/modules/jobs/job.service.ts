@@ -462,7 +462,7 @@ export async function importJobs(
 
       const companyId = await resolveCompany(companyName);
 
-      const doc = await Job.create({
+      await Job.create({
         ownerId: new Types.ObjectId(ownerId),
         companyId,
         title,
