@@ -34,7 +34,7 @@ export function RevisionHistory({
 
   return (
     <div className="space-y-2">
-      {revisions.map((revision, index) => {
+      {revisions.map(revision => {
         const isCurrent = revision.id === currentRevisionId;
         const isExpanded = expandedId === revision.id;
 

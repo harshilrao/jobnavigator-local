@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../../auth/auth.middleware';
-import { getActiveJobs, getActiveJobsForOwner, getSemaphoreStatus, InFlightJob } from './jobMonitor';
+import { getActiveJobs, getActiveJobsForOwner, getSemaphoreStatus } from './jobMonitor';
 
 const router = Router();
 router.use(requireAuth);
