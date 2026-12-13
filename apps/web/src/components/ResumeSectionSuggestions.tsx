@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { summaryContext, containsJobKeyword, experienceHeading, parseResumeSectionWording, removeResumeHighlight, roleTitle } from '@jobnavigator/shared';
+import { summaryContext, containsJobKeyword, parseResumeSectionWording, removeResumeHighlight, roleTitle } from '@jobnavigator/shared';
 import { ResumeSectionSuggestionError, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import type { ResumeWritingSection } from './resumeReviewSections';
 
@@ -43,23 +43,18 @@ export function editTargets(resume: CanonicalResume, source?: CanonicalResume) {
       ...resume.projects.flatMap(project => [project.name, ...details(project)]), ...resume.skills.map(skill => skill.name)].filter(Boolean),
     apply: (draft: CanonicalResume, text: string): CanonicalResume => ({ ...draft, basics: { ...draft.basics, summary: text } }),
   }];
-  for (const section of ['experience', 'projects', 'education'] as const) {
+  for (const section of ['projects', 'education'] as const) {
     const entries: EditTarget[] = [];
     const start = targets.length;
     resume[section].forEach((entry, index) => {
-      const name = 'name' in entry ? entry.name : 'institution' in entry ? entry.institution : Object.values(experienceHeading(entry.title, entry.company)).filter(Boolean).join(', ');
+      const name = 'name' in entry ? entry.name : entry.institution;
       const label = name || `Entry ${index + 1}`;
       const originalEntry = source?.[section][index];
       const sameEntry = originalEntry && ('name' in entry
         ? 'name' in originalEntry && entry.name === originalEntry.name
-        : 'institution' in entry ? 'institution' in originalEntry && entry.institution === originalEntry.institution
-        : 'company' in originalEntry && entry.company === originalEntry.company
-          && roleTitle(entry.title, entry.company) === roleTitle(originalEntry.title, originalEntry.company));
+        : 'institution' in originalEntry && entry.institution === originalEntry.institution);
       const evidence = [...new Set([...details(entry), ...details(sameEntry ? originalEntry : undefined)])];
       const apply = (draft: CanonicalResume, patch: { description?: string; highlights?: string[] }) => {
-        if (section === 'experience') {
-          return { ...draft, experience: draft.experience.map((role, at) => at === index ? { ...role, ...patch } : role) };
-        }
         if (section === 'education') {
           return { ...draft, education: draft.education.map((item, at) =>
             at === index ? { ...item, highlights: patch.highlights ?? item.highlights } : item) };

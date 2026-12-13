@@ -163,59 +163,81 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   expect(previewText()).toContain('Developer, Northline');
   expect(previewText()).not.toContain('Developer at Northline');
   expect(experience.queryByText('Developed dashboards.')).toBeNull();
-  fireEvent.click(experience.getByText(/Original and suggested wording/));
-  fireEvent.click(experience.getByRole('button', { name: 'Next' }));
-  fireEvent.click(experience.getByRole('button', { name: 'Keep original' }));
-  expect(previewText()).toContain('Kept a changelog.');
-  fireEvent.click(experience.getByRole('button', { name: 'Use suggestion' }));
-
-  suggest.mockResolvedValueOnce({ text: 'Prepared reports.' })
-    .mockResolvedValueOnce({ text: 'Verified invoices.' })
-    .mockResolvedValueOnce({ text: 'Validated audit records.' });
-  fireEvent.click(experience.getByRole('button', { name: 'Suggest bullet points' }));
-  const point = await experience.findByText('Prepared reports.');
+  expect(experience.queryByText('Suggest from JD')).toBeNull();
+  expect(experience.queryByText('Suggest bullet points')).toBeNull();
+  expect(experience.queryByText('Job keywords')).toBeNull();
+  const wording = () => experience.getByLabelText<HTMLTextAreaElement>('Bullet wording');
+  const choose = (label: string, value: string) => fireEvent.change(experience.getByLabelText(label), { target: { value } });
+  const click = (name: string) => fireEvent.click(experience.getByRole('button', { name }));
+  const expectText = (value: string) => waitFor(() => expect(wording().value).toBe(value));
+  expect(experience.getByRole('button', { name: 'Humanize' }).hasAttribute('disabled')).toBe(true);
+  suggest.mockClear();
+  choose('Bullet to edit', '0');
+  expect(wording().value).toBe('Built reports.');
+  suggest.mockResolvedValueOnce({ text: 'Prepared reports.' });
+  click('Humanize');
+  await expectText('Prepared reports.');
   expect(previewText()).not.toContain('Prepared reports.');
-  const analyst = within(experience.getByText('Analyst, Southline', { selector: 'summary' }).closest('details')!);
-  fireEvent.change(analyst.getByLabelText('Accomplishment bullets, one per line'), { target: { value: 'Reviewed supplier invoices.' } });
-  fireEvent.change(analyst.getByLabelText('Rewrite with AI'), { target: { value: 'experience:1:0' } });
-  expect(experience.getByLabelText<HTMLSelectElement>('Resume section').value).toBe('experience:1:0');
-  const reviewer = within(experience.getByText('Reviewer, Eastline', { selector: 'summary' }).closest('details')!);
-  expect(reviewer.getByLabelText<HTMLTextAreaElement>('Role context (optional)').value).toBe('Supported monthly audits.');
-  expect(reviewer.getByLabelText<HTMLTextAreaElement>('Accomplishment bullets, one per line').value.match(/Validated records\./g)).toHaveLength(1);
-  const outdated = experience.getByText('Verified invoices.').closest('li')!;
-  expect(within(outdated).getByRole('button', { name: 'Apply to resume' }).hasAttribute('disabled')).toBe(true);
-  fireEvent.click(within(point.closest('li')!).getByRole('button', { name: 'Apply to resume' }));
+  click('Apply bullet');
   expect(previewText()).toContain('Prepared reports.');
-  expect(previewText()).toContain('Reviewed supplier invoices.');
-  expect(previewText()).not.toContain('Validated audit records.');
 
-  fireEvent.click(experience.getByText('Job keywords', { selector: 'summary' }));
-  fireEvent.click(experience.getByRole('button', { name: 'Draft wording for Docker in Experience' }));
-  suggest.mockRejectedValueOnce(new api.ResumeSectionSuggestionError('The selected field does not show Docker.', 422));
-  fireEvent.click(experience.getByRole('button', { name: 'Suggest from my resume' }));
-  await experience.findByRole('alert');
-  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({ evidence: expect.stringContaining('Prepared reports.'), keyword: 'Docker' }), expect.anything());
-  const notes = 'used Docker run reporting service local';
-  fireEvent.change(experience.getByLabelText('What did you actually do?'), { target: { value: notes } });
+  const generated = 'Built dashboards with TypeScript for the service team.';
+  suggest.mockResolvedValueOnce({ text: generated });
+  click('Generate');
+  await expectText(generated);
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    keyword: 'TypeScript', experienceAction: 'generate',
+  }), expect.anything());
   const firstSuggestion = 'Ran the reporting service locally using Docker.';
   const nextSuggestion = 'Used Docker to run the reporting service locally.';
-  suggest.mockResolvedValueOnce({ text: firstSuggestion }).mockResolvedValueOnce({ text: nextSuggestion });
-  fireEvent.click(experience.getByRole('button', { name: 'Draft from my notes' }));
-  await experience.findByRole('button', { name: 'Regenerate' });
-  fireEvent.click(experience.getByRole('button', { name: 'Regenerate' }));
-  await waitFor(() => expect(experience.getByLabelText<HTMLTextAreaElement>('Suggested wording').value).toBe(nextSuggestion));
-  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({ facts: notes, keyword: 'Docker', previousSuggestions: [firstSuggestion] }), expect.anything());
-  fireEvent.click(experience.getByRole('button', { name: 'Add to draft' }));
+  suggest.mockResolvedValueOnce({ text: firstSuggestion });
+  click('Docker');
+  await expectText(firstSuggestion);
+  expect(suggest).toHaveBeenCalledTimes(3);
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    experienceAction: 'generate', keyword: 'Docker', original: '', facts: '', role: 'Developer, Northline',
+  }), expect.anything());
+  const revised = 'Set up Docker containers to run the reporting service locally.';
+  suggest.mockReset().mockResolvedValueOnce({ text: revised }).mockResolvedValueOnce({ text: nextSuggestion });
+  click('Regenerate');
+  await expectText(revised);
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    experienceAction: 'generate', keyword: 'Docker', previousSuggestions: [firstSuggestion],
+  }), expect.anything());
+  click('Humanize');
+  await expectText(nextSuggestion);
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    experienceAction: 'humanize', original: revised, keyword: 'Docker',
+  }), expect.anything());
+  expect(previewText()).not.toContain(nextSuggestion);
+  click('Apply bullet');
   expect(previewText()).toContain(nextSuggestion);
   expect(previewText()).not.toContain(firstSuggestion);
+  expect(experience.queryByRole('button', { name: 'Docker' })).toBeNull();
   expect([...previewDocument().querySelectorAll('mark[data-resume-keyword]')].map(mark => mark.textContent)).toContain('Docker');
-  expect(screen.getByText('1 of 1 detected terms covered')).toBeTruthy();
 
-  fireEvent.click(experience.getByRole('button', { name: 'Draft wording for Docker in Experience' }));
-  const picker = experience.getByLabelText<HTMLSelectElement>('Resume section');
-  expect([...picker.options].every(option => option.value.startsWith('experience:'))).toBe(true);
-  fireEvent.change(picker, { target: { value: 'experience:2:0' } });
-  fireEvent.click(experience.getByRole('button', { name: 'Delete from draft' }));
+  choose('Role', '1');
+  choose('Bullet to edit', '0');
+  choose('Bullet wording', 'supplier invoices review');
+  suggest.mockRejectedValueOnce(new Error('Model unavailable')).mockResolvedValueOnce({ text: 'Reviewed supplier invoices.' });
+  click('Generate');
+  await experience.findByRole('alert');
+  expect(wording().value).toBe('supplier invoices review');
+  click('Generate');
+  await expectText('Reviewed supplier invoices.');
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    original: 'supplier invoices review', role: 'Analyst, Southline', experienceAction: 'generate',
+  }), expect.anything());
+  click('Apply bullet');
+  expect(previewText()).toContain('Reviewed supplier invoices.');
+  expect(previewText()).toContain('Prepared reports.');
+
+  choose('Role', '2');
+  expect(experience.getByLabelText<HTMLTextAreaElement>('Role context (optional)').value).toBe('Supported monthly audits.');
+  choose('Bullet to edit', '0');
+  choose('Bullet wording', '');
+  vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+  click('Remove bullet');
   expect(previewText()).not.toContain('Validated records');
   expect(previewText()).toContain('Supported monthly audits.');
   expect(previewText()).toContain('Maintained a changelog.');

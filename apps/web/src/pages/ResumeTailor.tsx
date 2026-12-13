@@ -27,6 +27,7 @@ import { TemplateSelector } from '../components/TemplateSelector';
 import { DocumentPreview, TemplatePreviewSideBySide } from '../components/TemplatePreview';
 import { RevisionHistory } from '../components/RevisionHistory';
 import { ResumeKeywordCoverage } from '../components/ResumeKeywordCoverage';
+import { ExperienceEditor } from '../components/ExperienceEditor';
 import { ResumeEditor } from '../components/ResumeEditor';
 import { ResumeSectionSuggestions, type ResumeWordingTopic, type WordingUpdate } from '../components/ResumeSectionSuggestions';
 import { ResumeAutoSuggestions } from '../components/ResumeAutoSuggestions';
@@ -136,7 +137,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   });
   const { reviewSection } = state;
   const reviewSections = getResumeReviewSections(state.draft);
-  const writingSection = isWritingSection(reviewSection) ? reviewSection : undefined;
+  const writingSection = reviewSection !== 'experience' && isWritingSection(reviewSection) ? reviewSection : undefined;
   const sectionChanges = (state.tailoredResponse?.changes ?? []).flatMap((change, index) =>
     change.section === reviewSection ? [{ change, index }] : []);
   const openWording = (topic: ResumeWordingTopic) => {
@@ -518,9 +519,14 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               </label>
               {reviewSection === 'summary' && <p className={muted}>Lead with your role and one specific contribution. Aim for 2–3 sentences.</p>}
               <div key={reviewSection} className="space-y-3">
+                {reviewSection === 'experience' && state.draft && state.generatedDocId && (
+                  <ExperienceEditor resume={state.draft} documentId={state.generatedDocId} keywords={reviewKeywords}
+                    jdText={job?.description} disabled={state.loading}
+                    onChange={draft => applyWordingUpdate(previous => manualEdit(previous, draft, 'experience'))} />
+                )}
                 {state.draft && reviewSection && (writingSection || reviewSection === 'contact' || reviewSection === 'skills') && (
                   <div className="space-y-2">
-                      {(reviewSection === 'experience' || reviewSection === 'projects') && (
+                      {reviewSection === 'projects' && (
                         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Use context for scope or purpose. Put each distinct accomplishment in a bullet.</p>
                       )}
                       <ResumeEditor resume={state.draft} section={reviewSection} disabled={state.loading}
@@ -539,7 +545,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                   <ResumeAutoSuggestions draft={state.draft} section={writingSection} documentId={state.generatedDocId}
                     jdText={job?.description} jobTerms={reviewKeywords} disabled={state.loading} onApply={applyWordingUpdate} />
                 </>}
-                {sectionChanges.length > 0 && (
+                {reviewSection !== 'experience' && sectionChanges.length > 0 && (
                   <details className={panel}>
                     <summary className="cursor-pointer font-medium">Original and suggested wording ({sectionChanges.length})</summary>
                     <DiffViewer key={sectionChanges.length} changes={sectionChanges.map(item => item.change)}
@@ -571,7 +577,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               <DocumentPreview title="Live resume preview" html={renderedHtml} height="h-[72dvh]" />
             </section>
           </div>
-          {state.stages?.keywordCoverage && <details className={panel}>
+          {reviewSection !== 'experience' && state.stages?.keywordCoverage && <details className={panel}>
             <summary className="cursor-pointer font-medium">Check keyword coverage</summary>
             <ResumeKeywordCoverage report={state.stages.keywordCoverage} reviewedResume={reviewedResume} onDraftWording={writingSection ? openWording : undefined} />
           </details>}

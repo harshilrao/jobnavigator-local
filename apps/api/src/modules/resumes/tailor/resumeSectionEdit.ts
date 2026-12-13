@@ -1,3 +1,4 @@
+import { suggestExperienceBullet } from './experienceBullet';
 import { suggestJobSummary } from './summarySuggestion';
 import { z } from 'zod';
 import { summaryFocus, containsJobKeyword, findJobKeywords, parseResumeSectionWording, resumeContributionKey, resumeText } from '@jobnavigator/shared';
@@ -8,6 +9,8 @@ const text = (limit: number) => z.string().trim().max(limit);
 export const resumeSectionEditSchema = z.object({
   kind: z.enum(['summary', 'description', 'bullet', 'section']),
   original: text(5000),
+  experienceAction: z.enum(['generate', 'humanize']).optional(),
+  role: text(500).optional(),
   evidence: text(4000).default(''),
   facts: text(2500),
   existingWording: text(5000).optional(),
@@ -23,6 +26,9 @@ const statements = (value: string) => resumeText(value).split(/(?<=[.!?])\s+|\r?
 const wordingKey = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[.!?,;:\s]+/g, ' ').trim();
 
 export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<typeof resumeSectionEditSchema>) {
+  if (input.kind === 'bullet' && input.experienceAction) {
+    return suggestExperienceBullet(ownerId, { ...input, experienceAction: input.experienceAction });
+  }
   const targetedSummary = input.kind === 'summary' && Boolean(input.jdText);
   const facts = targetedSummary ? [input.facts, input.evidence].filter(Boolean).join('\n') : input.facts || input.evidence;
   const evidence = [input.original, facts].filter(Boolean).join('\n');
