@@ -129,20 +129,32 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   expect(previewDocument().querySelector('[data-resume-review-context] h2')?.textContent).toBe('Skills');
   fireEvent.click(summary.getByRole('button', { name: 'Keep original' }));
   expect(previewText()).not.toContain('Developed dashboards.');
-  fireEvent.change(summary.getByLabelText('Professional summary'), { target: { value: 'Built internal dashboards.' } });
+  fireEvent.change(summary.getByLabelText('Professional summary'), { target: { value: 'Morgan A. Chen built internal dashboards.' } });
+  jump('contact');
+  const contact = overlay('Contact details');
+  for (const value of ['', 'M', 'Morgan B. Chen']) fireEvent.change(contact.getByLabelText('Name'), { target: { value } });
+  fireEvent.change(contact.getByLabelText('Professional headline'), { target: { value: 'Web Developer' } });
+  fireEvent.change(contact.getByLabelText('Location'), { target: { value: 'Hamilton, ON' } });
+  expect(previewText()).toContain('Morgan B. Chen built internal dashboards.');
+  expect(suggest).not.toHaveBeenCalled();
+  jump('summary');
+  expect(overlay('Summary').getByDisplayValue('Morgan B. Chen built internal dashboards.')).toBeTruthy();
+  const editedSummary = overlay('Summary');
   suggest.mockResolvedValueOnce({ text: 'Developed useful internal dashboards.', notice: 'Review this draft.' });
-  fireEvent.click(summary.getByRole('button', { name: 'Suggest a summary' }));
-  await summary.findByRole('button', { name: 'Apply to resume' });
+  fireEvent.click(editedSummary.getByRole('button', { name: 'Suggest a summary' }));
+  await editedSummary.findByRole('button', { name: 'Apply to resume' });
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
-    kind: 'summary', original: 'Built internal dashboards.', evidence: expect.stringContaining('Checked invoices.'), jdText: 'Build dashboards with TypeScript.',
+    kind: 'summary', original: 'Morgan B. Chen built internal dashboards.', evidence: expect.stringContaining('Checked invoices.'), jdText: 'Build dashboards with TypeScript.',
   }), expect.anything());
-  expect(summary.getByText('Review this draft.')).toBeTruthy();
-  fireEvent.change(summary.getByLabelText('Suggested summary'), { target: { value: 'Developed internal dashboards.' } });
+  expect(suggest.mock.calls[0][1].evidence).toContain('Current professional headline: Web Developer');
+  expect(suggest.mock.calls[0][1].evidence).toContain('Current location: Hamilton, ON');
+  expect(editedSummary.getByText('Review this draft.')).toBeTruthy();
+  fireEvent.change(editedSummary.getByLabelText('Suggested summary'), { target: { value: 'Developed internal dashboards.' } });
   fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
   expect(screen.queryByRole('region', { name: 'Summary' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
   expect(overlay('Summary').getByDisplayValue('Developed internal dashboards.')).toBeTruthy();
-  expect(summary.queryByText('Review this draft.')).toBeNull();
+  expect(editedSummary.queryByText('Review this draft.')).toBeNull();
   expect(previewText()).not.toContain('Developed internal dashboards.');
   fireEvent.click(overlay('Summary').getByRole('button', { name: 'Apply to resume' }));
   expect(focus()?.textContent).toContain('Developed internal dashboards.');
@@ -286,7 +298,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   expect(screen.getByTitle('Original resume text').getAttribute('srcdoc')).toContain('Checked invoices.');
   expect(originalFile).toHaveBeenCalledWith('uploaded', 'preview');
   expect(approve).toHaveBeenCalledWith('draft', expect.objectContaining({
-    basics: expect.objectContaining({ summary: 'Developed internal dashboards.' }),
+    basics: expect.objectContaining({ name: 'Morgan B. Chen', location: 'Hamilton, ON', headline: 'Web Developer', summary: 'Developed internal dashboards.' }),
     languages: original.languages,
     skills: [{ name: 'TypeScript', category: 'Programming Languages' }, { name: 'SQL', category: 'Data and Query Languages' }],
     education: [{ institution: original.education[0].institution, degree: 'Diploma in Data Analysis', fieldOfStudy: undefined, highlights: [] }],
@@ -296,5 +308,5 @@ it('opens the tailored draft, supports direct edits in any order and approves th
       expect.objectContaining({ company: 'Eastline', description: 'Supported monthly audits.', highlights: ['Maintained a changelog.'] }),
     ],
     projects: [expect.objectContaining({ name: 'Reporting Dashboard', highlights: ['Designed a reporting dashboard.', newPoint] })],
-  }), [{ field: 'basics.name', before: 'Morgan Chen', after: 'Morgan A. Chen' }]);
+  }), [{ field: 'basics.name', before: 'Morgan Chen', after: 'Morgan B. Chen' }]);
 });

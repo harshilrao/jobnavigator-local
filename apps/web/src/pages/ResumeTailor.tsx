@@ -66,6 +66,9 @@ interface TailorState {
 // Remove only suggestions invalidated by a manual edit. A reordered bullet list
 // invalidates its own positions, but other employers retain their comparisons.
 function manualEdit(previous: CanonicalResume, draft: CanonicalResume, section: ResumeReviewSection): WordingUpdate {
+  if (section === 'contact' && previous.basics.summary !== draft.basics.summary) {
+    return { draft, replaces: ['contact', 'summary'] };
+  }
   if (section !== 'experience' && section !== 'projects') return { draft, replaces: [section] };
   const replaces = previous[section].flatMap((entry, index) => {
     const updated = draft[section][index];

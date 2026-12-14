@@ -1,3 +1,6 @@
+import { roleTitle } from '@jobnavigator/shared';
+import { useState } from 'react';
+import { syncContactSummary } from './draftSummary';
 import type { CanonicalResume } from '@/lib/api';
 import type { ResumeReviewSection } from './resumeReviewSections';
 
@@ -50,8 +53,15 @@ export function Field({ label, value, onChange, rows }: {
 }
 
 export function ResumeEditor({ resume, section, disabled, onChange, onPolish }: Props) {
+  // ResumeTailor keys the editor by section, so this snapshot includes earlier manual edits.
+  const [initialBasics] = useState(resume.basics);
   const setBasic = (key: keyof CanonicalResume['basics'], value: string) => {
-    onChange({ ...resume, basics: { ...resume.basics, [key]: value } });
+    const basics = { ...resume.basics, [key]: value };
+    if (section === 'contact') {
+      const first = resume.experience[0];
+      basics.summary = syncContactSummary(initialBasics, basics, first && roleTitle(first.title, first.company));
+    }
+    onChange({ ...resume, basics });
   };
   const basicFields = [
     ['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['location', 'Location'],
