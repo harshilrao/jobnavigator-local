@@ -1111,7 +1111,10 @@ export class ResumeSectionSuggestionError extends Error {
 
 export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
+  targetTitle?: string;
+  experienceMonths?: number;
   experienceAction?: 'generate' | 'humanize';
+  writingSection?: 'summary' | 'skills' | 'projects' | 'education';
   role?: string;
   previousSuggestions?: string[];
   jdText?: string;

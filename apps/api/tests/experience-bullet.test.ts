@@ -47,3 +47,14 @@ it('keeps invalid output out of the editor when both attempts fail', async () =>
   expect(await generate()).toEqual({ error: expect.stringContaining('unchanged') });
   expect(model).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  ['education', 'coursework'],
+  ['projects', 'project feature'],
+  ['skills', 'example sentence'],
+])('generates one %s sentence directly from a keyword', async (writingSection, instruction) => {
+  reply('Used SQL to analyze reporting data.');
+  expect(await generate({ writingSection, keyword: 'SQL' })).toEqual({ text: 'Used SQL to analyze reporting data.' });
+  expect(model.mock.calls[0][0][0].content).toContain(instruction);
+  expect(model).toHaveBeenCalledTimes(1);
+});

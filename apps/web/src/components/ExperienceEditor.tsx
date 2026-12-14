@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { containsJobKeyword, experienceHeading, removeResumeHighlight, summaryFocus } from '@jobnavigator/shared';
+import { useEffect, useImperativeHandle, type Ref, useMemo, useRef, useState } from 'react';
+import { experienceHeading, removeResumeHighlight } from '@jobnavigator/shared';
 import { suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
+import { sectionKeywords } from './sectionKeywords';
 import { Field } from './ResumeEditor';
 
 type Role = CanonicalResume['experience'][number];
 type Props = {
   resume: CanonicalResume;
+  keywordAction: Ref<(term: string) => void>;
   documentId: string;
   keywords: string[];
   jdText?: string;
@@ -17,7 +19,7 @@ const control = 'mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 tex
 const button = 'rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50';
 const heading = (role: Role) => Object.values(experienceHeading(role.title, role.company)).filter(Boolean).join(', ');
 
-export function ExperienceEditor({ resume, documentId, keywords, jdText, disabled, onChange }: Props) {
+export function ExperienceEditor({ keywordAction, resume, documentId, keywords, jdText, disabled, onChange }: Props) {
   const [index, setIndex] = useState(0);
   const [position, setPosition] = useState(-1);
   const [text, setText] = useState('');
@@ -28,12 +30,9 @@ export function ExperienceEditor({ resume, documentId, keywords, jdText, disable
   useEffect(() => () => request.current?.abort(), []);
   const role = resume.experience[index];
   const original = role.highlights[position] ?? '';
-  const missing = useMemo(() => {
-    const lines = resume.experience.flatMap(entry => [entry.title, entry.description, ...entry.highlights, ...entry.technologies]);
-    const absent = keywords.filter(term => term.length <= 80 && !lines.some(line => line && containsJobKeyword(line, term)));
-    const ranked = summaryFocus(jdText ?? '', absent).focus.filter(term => absent.includes(term));
-    return [...new Set([...ranked, ...absent])];
-  }, [resume.experience, keywords, jdText]);
+  const { coverage, otherTools } = useMemo(() => sectionKeywords(jdText ?? '', keywords, resume),
+    [resume, keywords, jdText]);
+  const missing = coverage('experience').missing;
   const update = (patch: Partial<Role>) => onChange({
     ...resume, experience: resume.experience.map((item, at) => at === index ? { ...item, ...patch } : item),
   });
@@ -47,8 +46,9 @@ export function ExperienceEditor({ resume, documentId, keywords, jdText, disable
     setError('');
   }
 
+  useImperativeHandle(keywordAction, () => term => { void generate('generate', term); });
   async function generate(action: 'generate' | 'humanize', term?: string) {
-    if (request.current) return;
+    if (disabled || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -63,7 +63,7 @@ export function ExperienceEditor({ resume, documentId, keywords, jdText, disable
         original: action === 'humanize' ? text.trim() : notes, facts: '',
         role: [heading(role), role.description, ...role.technologies].filter(Boolean).join(' · ').slice(0, 500),
         existingWording: role.highlights.filter((_, at) => at !== position).join('\n').slice(0, 5000),
-        jdText: jdText?.slice(0, 6000), jobTerms: missing.slice(0, 100),
+        jdText: jdText?.slice(0, 6000), jobTerms: [...missing, ...otherTools].slice(0, 100),
         previousSuggestions: suggestion && action === 'generate' ? [text.trim()] : undefined,
       }, controller.signal);
       if (controller.signal.aborted) return;
@@ -121,14 +121,21 @@ export function ExperienceEditor({ resume, documentId, keywords, jdText, disable
         {role.highlights.map((line, at) => line.trim() && <option key={at} value={at}>{line}</option>)}
       </select>
     </label>
-    {!!missing.length && <div>
-      <p className="mb-2 text-sm font-medium">Missing in experience · Select a keyword to generate</p>
-      <div className="flex max-h-32 flex-wrap gap-2 overflow-auto">
-        {missing.map(term => <button key={term} type="button" aria-pressed={term === suggestion?.keyword}
+    {[missing, otherTools].map((terms, index) => {
+      if (!terms.length) return null;
+      const buttons = <div className="flex max-h-32 flex-wrap gap-2 overflow-auto">
+        {terms.map(term => <button key={term} type="button" aria-pressed={term === suggestion?.keyword}
           className="rounded-full border px-3 py-1 text-xs font-medium hover:border-indigo-500 aria-pressed:bg-indigo-700 aria-pressed:text-white"
           onClick={() => void generate('generate', term)}>{term}</button>)}
-      </div>
-    </div>}
+      </div>;
+      return index === 0 ? <div key="suggested">
+        <p className="mb-2 text-sm font-medium">Missing in experience · Select a keyword to generate</p>
+        {buttons}
+      </div> : <details key="other">
+        <summary className="mb-2 cursor-pointer text-sm">Other job keywords ({terms.length})</summary>
+        {buttons}
+      </details>;
+    })}
     <label className="block text-sm font-medium">Bullet wording
       <textarea className={control} rows={4} maxLength={5000} value={text}
         placeholder="Choose a keyword, generate a bullet or enter rough notes."

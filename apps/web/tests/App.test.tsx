@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Link } from 'react-router-dom';
 import { WorkspaceTabs } from '@/layout/WorkspaceTabs';
 import { WorkspaceDialog } from '@/components/WorkspaceDialog';
@@ -88,7 +88,7 @@ describe('App', () => {
     const generate = await screen.findByRole('button', { name: 'Open resume editor' });
     expect(screen.queryByLabelText('Additional instructions')).toBeNull();
     fireEvent.click(generate);
-    await vi.waitFor(() => expect(poll).toHaveBeenCalledWith('run'));
+    await waitFor(() => expect(poll).toHaveBeenCalledWith('run'));
     fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
     expect(screen.queryByRole('heading', { name: 'Tailor resume' })).toBeNull();
     goBack('/jobs/first/tailor');

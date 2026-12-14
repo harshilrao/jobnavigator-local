@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { draftSummaryContext, syncContactSummary } from '@/components/draftSummary';
-import { editTargets } from '@/components/ResumeSectionSuggestions';
+import { experienceMonths, draftSummaryContext, syncContactSummary } from '@/components/draftSummary';
+import { editTargets } from '@/components/editTargets';
 import type { CanonicalResume } from '@/lib/api';
 
 it('updates matching draft details together without cascading replacements or modifying the source', () => {
@@ -29,8 +29,7 @@ it('gives summary suggestions the current identity and excludes the old uploaded
       email: 'sam@example.com', phone: '555-1122' },
     experience: [], projects: [], skills: [], education: [], certifications: [], languages: [],
   };
-  const source = { ...draft, basics: { name: 'Sam', summary: 'Developer based in Toronto.' } };
-  const target = editTargets(draft, source)[0];
+  const target = editTargets(draft)[0];
   expect(target.original).toBe('Created reports.');
   const context = draftSummaryContext(draft.basics, 'Use SQL', [...target.evidence, 'SQL '.repeat(1000)], [], 'SQL');
   expect(context.evidence).toContain('Web Developer');
@@ -43,4 +42,15 @@ it('uses a newly added headline for a matching opening role and preserves histor
   const before = { name: 'Sam', summary: 'Software Developer with experience in billing. Started as a Software Developer.' };
   expect(syncContactSummary(before, { ...before, headline: 'Web Developer' }, 'Software Developer'))
     .toBe('Web Developer with experience in billing. Started as a Software Developer.');
+});
+
+it('counts overlapping employment months once and ignores incomplete and future dates', () => {
+  const role = { title: 'Developer', company: 'Example', description: '', highlights: [], technologies: [], current: false };
+  const now = new Date('2023-12-14T12:00:00Z');
+  expect(experienceMonths([
+    { ...role, startDate: 'Feb 2021', endDate: 'Aug 2021' },
+    { ...role, startDate: '2021-08', current: true },
+    { ...role, startDate: '2024-01', endDate: '2024-04' },
+  ], now)).toBe(35);
+  expect(experienceMonths([{ ...role, startDate: '2021', endDate: '2023' }], now)).toBeUndefined();
 });

@@ -43,12 +43,29 @@ const skillNames = [
   'TensorFlow', 'Terraform', 'TypeScript', 'Unit testing', 'User research', 'Visual design', 'Vue', 'WCAG',
 ];
 
+export const responsibilityTerms = [
+  ['Web development', 'develop websites', 'developed websites', 'web programming'],
+  ['Website maintenance', 'maintain websites', 'maintain and modify websites', 'maintained websites', 'maintaining websites'],
+  ['Troubleshooting', 'troubleshoot', 'troubleshot', 'debugging'],
+  ['Performance optimization', 'website performance', 'site performance', 'technical performance', 'performance tuning'],
+  ['Technical documentation', 'technical instructions', 'web programming documentation', 'run book documentation'],
+  ['Relational databases', 'relational database', 'relational database systems'],
+  ['Cross-browser compatibility', 'compatibility against multiple web browsers', 'cross-browser testing'],
+  ['Search engine optimization', 'SEO'],
+  ['Problem solving', 'problem resolution', 'problem-solving'],
+  ['Software development life cycle', 'SDLC', 'development life cycle'],
+  ['Data validation', 'validate data', 'validating data'],
+  ['Process improvement', 'improve processes', 'improving processes'],
+  ['Customer service', 'customer support'],
+  ['Quality assurance', 'QA'],
+];
+
 const equivalents = [
+  ...responsibilityTerms,
   ['AWS', 'Amazon Web Services'],
   ['ETL', 'extract transform load'],
   ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
   ['CRM', 'customer relationship management'],
-  ['Customer service', 'customer support'],
   ['Electronic health records', 'EHR'],
   ['Google Cloud', 'GCP', 'Google Cloud Platform'],
   ['Go', 'Golang', 'Go programming', 'Go language'],
@@ -58,7 +75,6 @@ const equivalents = [
   ['Microsoft Power BI', 'Power BI'],
   ['.NET', 'dotnet'],
   ['PostgreSQL', 'Postgres'],
-  ['Quality assurance', 'QA'],
   ['REST API', 'REST APIs', 'RESTful API', 'RESTful APIs'],
   ['Security clearance', 'security-cleared'],
   ['UX design', 'user experience design'],

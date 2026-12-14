@@ -1,167 +1,140 @@
-import { draftSummaryContext } from './draftSummary';
-import { useEffect, useRef, useState } from 'react';
-import { resumeText } from '@jobnavigator/shared';
-import { ResumeSectionSuggestionError, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
-import { editTargets, type EditTarget, type WordingUpdate } from './ResumeSectionSuggestions';
-import type { ResumeWritingSection } from './resumeReviewSections';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { containsJobKeyword } from '@jobnavigator/shared';
+import { suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
+import { draftSummaryContext, experienceMonths } from './draftSummary';
+import { editTargets, type EditTarget, type WordingUpdate } from './editTargets';
+import { sectionKeywords } from './sectionKeywords';
+import { Field } from './ResumeEditor';
 
-const batchSize = 3;
-const entryId = (target: EditTarget) => target.id.slice(0, target.id.lastIndexOf(':'));
+type Section = 'summary' | 'projects' | 'education' | 'skills';
+type Suggestion = { target: EditTarget; text: string; keyword?: string; notice?: string };
 
-function availablePoints(draft: CanonicalResume, section: ResumeWritingSection, hasJob = false) {
-  const allTargets = editTargets(draft);
-  if (section === 'summary') {
-    return allTargets.filter(target => target.id === 'summary' && target.original.length <= 5000
-      && (hasJob || resumeText(target.original) || target.evidence.some(line => resumeText(line))));
-  }
-  const visibleEntries = new Set(draft[section].flatMap((entry, index) => {
-    if ('name' in entry && !resumeText(entry.name)) return [];
-    if ('institution' in entry && !resumeText(entry.institution) && !resumeText(entry.degree)) return [];
-    return [`${section}:${index}`];
-  }));
-  const targets = allTargets.filter(target => visibleEntries.has(entryId(target)));
-  const bullets = targets.filter(target => target.kind === 'bullet' && resumeText(target.original));
-  const withBullets = new Set(bullets.map(entryId));
-  const rewrites = targets.filter(target => {
-    const canRewrite = target.kind === 'bullet' || (target.kind === 'description' && !withBullets.has(entryId(target)));
-    return canRewrite && target.original.length <= 5000 && Boolean(resumeText(target.original));
-  });
-  const additions = targets.filter(target => target.id.endsWith(':append')).flatMap(target => {
-    const existing = resumeText(target.existingWording).toLowerCase();
-    const evidence = target.evidence.map(resumeText).filter(line => line && !existing.includes(line.toLowerCase()));
-    return evidence.length ? [{ ...target, evidence }] : [];
-  });
-  return [...rewrites, ...additions];
+function targetsFor(draft: CanonicalResume, section: Section): EditTarget[] {
+  if (section === 'skills') return [{
+    id: 'skills', label: 'Technical skills', kind: 'bullet', original: '', evidence: draft.skills.map(item => item.name),
+    replaces: 'skills', apply: (current, name) => ({ ...current, skills: [...current.skills, { name }] }),
+  }];
+  const targets = editTargets(draft);
+  if (section === 'summary') return targets.filter(target => target.kind === 'summary');
+  return targets.filter(target => {
+    if (!target.id.startsWith(section + ':')) return false;
+    const entry = draft[section][Number(target.id.split(':')[1])];
+    return 'name' in entry ? entry.name.trim() : entry.degree.trim() || entry.institution.trim();
+  }).sort((a, b) => Number(b.id.endsWith(':append')) - Number(a.id.endsWith(':append')));
 }
 
-interface PointSuggestion {
-  target: EditTarget;
-  text: string;
-  notice?: string;
-}
+const unchanged = (a: EditTarget | undefined, b: EditTarget) => a?.id === b.id && a.label === b.label
+  && a.original === b.original && a.existingWording === b.existingWording && a.evidence.join('\n') === b.evidence.join('\n');
+const button = 'rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50';
 
-function samePoint(current: EditTarget | undefined, generated: EditTarget) {
-  return current?.label === generated.label && current.original === generated.original
-    && current.existingWording === generated.existingWording
-    && (Boolean(current.original) || current.evidence.join('\n') === generated.evidence.join('\n'));
-}
-
-export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobTerms, disabled, onApply }: {
+export function ResumeAutoSuggestions({ keywordAction, education, draft, section, documentId, jdText, jobTerms, targetTitle, disabled, onApply }: {
+  education?: string;
   draft: CanonicalResume;
-  section: ResumeWritingSection;
+  section: Section;
+  keywordAction: Ref<(term: string) => void>;
   documentId: string;
   jdText?: string | null;
-  jobTerms?: string[];
+  jobTerms: string[];
+  targetTitle?: string;
   disabled: boolean;
   onApply: (update: (draft: CanonicalResume) => WordingUpdate) => void;
 }) {
-  const [suggestions, setSuggestions] = useState<PointSuggestion[]>([]);
-  const [progress, setProgress] = useState('');
+  const [targetId, setTargetId] = useState('');
+  const [result, setResult] = useState<Suggestion>();
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [status, setStatus] = useState('');
-  const activeRequest = useRef<AbortController>();
-  const nextPoint = useRef(0);
-  const points = availablePoints(draft, section, Boolean(jdText?.trim()));
-  const context = section === 'summary' && points[0] && jdText
-    ? draftSummaryContext(draft.basics, jdText, points[0].evidence, jobTerms)
-    : undefined;
+  const request = useRef<AbortController>();
+  useEffect(() => () => request.current?.abort(), []);
+  const targets = targetsFor(draft, section);
+  const target = targets.find(item => item.id === targetId) ?? targets[0];
+  const summary = section === 'summary';
+  const skill = section === 'skills';
+  const { missing, covered } = sectionKeywords(jdText ?? '', jobTerms, draft, education).coverage(section);
+  const stale = result && !unchanged(target, result.target);
+  const current = stale ? undefined : result;
+  const wording = current?.text ?? target?.original ?? '';
 
-  useEffect(() => () => activeRequest.current?.abort(), []);
-
-  const generate = async () => {
-    if (disabled || !points.length || activeRequest.current) return;
+  useImperativeHandle(keywordAction, () => term => { void generate('generate', term); });
+  async function generate(action: 'generate' | 'humanize', term?: string) {
+    if (!target || request.current || disabled) return;
+    const humanize = action === 'humanize';
+    const keyword = term ?? current?.keyword ?? (!humanize && !summary ? missing[0] : undefined);
+    const context = summary && jdText ? draftSummaryContext(draft.basics, jdText, target.evidence, jobTerms, keyword) : undefined;
     const controller = new AbortController();
-    activeRequest.current = controller;
+    request.current = controller;
+    setBusy(true);
     setError('');
-    if (section === 'summary') setSuggestions([]);
-    setStatus('');
-
-    const start = nextPoint.current % points.length;
-    const batch = [...points.slice(start), ...points.slice(0, start)].slice(0, batchSize);
-    const results: PointSuggestion[] = [];
     try {
-      for (const [index, target] of batch.entries()) {
-        setProgress(section === 'summary' ? 'Generating summary…' : `Generating point ${index + 1} of ${batch.length}…`);
-        const previous = suggestions.find(suggestion => suggestion.target.id === target.id && samePoint(target, suggestion.target));
-        const response = await suggestResumeSectionEdit(documentId, {
-          kind: target.kind === 'section' ? 'bullet' : target.kind, original: target.original,
-          evidence: context?.evidence ?? (target.kind === 'summary' || !target.original ? target.evidence.join('\n').slice(0, 4000) : ''),
-          facts: '', existingWording: target.existingWording?.slice(0, 5000),
-          previousSuggestions: previous ? [previous.text] : undefined,
-          jdText: context?.jdText || jdText?.trim().slice(0, 6000) || undefined,
-          jobTerms: context?.jobTerms,
-        }, controller.signal).catch(err => {
-          if (section === 'summary' || !(err instanceof ResumeSectionSuggestionError) || err.status !== 422) throw err;
-          return undefined;
-        });
-        if (controller.signal.aborted) return;
-        const text = resumeText(response?.text).replace(/^[-*•]\s+/, '');
-        if (text && text !== resumeText(target.original)) results.push({ target, text, notice: response?.notice });
-      }
-      nextPoint.current = start + batch.length;
-      setSuggestions(results);
-      if (!results.length) setStatus('No new wording found for this section. Edit the section or generate again.');
+      const response = await suggestResumeSectionEdit(documentId, {
+        kind: summary ? 'summary' : 'bullet', experienceAction: action, keyword,
+        original: (humanize ? wording : target.original).slice(0, 5000), facts: '',
+        role: summary ? undefined : [target.label, ...target.evidence].join(' · ').slice(0, 500),
+        writingSection: section,
+        existingWording: target.existingWording?.slice(0, 5000),
+        previousSuggestions: !humanize && current?.text.trim() ? [current.text.trim()] : undefined,
+        evidence: context?.evidence ?? '', jdText: context?.jdText ?? jdText?.slice(0, 6000),
+        jobTerms: context?.jobTerms ?? missing.filter(item => item.length <= 80).slice(0, 100),
+        targetTitle: summary ? targetTitle?.trim().slice(0, 200) : undefined,
+        experienceMonths: summary ? experienceMonths(draft.experience) : undefined,
+      }, controller.signal);
+      if (!controller.signal.aborted) setResult({ ...response, target, keyword });
     } catch (err) {
-      if (controller.signal.aborted) return;
-      if (results.length) setSuggestions(results);
-      setError(err instanceof Error ? err.message : 'Could not generate resume points. Try again.');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not generate a suggestion.');
     } finally {
-      activeRequest.current = undefined;
-      if (!controller.signal.aborted) setProgress('');
+      request.current = undefined;
+      if (!controller.signal.aborted) setBusy(false);
     }
-  };
+  }
 
-  const apply = ({ target, text }: PointSuggestion) => {
-    onApply(current => {
-      const latest = availablePoints(current, section, Boolean(jdText?.trim())).find(point => point.id === target.id);
-      if (!latest || !samePoint(latest, target)) return { draft: current };
-      return { draft: latest.apply(current, text), replaces: latest.replaces ? [latest.replaces] : undefined };
+  function apply() {
+    if (!current) return;
+    const value = skill ? current.keyword : current.text.trim();
+    if (!value) return;
+    onApply(latest => {
+      const point = targetsFor(latest, section).find(item => item.id === current.target.id);
+      if (!point || !unchanged(point, current.target)) return { draft: latest };
+      if (skill && latest.skills.some(item => containsJobKeyword(item.name, value))) return { draft: latest };
+      return { draft: point.apply(latest, value), replaces: point.replaces ? [point.replaces] : undefined };
     });
-    setSuggestions(previous => previous.filter(suggestion => suggestion.target.id !== target.id));
-    setStatus('Applied to your resume.');
-  };
+    setResult(undefined);
+    setError('');
+  }
 
-  return (
-    <section aria-label="AI suggestions" className="space-y-3">
-      {context && <p className="text-sm text-slate-600 dark:text-slate-300">
-        {context.focus.length ? 'Job description keywords · ' + context.focus.join(', ')
-          : 'The summary will use the job description.'}
-      </p>}
-      <button type="button" disabled={disabled || Boolean(progress) || !points.length} onClick={() => void generate()}
-        className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-        {section === 'summary' ? 'Suggest a summary' : 'Suggest bullet points'}
+  return <fieldset disabled={disabled || busy} className="min-w-0 space-y-3" aria-label="AI suggestions">
+    {!summary && !skill && targets.length > 0 && <label className="grid gap-1 text-sm font-medium">Apply to
+      <select className="rounded-lg border bg-transparent p-2" value={target.id}
+        onChange={event => { setTargetId(event.target.value); setResult(undefined); setError(''); }}>
+        {targets.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </select>
+    </label>}
+    {!target && <p className="text-sm">Add a {section === 'projects' ? 'project name' : 'school or degree'} to start.</p>}
+    {target && [missing, covered].map((terms, index) => terms.length > 0 && <div key={index}>
+      <p className="mb-1 text-sm font-medium">{index ? 'Covered' : 'Missing'} · Select a keyword to generate</p>
+      <div className="flex max-h-32 flex-wrap gap-2 overflow-auto">
+        {terms.map(term => <button key={term} type="button" aria-pressed={term === current?.keyword}
+          className="rounded-full border px-3 py-1 text-xs font-medium hover:border-indigo-500 aria-pressed:bg-indigo-700 aria-pressed:text-white"
+          onClick={() => void generate('generate', term)}>{term}</button>)}
+      </div>
+    </div>)}
+    {busy && <p role="status">Writing…</p>}
+    {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
+    {stale && <p role="status">The entry changed. Generate a fresh suggestion.</p>}
+    {current && <>
+      <Field label={summary ? 'Suggested summary' : skill ? 'Example sentence' : 'Suggested sentence'}
+        value={current.text} rows={summary ? 5 : 3}
+        onChange={text => setResult({ ...current, text, notice: undefined })} />
+      {skill && <p className="text-sm">Only the skill name goes in Technical Skills. You can copy the sentence for a bullet.</p>}
+      {current.notice && <p className="text-sm">{current.notice}</p>}
+    </>}
+    {(!skill || missing.length > 0 || current) && <div className="flex flex-wrap gap-2">
+      <button type="button" className={button} disabled={!target} onClick={() => void generate('generate')}>
+        {current ? 'Regenerate' : summary ? 'Suggest a summary' : 'Generate'}
       </button>
-      {!points.length && <p className="text-sm text-slate-600 dark:text-slate-300">Add a detail to your resume to generate wording.</p>}
-      {(progress || status) && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">{progress || status}</p>}
-      {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
-      {suggestions.length > 0 && <ul className="space-y-2">
-        {suggestions.map(suggestion => {
-          const { target, text } = suggestion;
-          const current = points.find(point => point.id === target.id);
-          const stale = !samePoint(current, target);
-          return <li key={target.id} className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-900">
-            <p className="font-medium">{target.label}</p>
-            {target.original && <p className="text-slate-600 dark:text-slate-300"><span className="font-medium">Original wording</span><br />{target.original}</p>}
-            {suggestion.notice && <p role="status" className="text-amber-800 dark:text-amber-200">{suggestion.notice}</p>}
-            {section === 'summary' ? <label className="grid gap-1">
-              Suggested summary
-              <textarea aria-label="Suggested summary" className="w-full rounded-lg border p-2 dark:bg-slate-900" rows={6}
-                maxLength={5000} disabled={disabled || Boolean(progress) || stale} value={text}
-                onChange={event => {
-                  const value = event.target.value;
-                  setSuggestions(items => items.map(item => item.target.id === target.id
-                    ? { ...item, text: value, notice: undefined } : item));
-                }} />
-              <span className="text-xs">{text.trim().split(/\s+/).filter(Boolean).length} words</span>
-            </label> : <p>{text}</p>}
-            {stale && <p className="text-slate-600 dark:text-slate-300">This entry changed. Generate a new point to apply it.</p>}
-            <button type="button" disabled={disabled || Boolean(progress) || stale || !text.trim()} onClick={() => apply({ ...suggestion, text: text.trim() })}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 font-medium disabled:opacity-50 dark:border-slate-600">
-              Apply to resume
-            </button>
-          </li>;
-        })}
-      </ul>}
-    </section>
-  );
+      <button type="button" className={button} disabled={!wording.trim()} onClick={() => void generate('humanize')}>Humanize</button>
+      {current && <button type="button" className={button + ' bg-indigo-700 text-white'}
+        disabled={!current.text.trim() || (skill && !missing.includes(current.keyword ?? ''))} onClick={apply}>
+        {skill ? covered.includes(current.keyword ?? '') ? 'Already in skills' : 'Add skill' : 'Apply to resume'}
+      </button>}
+    </div>}
+  </fieldset>;
 }

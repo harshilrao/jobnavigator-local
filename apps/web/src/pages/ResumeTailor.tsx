@@ -1,5 +1,5 @@
 import { useTabReturn } from '@/layout/WorkspaceTabs';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -24,10 +24,9 @@ import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
 import { DocumentPreview, TemplatePreviewSideBySide } from '../components/TemplatePreview';
 import { RevisionHistory } from '../components/RevisionHistory';
-import { ResumeKeywordCoverage } from '../components/ResumeKeywordCoverage';
 import { ExperienceEditor } from '../components/ExperienceEditor';
 import { ResumeEditor } from '../components/ResumeEditor';
-import { ResumeSectionSuggestions, type ResumeWordingTopic, type WordingUpdate } from '../components/ResumeSectionSuggestions';
+import type { WordingUpdate } from '../components/editTargets';
 import { ResumeAutoSuggestions } from '../components/ResumeAutoSuggestions';
 import { ResumeSkillCategorization } from '../components/ResumeSkillCategorization';
 import { ResumeKeywordGuide } from '../components/ResumeKeywordGuide';
@@ -112,7 +111,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const [searchParams] = useSearchParams();
   const [job, setJob] = useState<JobView | null>(null);
   const [pageSize, setPageSize] = useState<'Letter' | 'A4'>('Letter');
-  const [wording, setWording] = useState<{ topic: ResumeWordingTopic; revision: number }>();
   const [highlight, setHighlight] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [ready, setReady] = useState(false);
@@ -133,16 +131,13 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       refreshOptions(version => version + 1);
     }
   });
+  const keywordAction = useRef<(term: string) => void>(null);
+  const editor = useRef<HTMLDivElement>(null);
   const { reviewSection } = state;
   const reviewSections = getResumeReviewSections(state.draft);
   const writingSection = reviewSection !== 'experience' && isWritingSection(reviewSection) ? reviewSection : undefined;
   const sectionChanges = (state.tailoredResponse?.changes ?? []).flatMap((change, index) =>
     change.section === reviewSection ? [{ change, index }] : []);
-  const openWording = (topic: ResumeWordingTopic) => {
-    if (!writingSection) return;
-    setWording(previous => ({ topic: { ...topic, section: writingSection }, revision: (previous?.revision ?? 0) + 1 }));
-  };
-
   useEffect(() => {
     let cancelled = false;
     setReady(false);
@@ -208,7 +203,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       return;
     }
     const uploadedResume = documents.find(doc => doc.id === state.resumeId);
-    setWording(undefined);
     setHighlight(false);
 
     setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Opening editor…' }));
@@ -317,7 +311,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   };
 
   const selectSection = (section: ResumeReviewSection | null) => {
-    setWording(undefined);
     setState(previous => ({ ...previous, reviewSection: section, activeTab: 'changes' }));
   };
 
@@ -467,7 +460,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
           </section>
         </div>
         <details className={panel}><summary className="cursor-pointer font-medium">Explore job keywords</summary>
-          <ResumeKeywordGuide keywords={postingKeywords} education={job.derivedEducation} />
+          <ResumeKeywordGuide jdText={job?.description} keywords={postingKeywords} education={job.derivedEducation} />
         </details>
       </>}
       {state.step === 'polling' && <section role="status" className={panel + ' py-16 text-center'}>
@@ -498,10 +491,10 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                   {reviewSections.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
                 </select>
               </label>
-              {reviewSection === 'summary' && <p className={muted}>Lead with your role and one specific contribution. Aim for 2–3 sentences.</p>}
-              <div key={reviewSection} className="space-y-3">
+              {reviewSection === 'summary' && <p className={muted}>Aim for three sentences and 45–65 words. Lead with the target role, then describe your work and its impact.</p>}
+              <div ref={editor} key={reviewSection} className="space-y-3">
                 {reviewSection === 'experience' && state.draft && state.generatedDocId && (
-                  <ExperienceEditor resume={state.draft} documentId={state.generatedDocId} keywords={reviewKeywords}
+                  <ExperienceEditor keywordAction={keywordAction} resume={state.draft} documentId={state.generatedDocId} keywords={reviewKeywords}
                     jdText={job?.description} disabled={state.loading}
                     onChange={draft => applyWordingUpdate(previous => manualEdit(previous, draft, 'experience'))} />
                 )}
@@ -511,7 +504,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Use context for scope or purpose. Put each distinct accomplishment in a bullet.</p>
                       )}
                       <ResumeEditor resume={state.draft} section={reviewSection} disabled={state.loading}
-                        onPolish={targetId => openWording({ targetId })}
                         onChange={draft => applyWordingUpdate(previous => manualEdit(previous, draft, reviewSection))} />
                   </div>
                 )}
@@ -519,13 +511,10 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                   <ResumeSkillCategorization draft={state.draft} documentId={state.generatedDocId}
                     disabled={state.loading} onApply={applyWordingUpdate} />
                 )}
-                {state.draft && state.generatedDocId && writingSection && <>
-                  {wording && <ResumeSectionSuggestions key={wording.revision} draft={state.draft} source={state.originalResume}
-                    documentId={state.generatedDocId} topic={wording.topic} jdText={job?.description} jobTerms={reviewKeywords} disabled={state.loading}
-                    onApply={applyWordingUpdate} onClose={() => setWording(undefined)} />}
-                  <ResumeAutoSuggestions draft={state.draft} section={writingSection} documentId={state.generatedDocId}
-                    jdText={job?.description} jobTerms={reviewKeywords} disabled={state.loading} onApply={applyWordingUpdate} />
-                </>}
+                {state.draft && state.generatedDocId && (writingSection || reviewSection === 'skills') && (
+                  <ResumeAutoSuggestions keywordAction={keywordAction} education={job?.derivedEducation} draft={state.draft} section={writingSection ?? 'skills'} documentId={state.generatedDocId}
+                    jdText={job?.description} jobTerms={reviewKeywords} targetTitle={job?.title} disabled={state.loading} onApply={applyWordingUpdate} />
+                )}
                 {reviewSection !== 'experience' && sectionChanges.length > 0 && (
                   <details className={panel}>
                     <summary className="cursor-pointer font-medium">Original and suggested wording ({sectionChanges.length})</summary>
@@ -538,11 +527,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                       skillComparison={{ original: state.tailoredResponse.originalCanonicalResume.skills, proposed: state.tailoredResponse.canonicalResume.skills }} />
                   </details>
                 )}
-                {writingSection && <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-                  <summary className="cursor-pointer font-medium">Job keywords</summary>
-                  <div className="mt-3"><ResumeKeywordGuide keywords={reviewKeywords} education={job?.derivedEducation} source={state.originalResume}
-                    draft={reviewedResume} section={writingSection} onWording={openWording} /></div>
-                </details>}
                 {(reviewSection === 'certifications' || reviewSection === 'awards' || reviewSection === 'languages') && (
                   <p className="text-sm text-slate-600 dark:text-slate-300">Check this section in the full preview.</p>
                 )}
@@ -558,9 +542,13 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               <DocumentPreview title="Live resume preview" html={renderedHtml} height="h-[72dvh]" />
             </section>
           </div>
-          {reviewSection !== 'experience' && state.stages?.keywordCoverage && <details className={panel}>
+          {!!reviewKeywords.length && <details className={panel}>
             <summary className="cursor-pointer font-medium">Check keyword coverage</summary>
-            <ResumeKeywordCoverage report={state.stages.keywordCoverage} reviewedResume={reviewedResume} onDraftWording={writingSection ? openWording : undefined} />
+            <ResumeKeywordGuide jdText={job?.description} keywords={reviewKeywords} education={job?.derivedEducation}
+              draft={reviewedResume} onGenerate={term => {
+                keywordAction.current?.(term);
+                editor.current?.scrollIntoView?.({ block: 'start' });
+              }} section={reviewSection === 'skills' || reviewSection === 'experience' ? reviewSection : writingSection} />
           </details>}
         </> : <div className="mx-auto max-w-4xl space-y-3">
           <p className={muted}>Check the details below before approving. Choose Edit to change any section.</p>

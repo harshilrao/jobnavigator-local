@@ -129,6 +129,7 @@ export {
 export {
   auditJobKeywordCoverage,
   classifyJobKeywords,
+  responsibilityTerms,
   containsJobKeyword,
   jobKeywordSpellings,
   findJobKeywords,

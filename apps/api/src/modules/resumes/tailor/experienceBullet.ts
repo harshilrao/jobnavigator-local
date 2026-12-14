@@ -3,6 +3,7 @@ import { callLLM, getLLMConfig } from '../../ai/llm/llmClient';
 
 type BulletRequest = {
   experienceAction: 'generate' | 'humanize';
+  writingSection?: 'summary' | 'skills' | 'projects' | 'education';
   role?: string;
   original: string;
   facts: string;
@@ -44,6 +45,7 @@ export async function suggestExperienceBullet(ownerId: string, input: BulletRequ
   const config = await getLLMConfig(ownerId, 'cv_tailor');
   const avoid = new Set([...(input.previousSuggestions ?? []), ...(input.existingWording ?? '').split('\n')].map(key));
   const keyword = input.keyword || (!notes ? input.jobTerms?.[0] : undefined);
+  const section = input.writingSection;
   const context = JSON.stringify({
     notes, keyword, role: input.role,
     otherBullets: input.existingWording, avoid: input.previousSuggestions,
@@ -58,6 +60,9 @@ export async function suggestExperienceBullet(ownerId: string, input: BulletRequ
         humanize ? 'Rewrite the selected sentence in natural, direct language. Keep its meaning, numbers and technologies. Do not introduce new claims.'
           : notes ? 'Turn the rough notes into polished English. Preserve their specific details and correct grammar. Prioritize the notes over the posting.'
           : 'Draft a new bullet for the selected role based on relevant duties in the posting. Avoid repeating other bullets.',
+        section === 'projects' ? 'Describe a project feature, implementation or purpose. Do not claim employment.' : '',
+        section === 'education' ? 'Describe coursework or an academic exercise. Never invent a degree, school, certification, grade or job.' : '',
+        section === 'skills' ? 'Give an example sentence illustrating how this skill is used. Do not invent a personal achievement.' : '',
         keyword ? 'Use the keyword verbatim in context.' : '',
         feedback,
       ].join(' ') },
