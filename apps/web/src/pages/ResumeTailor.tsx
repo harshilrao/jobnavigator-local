@@ -4,6 +4,7 @@ import { reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDoc
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
+  getCurrentUser,
   getDocuments,
   listResumeTemplates,
   getResumeTemplate,
@@ -51,6 +52,7 @@ interface TailorState {
   // Original resume for comparison
   originalResume?: CanonicalResume;
   // Polling state
+  autoTailor?: boolean;
   pollingRunId?: string;
   pollingProgress?: string;
   // Revision history
@@ -86,6 +88,13 @@ function applyReviewDecision(
 ) {
   if (change.field === 'summary') {
     resume.basics.summary = selected.basics.summary;
+  } else if (change.section === 'education') {
+    const match = /^education\[(\d+)\]\.highlights\[(\d+)\]$/.exec(change.field);
+    if (!match) return;
+    const index = Number(match[1]);
+    const position = Number(match[2]);
+    const line = selected.education[index]?.highlights[position];
+    if (resume.education[index] && line) resume.education[index].highlights[position] = line;
   } else if (change.field === 'skills') {
     resume.skills = structuredClone(selected.skills);
   } else {
@@ -197,7 +206,9 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       : html;
   }, [reviewedResume, state.templateHtml, state.templateCss, state.step, originalHtml, reviewKeywords, reviewSection, highlight]);
 
-  const openEditor = async () => {
+  const runKey = ['auto-tailor', getCurrentUser()?.id, jobId, state.resumeId, state.templateId].join(':');
+  const canStart = !!(state.resumeId && state.templateId && job?.description?.trim() && !state.loading);
+  const openEditor = async (automatic: boolean) => {
     if (!state.resumeId || !state.templateId) {
       setState(prev => ({ ...prev, error: 'Please select a resume and template' }));
       return;
@@ -205,26 +216,30 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     const uploadedResume = documents.find(doc => doc.id === state.resumeId);
     setHighlight(false);
 
-    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Opening editor…' }));
+    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', autoTailor: automatic, pollingProgress: automatic ? 'Preparing AI Auto Tailor…' : 'Opening editor…' }));
 
     try {
       const template = await getResumeTemplate(state.templateId);
       if (!template) throw new Error('The selected template is unavailable. Choose another template.');
-      const { runId } = await tailorResumeAsync({
-        baseResumeId: state.resumeId,
-        jobId,
-        templateId: state.templateId,
-        editorOnly: true,
-      });
+      // Store only the opaque run ID. A reload can reconnect without starting a second rewrite.
+      let runId = automatic ? sessionStorage.getItem(runKey) : null;
+      if (!runId) {
+        const run = await tailorResumeAsync({
+          baseResumeId: state.resumeId, jobId, templateId: state.templateId,
+          ...(automatic ? { autoTailor: true } : { editorOnly: true }),
+        });
+        runId = run.runId;
+        if (automatic) sessionStorage.setItem(runKey, runId);
+      }
       setState(prev => ({ ...prev, pollingRunId: runId }));
-
       const result = await pollJobResult(getTailorResult, runId, {
-        intervalMs: 1000,
-        onProgress: status => setState(prev => ({
+        intervalMs: 1000, timeoutMs: automatic ? 1800000 : 600000,
+        onProgress: (status, progress) => setState(prev => ({
           ...prev,
-          pollingProgress: status === 'pending' ? 'Job queued…' : 'Reading your resume…',
+          pollingProgress: status === 'pending' ? 'Job queued…' : progress || 'Reading your resume…',
         })),
       });
+      if (automatic) sessionStorage.removeItem(runKey);
       if (result.status === 'failed' || !result.result) {
         throw new Error(result.error || 'Could not open the resume editor.');
       }
@@ -263,16 +278,19 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         selectedRevision: undefined,
         stages: response.stages,
         activeTab: 'changes',
-        reviewSection: 'summary',
+        reviewSection: automatic ? null : 'summary',
       }));
     } catch (err) {
+      const expired = automatic && err instanceof Error && /result expired|job not found/i.test(err.message);
+      if (expired) sessionStorage.removeItem(runKey);
       setState(prev => ({
         ...prev,
         step: 'select',
         loading: false,
         pollingRunId: undefined,
         pollingProgress: undefined,
-        error: err instanceof Error ? err.message : 'Failed to generate tailored resume',
+        error: expired ? 'The run expired. Choose AI Auto Tailor to retry using any saved steps.'
+          : err instanceof Error ? err.message : 'Failed to generate tailored resume',
       }));
     }
   };
@@ -449,8 +467,14 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               <TemplateSelector templates={templates} selectedId={state.templateId} onSelect={templateId => setState(prev => ({ ...prev, templateId }))} />
               {templates.length > 1 && <p className={muted}>{selected?.description}</p>}
             </div>
-            <button className={primary + ' w-full'} disabled={!state.resumeId || !state.templateId || !job.description?.trim()} onClick={openEditor}>Open resume editor</button>
-            <p className={muted}>The first time you open a file, AI extracts its sections. You choose what to rewrite.</p>
+            <div className="space-y-2">
+              <button className={primary + ' w-full'} disabled={!canStart} onClick={() => void openEditor(true)}>
+                {sessionStorage.getItem(runKey) ? 'Resume AI Auto Tailor' : 'AI Auto Tailor'}
+              </button>
+              <p className={muted}>Organize skills, refine work and project details, and write a job-specific summary. Review the draft before approving.</p>
+              <button className={button + ' w-full'} disabled={!canStart} onClick={() => void openEditor(false)}>Open resume editor</button>
+              <p className={muted}>Choose your own edits. AI reads the file on first use.</p>
+            </div>
           </section>
           <section className={panel + ' space-y-3'}>
             <h2 className="text-lg font-semibold">Job description</h2>
@@ -551,6 +575,14 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               }} section={reviewSection === 'skills' || reviewSection === 'experience' ? reviewSection : writingSection} />
           </details>}
         </> : <div className="mx-auto max-w-4xl space-y-3">
+          {state.autoTailor && <section className={panel}>
+            <h2 className="font-semibold">AI Auto Tailor · Review your draft</h2>
+            <p className={muted}>Use Compare to see changes alongside your source. Check the suggested wording before approving.</p>
+            <details className="mt-3">
+              <summary className="cursor-pointer font-medium">Check keyword coverage</summary>
+              <ResumeKeywordGuide jdText={job?.description} keywords={reviewKeywords} draft={reviewedResume} education={job?.derivedEducation} />
+            </details>
+          </section>}
           <p className={muted}>Check the details below before approving. Choose Edit to change any section.</p>
           {!!corrections.length && <section className={panel}>
             <h2 className="font-semibold">Source details you corrected</h2>

@@ -1011,6 +1011,7 @@ export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetai
 
 export interface TailorResumeAsyncInput {
   editorOnly?: boolean;
+  autoTailor?: boolean;
   baseResumeId: string; // Resume ID or "persona"
   jobId?: string;
   jdText?: string;
@@ -1044,6 +1045,7 @@ export interface CoverLetterAsyncResponse {
 }
 
 export interface JobResultResponse<T> {
+  progress?: string;
   status: 'pending' | 'running' | 'completed' | 'failed';
   runId: string;
   result?: T;
@@ -1080,7 +1082,7 @@ export async function getCoverLetterResult(runId: string): Promise<JobResultResp
 export async function pollJobResult<T>(
   getResult: (runId: string) => Promise<JobResultResponse<T>>,
   runId: string,
-  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string) => void }
+  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string, progress?: string) => void }
 ): Promise<JobResultResponse<T>> {
   const intervalMs = options?.intervalMs ?? 2000;
   const timeoutMs = options?.timeoutMs ?? 600000; // 10 minutes default (Ollama multi-stage pipeline can take longer)
@@ -1088,7 +1090,7 @@ export async function pollJobResult<T>(
 
   while (Date.now() <= deadline) {
     const response = await getResult(runId);
-    options?.onProgress?.(response.status);
+    options?.onProgress?.(response.status, response.progress);
     if (response.status === 'completed' || response.status === 'failed') return response;
 
     await new Promise(resolve => setTimeout(resolve, intervalMs));
