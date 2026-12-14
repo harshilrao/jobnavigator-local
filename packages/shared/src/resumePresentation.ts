@@ -102,14 +102,37 @@ const skillCategories = [
   { label: 'Cloud and Infrastructure', matches: /^(?:aws|amazon web services|aws (?:iam|s3|lambda|vpc|dynamodb)|azure|google cloud(?: platform)?|gcp|docker|kubernetes|k8s)$/i },
   { label: 'Identity and Access Management', matches: /^(?:iam|identity and access management|permission sets?)$/i },
   { label: 'Programming Languages', matches: /^(?:javascript|typescript|java|python|go|golang|c(?:\+\+|#)?|ruby|rust|swift|kotlin|php|dart)$/i },
-  { label: 'Databases and Query Languages', matches: /^(?:sql|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb)$/i },
-  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
+  { label: 'Databases and Query Languages', matches: /^(?:sql|sql server|microsoft sql server|microsoft access|oracle|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb)$/i },
+  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|ajax|jquery|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
+  { label: 'Operating Systems', matches: /^(?:linux|unix|macos|mac os x|windows)$/i },
+  { label: 'Web Servers', matches: /^(?:apache|apache web server|iis|iis server|nginx)$/i },
+  { label: 'Content Management and E-commerce', matches: /^(?:wordpress|shopify)$/i },
   { label: 'Backend Frameworks and Runtimes', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|spring(?: boot)?|django|flask|fastapi)$/i },
   { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml)$/i },
   { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|pull requests?)$/i },
   { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|ci\/cd|salesforce deployments?)$/i },
-  { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing)$/i },
+  { label: 'Testing and debugging', matches: /^(?:testing|debugging|unit testing|regression testing|quality assurance|selenium|playwright|cypress|jest)$/i },
 ];
+function defaultCategory(name: string) {
+  const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
+  return skillCategories.find(({ matches }) => matches.test(technology))?.label;
+}
+
+// Respect custom headings such as "Front-End" when adding a related skill.
+export function categoryForNewSkill(name: string, skills: ResumeSkill[]) {
+  const category = defaultCategory(name);
+  if (!category) return undefined;
+  const aliases: Record<string, RegExp> = {
+    'Frontend Technologies': /^front[ -]?end(?: technologies| development)?$/i,
+    'Databases and Query Languages': /\bdatabases?\b/i,
+    'Programming Languages': /^programming languages?$/i,
+    'Testing and debugging': /\b(?:testing|qa)\b/i,
+  };
+  const existing = skills.map(skill => resumeSkillCategory(skill.category)).find(label =>
+    label.toLowerCase() === category.toLowerCase() || aliases[category]?.test(label));
+  return existing || category;
+}
+
 export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
   const seen = new Set<string>();
   return skills.flatMap(skill => {
@@ -117,8 +140,7 @@ export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
     const key = comparison(jobKeywordSpellings(name)[0]);
     if (!key || seen.has(key)) return [];
     seen.add(key);
-    const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
-    const category = resumeSkillCategory(skill.category) || skillCategories.find(({ matches }) => matches.test(technology))?.label;
+    const category = resumeSkillCategory(skill.category) || defaultCategory(name);
     return [{ ...skill, name, category }];
   });
 }

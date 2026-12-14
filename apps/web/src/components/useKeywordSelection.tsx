@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-export function useKeywordSelection() {
+export function useKeywordSelection(forSkills = false) {
   const [multiple, setMultiple] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const clear = () => setSelected([]);
@@ -17,7 +17,7 @@ export function useKeywordSelection() {
     {multiple && <>
       <span aria-live="polite">{selected.length} of 8 selected</span>
       {!!selected.length && <button type="button" className="underline" onClick={clear}>Clear</button>}
-      <p className="basis-full text-xs">Choose terms, then generate one suggestion using them together.</p>
+      <p className="basis-full text-xs">{forSkills ? 'Choose missing skills, then add them together.' : 'Choose terms, then generate one suggestion using them together.'}</p>
     </>}
   </div>;
   return { multiple, selected, clear, controls, choose };

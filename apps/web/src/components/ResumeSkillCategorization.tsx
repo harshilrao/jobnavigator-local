@@ -43,15 +43,17 @@ export function ResumeSkillCategorization({ draft, documentId, disabled, onApply
 
   return (
     <section aria-label="Technical skill categories" className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+      <h3 className="font-semibold">Current skill categories</h3>
+      <ResumeSkillGroups skills={draft.skills} />
       <button type="button" disabled={disabled || busy || !names.length} onClick={() => void generate()}
         className="rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
         {busy ? 'Categorizing skills…' : 'Auto categorize skills'}
       </button>
       {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
-      {result && <>
+      {result && !stale && <>
+        <h3 className="font-semibold">Suggested categories</h3>
         <ResumeSkillGroups skills={result.skills} />
-        {stale && <p className="text-sm">Your skills changed. Categorize the updated list to apply it.</p>}
-        <button type="button" disabled={disabled || busy || stale} className="rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50"
+        <button type="button" disabled={disabled || busy} className="rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50"
           onClick={() => {
             onApply(current => {
               if (result.source !== JSON.stringify(skillNames(current.skills))) return { draft: current };

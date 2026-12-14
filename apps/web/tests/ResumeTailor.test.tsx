@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -341,9 +342,7 @@ it('generates from a keyword, humanizes edits, and protects newer draft changes'
   expect(onApply).not.toHaveBeenCalled();
   rerender(<ResumeAutoSuggestions key="skills" {...props} section="skills" />);
   click('JavaScript');
-  await screen.findByLabelText('Example sentence');
-  click('Add skill');
-  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'JavaScript' }]);
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'JavaScript', category: 'Programming Languages' }]);
 });
 
 it('selects multiple terms before generation and adds separate skill names only after approval', async () => {
@@ -360,7 +359,7 @@ it('selects multiple terms before generation and adds separate skill names only 
   click('HTML');
   click('CSS');
   expect(suggest).not.toHaveBeenCalled();
-  click('Generate');
+  click('Generate example');
   await screen.findByLabelText('Example sentence');
   click('Humanize');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Add skills' }).closest('fieldset')?.disabled).toBe(false));
@@ -368,5 +367,41 @@ it('selects multiple terms before generation and adds separate skill names only 
   for (const [, input] of suggest.mock.calls) expect(input.selectedKeywords).toEqual(['HTML', 'CSS']);
   expect(onApply).not.toHaveBeenCalled();
   click('Add skills');
-  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'HTML' }, { name: 'CSS' }]);
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'HTML', category: 'Frontend Technologies' }, { name: 'CSS', category: 'Frontend Technologies' }]);
+});
+
+it('adds AJAX directly to the existing Front-End group, coverage and preview, hiding stale category results', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const { ResumeSkillCategorization } = await import('@/components/ResumeSkillCategorization');
+  const { ResumeKeywordGuide } = await import('@/components/ResumeKeywordGuide');
+  const { renderDocumentTemplate } = await import('@jobnavigator/shared');
+  const suggest = vi.spyOn(api, 'suggestResumeSectionEdit');
+  vi.spyOn(api, 'suggestResumeSkillCategories').mockResolvedValue({ skills: [{ name: 'HTML', category: 'Web' }] });
+  function Skills() {
+    const [draft, setDraft] = useState<api.CanonicalResume>({
+      basics: { name: 'Morgan' }, projects: [], experience: [], education: [], languages: [], certifications: [],
+      skills: [{ name: 'HTML', category: 'Front-End' }],
+    });
+    const props = { draft, documentId: 'draft', disabled: false,
+      onApply: (update: (value: api.CanonicalResume) => { draft: api.CanonicalResume }) => setDraft(value => update(value).draft) };
+    const terms = ['HTML', 'AJAX', 'MySQL'];
+    return <>
+      <ResumeSkillCategorization {...props} />
+      <ResumeAutoSuggestions {...props} keywordAction={null} section="skills" jobTerms={terms} />
+      <ResumeKeywordGuide keywords={terms} draft={draft} />
+      <output>{renderDocumentTemplate('{{#each skillGroups}}{{category}}: {{join names ", "}}{{/each}}', '', { ...draft })}</output>
+    </>;
+  }
+  render(<Skills />);
+  fireEvent.click(screen.getByRole('button', { name: 'Auto categorize skills' }));
+  await screen.findByRole('button', { name: 'Apply categories' });
+  const list = (name: string) => screen.getByRole('list', { name: 'Technical Skills ' + name }).textContent;
+  expect(list('missing')).toContain('AJAX');
+  fireEvent.click(screen.getByRole('button', { name: 'AJAX' }));
+  expect(suggest).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Apply categories' })).toBeNull();
+  expect(list('missing')).toBe('MySQL');
+  expect(list('covered')).toContain('AJAX');
+  expect(screen.getByText('Front-End').nextElementSibling?.textContent).toBe('HTML, AJAX');
+  expect(document.querySelector('output')?.textContent).toContain('Front-End: HTML, AJAX');
 });

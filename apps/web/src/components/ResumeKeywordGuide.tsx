@@ -49,14 +49,14 @@ export function ResumeKeywordGuide({ jdText, keywords, education, draft, section
                     {draft && <p className="mb-1 text-xs font-medium">{status}</p>}
                     <ul className="flex flex-wrap gap-1" aria-label={label + (draft ? ' ' + status.toLowerCase() : ' keyword suggestions')}>
                       {group.map(term => <li key={term}>{active && onGenerate && term.length <= 100
-                        ? <button type="button" className={classes + ' hover:underline'} aria-label={'Generate with ' + term}
+                        ? <button type="button" className={classes + ' hover:underline'} aria-label={(key === 'skills' && !found ? 'Add skill ' : 'Generate with ') + term}
                           onClick={() => onGenerate(term)}>{term}</button>
                         : <span className={classes}>{term}</span>}</li>)}
                     </ul>
                   </div>;
                 })}
               </>}
-              {active && onGenerate && other.length > 0 && <details className="mt-2 text-xs">
+              {active && key !== 'skills' && onGenerate && other.length > 0 && <details className="mt-2 text-xs">
                 <summary className="cursor-pointer">Other posting terms ({other.length})</summary>
                 <div className="mt-2 flex flex-wrap gap-2">{other.map(term => <button type="button" key={term}
                   className="rounded border px-2 py-1" aria-label={'Generate with ' + term} onClick={() => onGenerate(term)}>{term}</button>)}</div>

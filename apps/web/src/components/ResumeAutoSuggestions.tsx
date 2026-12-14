@@ -1,6 +1,6 @@
 import { useKeywordSelection } from './useKeywordSelection';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { containsJobKeyword } from '@jobnavigator/shared';
+import { categoryForNewSkill, containsJobKeyword } from '@jobnavigator/shared';
 import { suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import { draftSummaryContext, experienceMonths } from './draftSummary';
 import { editTargets, type EditTarget, type WordingUpdate } from './editTargets';
@@ -13,7 +13,7 @@ type Suggestion = { target: EditTarget; text: string; keyword?: string; selected
 function targetsFor(draft: CanonicalResume, section: Section): EditTarget[] {
   if (section === 'skills') return [{
     id: 'skills', label: 'Technical skills', kind: 'bullet', original: '', evidence: draft.skills.map(item => item.name),
-    replaces: 'skills', apply: (current, name) => ({ ...current, skills: [...current.skills, { name }] }),
+    apply: current => current,
   }];
   const targets = editTargets(draft);
   if (section === 'summary') return targets.filter(target => target.kind === 'summary');
@@ -42,7 +42,8 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
 }) {
   const [targetId, setTargetId] = useState('');
   const [result, setResult] = useState<Suggestion>();
-  const selection = useKeywordSelection();
+  const selection = useKeywordSelection(section === 'skills');
+  const [lastAdded, setLastAdded] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const request = useRef<AbortController>();
@@ -54,17 +55,40 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
   const { missing, covered, other } = sectionKeywords(jdText ?? '', jobTerms, draft, education).coverage(section);
   const stale = result && !unchanged(target, result.target);
   const current = stale ? undefined : result;
-  const canAddSkill = (current?.selectedKeywords ?? [current?.keyword ?? '']).some(term => missing.includes(term));
   const wording = current?.text ?? target?.original ?? '';
+  const recentSkills = lastAdded.filter(name => covered.includes(name));
+  const pendingSkills = selection.selected.filter(term => missing.includes(term));
+
+  function addSkills(names: string[]) {
+    if (!names.length || disabled || busy) return;
+    onApply(latest => {
+      const skills = [...latest.skills];
+      for (const name of names) {
+        if (skills.some(item => containsJobKeyword(item.name, name, true))) continue;
+        skills.push({ name, category: categoryForNewSkill(name, skills) });
+      }
+      if (skills.length === latest.skills.length) return { draft: latest };
+      return { draft: { ...latest, skills }, replaces: ['skills'] };
+    });
+    setLastAdded(names);
+    setResult(undefined);
+    setError('');
+    selection.clear();
+  }
 
   function choose(term: string) {
-    if (!busy && !disabled) selection.choose(term, item => void generate('generate', item));
+    if (busy || disabled) return;
+    selection.choose(term, item => {
+      if (skill && missing.includes(item)) addSkills([item]);
+      else void generate('generate', item);
+    });
   }
   useImperativeHandle(keywordAction, () => choose);
   async function generate(action: 'generate' | 'humanize', term?: string) {
     if (!target || request.current || disabled) return;
     const humanize = action === 'humanize';
-    const selectedKeywords = selection.multiple && selection.selected.length ? selection.selected : undefined;
+    const selectedKeywords = selection.multiple && selection.selected.length ? selection.selected
+      : skill && !term ? current ? current.selectedKeywords : recentSkills : undefined;
     const keyword = selectedKeywords?.[0] ?? term ?? current?.keyword ?? (!humanize && !summary ? missing[0] : undefined);
     const context = summary && jdText ? draftSummaryContext(draft.basics, jdText, target.evidence, jobTerms, keyword) : undefined;
     const controller = new AbortController();
@@ -95,17 +119,11 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
 
   function apply() {
     if (!current) return;
-    const value = skill ? current.keyword : current.text.trim();
-    const additions = current.selectedKeywords ?? (current.keyword ? [current.keyword] : []);
+    const value = current.text.trim();
     if (!value) return;
     onApply(latest => {
       const point = targetsFor(latest, section).find(item => item.id === current.target.id);
       if (!point || !unchanged(point, current.target)) return { draft: latest };
-      if (skill) {
-        const skills = additions.filter(name => !latest.skills.some(item => containsJobKeyword(item.name, name)));
-        if (!skills.length) return { draft: latest };
-        return { draft: { ...latest, skills: [...latest.skills, ...skills.map(name => ({ name }))] }, replaces: ['skills'] };
-      }
       return { draft: point.apply(latest, value), replaces: point.replaces ? [point.replaces] : undefined };
     });
     setResult(undefined);
@@ -121,6 +139,7 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
       </select>
     </label>}
     {!target && <p className="text-sm">Add a {section === 'projects' ? 'project name' : 'school or degree'} to start.</p>}
+    {skill && <p className="text-sm">Click a missing skill to add it to your draft. Click a covered skill for an example sentence.</p>}
     {target && selection.controls}
     {target && [missing, covered, ...(selection.multiple && !skill ? [other] : [])].map((terms, index) => terms.length > 0 && <div key={index}>
       <p className="mb-1 text-sm font-medium">{['Missing', 'Covered', 'Other posting terms'][index]}</p>
@@ -130,6 +149,11 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
           onClick={() => choose(term)}>{term}</button>)}
       </div>
     </div>)}
+    {skill && selection.multiple && <button type="button" className={button + ' bg-indigo-700 text-white'}
+      disabled={!pendingSkills.length} onClick={() => addSkills(pendingSkills)}>Add skills</button>}
+    {skill && recentSkills.length > 0 && <p role="status" className="text-sm">
+      Added to Technical Skills · {recentSkills.join(', ')}
+    </p>}
     {busy && <p role="status">Writing…</p>}
     {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
     {stale && <p role="status">The entry changed. Generate a fresh suggestion.</p>}
@@ -140,14 +164,14 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
       {skill && <p className="text-sm">Only skill names go in Technical Skills. You can copy the sentence for a bullet.</p>}
       {current.notice && <p className="text-sm">{current.notice}</p>}
     </>}
-    {(!skill || missing.length > 0 || current) && <div className="flex flex-wrap gap-2">
+    {(!skill || selection.selected.length > 0 || recentSkills.length > 0 || current) && <div className="flex flex-wrap gap-2">
       <button type="button" className={button} disabled={!target} onClick={() => void generate('generate')}>
-        {current ? 'Regenerate' : summary ? 'Suggest a summary' : 'Generate'}
+        {current ? 'Regenerate' : summary ? 'Suggest a summary' : skill ? 'Generate example' : 'Generate'}
       </button>
       <button type="button" className={button} disabled={!wording.trim()} onClick={() => void generate('humanize')}>Humanize</button>
-      {current && <button type="button" className={button + ' bg-indigo-700 text-white'}
-        disabled={!current.text.trim() || (skill && !canAddSkill)} onClick={apply}>
-        {skill ? !canAddSkill ? 'Already in skills' : (current.selectedKeywords?.length ?? 0) > 1 ? 'Add skills' : 'Add skill' : 'Apply to resume'}
+      {current && !skill && <button type="button" className={button + ' bg-indigo-700 text-white'}
+        disabled={!current.text.trim()} onClick={apply}>
+        Apply to resume
       </button>}
     </div>}
   </fieldset>;
