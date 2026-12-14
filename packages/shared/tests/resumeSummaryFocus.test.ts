@@ -23,3 +23,16 @@ it('offers job keywords without matching resume evidence and prioritizes a selec
   expect(focus).toEqual(expect.arrayContaining(['SQL', 'Java', 'Linux', 'MySQL']));
   expect(summaryContext(jd, []).focus).toEqual(summaryContext(jd, ['SOQL']).focus);
 });
+
+it('balances transferable web skills with responsibilities in a long list of alternatives', () => {
+  const jd = 'Web Developer. Maintain and modify websites. Troubleshoot software issues. Design relational database systems. Write technical instructions. Required Skills/Experience Quality assurance testing and validation. Development experience (any language ie Javascript, Java, PHP, Ajax, CSS, HTML, Wordpress). Microsoft SQL Server, Microsoft Access, Oracle and MySQL. Nice to have: Linux.';
+  const { focus } = summaryContext(jd, ['Built Shopify themes with CSS, HTML and JavaScript.', 'Testing and debugging.']);
+  expect(focus).toEqual(expect.arrayContaining(['CSS', 'HTML', 'JavaScript', 'Testing', 'Troubleshooting', 'Website maintenance']));
+  expect(focus).not.toContain('Linux');
+});
+
+it('also ranks nontechnical responsibilities without adding web skills', () => {
+  const result = summaryContext('Accounts payable clerk. Process invoices, improve processes and provide customer support.', []);
+  expect(result.focus).toEqual(expect.arrayContaining(['Accounts payable', 'Customer service', 'Process improvement']));
+  expect(result.focus).not.toContain('JavaScript');
+});

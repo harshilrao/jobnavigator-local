@@ -94,7 +94,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   await waitFor(() => expect(generate.hasAttribute('disabled')).toBe(false));
   fireEvent.click(screen.getByText('Explore job keywords'));
   expect(screen.getByRole('heading', { name: 'Keywords by resume section' })).toBeTruthy();
-  expect(screen.getByRole('list', { name: 'Experience keyword suggestions' }).textContent).toContain('TypeScript');
+  expect(screen.getByRole('list', { name: 'Work Experience keyword suggestions' }).textContent).toContain('TypeScript');
   fireEvent.click(generate);
   const overlay = (name: string) => within(screen.getByRole('region', { name }));
   const jump = (value: string) => fireEvent.change(screen.getByLabelText('Edit section'), { target: { value } });
@@ -144,7 +144,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   fireEvent.click(editedSummary.getByRole('button', { name: 'Suggest a summary' }));
   await editedSummary.findByRole('button', { name: 'Apply to resume' });
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
-    kind: 'summary', original: 'Morgan B. Chen built internal dashboards.', evidence: expect.stringContaining('Checked invoices.'), jdText: 'Build dashboards with TypeScript.',
+    kind: 'summary', targetTitle: 'Developer', original: 'Morgan B. Chen built internal dashboards.', evidence: expect.stringContaining('Checked invoices.'), jdText: 'Build dashboards with TypeScript.',
   }), expect.anything());
   expect(suggest.mock.calls[0][1].evidence).toContain('Current professional headline: Web Developer');
   expect(suggest.mock.calls[0][1].evidence).toContain('Current location: Hamilton, ON');
@@ -255,21 +255,20 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   jump('projects');
 
   const projects = overlay('Projects');
-  expect(projects.getByRole('button', { name: 'Suggest bullet points' }).hasAttribute('disabled')).toBe(true);
+  expect(projects.getByRole('button', { name: 'Generate' }).hasAttribute('disabled')).toBe(true);
   fireEvent.click(projects.getByRole('button', { name: 'Add project' }));
   fireEvent.change(projects.getByLabelText('Project name'), { target: { value: 'Reporting Dashboard' } });
   fireEvent.change(projects.getByLabelText('Accomplishment bullets, one per line'), { target: { value: 'Designed a reporting dashboard.' } });
   fireEvent.change(projects.getByLabelText('Technologies, one per line'), { target: { value: 'TypeScript' } });
   const newPoint = 'Used TypeScript in the reporting dashboard.';
   suggest.mockClear();
-  suggest.mockRejectedValueOnce(new api.ResumeSectionSuggestionError('No distinct wording for the first point.', 422))
-    .mockResolvedValueOnce({ text: newPoint });
-  fireEvent.click(projects.getByRole('button', { name: 'Suggest bullet points' }));
-  await projects.findByText(newPoint);
-  expect(suggest).toHaveBeenCalledTimes(2);
-  expect(suggest).toHaveBeenNthCalledWith(1, 'draft', expect.objectContaining({ original: 'Designed a reporting dashboard.' }), expect.anything());
+  suggest.mockResolvedValueOnce({ text: newPoint });
+  fireEvent.click(projects.getByRole('button', { name: 'TypeScript' }));
+  await projects.findByDisplayValue(newPoint);
+  expect(suggest).toHaveBeenCalledTimes(1);
   expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
-    kind: 'bullet', original: '', evidence: 'TypeScript', existingWording: '- Designed a reporting dashboard.',
+    kind: 'bullet', original: '', writingSection: 'projects', experienceAction: 'generate',
+    keyword: 'TypeScript', existingWording: '- Designed a reporting dashboard.',
   }), expect.anything());
   expect(previewText()).not.toContain(newPoint);
   fireEvent.click(projects.getByRole('button', { name: 'Apply to resume' }));
@@ -277,7 +276,15 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   expect(focus()?.textContent).toContain('Designed a reporting dashboard.');
   jump('education');
 
-  expect(overlay('Education').getByRole('button', { name: 'Suggest bullet points' }).hasAttribute('disabled')).toBe(true);
+  const education = overlay('Education');
+  suggest.mockResolvedValueOnce({ text: 'Used Docker for coursework.' });
+  fireEvent.click(screen.getByText('Check keyword coverage'));
+  fireEvent.click(screen.getByRole('button', { name: 'Generate with Docker' }));
+  await education.findByDisplayValue('Used Docker for coursework.');
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    keyword: 'Docker', writingSection: 'education', experienceAction: 'generate',
+  }), expect.anything());
+  expect(previewText()).not.toContain('Used Docker for coursework.');
   expect(overlay('Education').queryByRole('list', { name: 'Schools and colleges' })).toBeNull();
   expect(focus()?.querySelectorAll('h3')).toHaveLength(1);
   expect(focus()?.querySelector('h3')?.textContent).toBe(original.education[0].degree);
@@ -309,4 +316,32 @@ it('opens the tailored draft, supports direct edits in any order and approves th
     ],
     projects: [expect.objectContaining({ name: 'Reporting Dashboard', highlights: ['Designed a reporting dashboard.', newPoint] })],
   }), [{ field: 'basics.name', before: 'Morgan Chen', after: 'Morgan B. Chen' }]);
+});
+
+it('generates from a keyword, humanizes edits, and protects newer draft changes', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan' }, projects: [], experience: [], skills: [], education: [], languages: [], certifications: [],
+  };
+  const suggest = vi.spyOn(api, 'suggestResumeSectionEdit').mockResolvedValue({ text: 'Built a dashboard with JavaScript.' });
+  const onApply = vi.fn();
+  const props = { draft, keywordAction: null, documentId: 'draft', jdText: 'JavaScript', jobTerms: ['JavaScript'], disabled: false, onApply };
+  const { rerender } = render(<ResumeAutoSuggestions {...props} section="summary" />);
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  click('JavaScript');
+  expect(suggest).toHaveBeenCalledWith('draft', expect.objectContaining({ keyword: 'JavaScript', kind: 'summary' }), expect.anything());
+  fireEvent.change(await screen.findByLabelText('Suggested summary'), { target: { value: 'JavaScript dashboard edits' } });
+  click('Humanize');
+  expect(suggest).toHaveBeenLastCalledWith('draft', expect.objectContaining({
+    original: 'JavaScript dashboard edits', experienceAction: 'humanize',
+  }), expect.anything());
+  await screen.findByDisplayValue('Built a dashboard with JavaScript.');
+  rerender(<ResumeAutoSuggestions {...props} section="summary" draft={{ ...draft, basics: { name: 'Morgan', summary: 'Newer edits.' } }} />);
+  expect(screen.queryByText('Apply to resume')).toBeNull();
+  expect(onApply).not.toHaveBeenCalled();
+  rerender(<ResumeAutoSuggestions key="skills" {...props} section="skills" />);
+  click('JavaScript');
+  await screen.findByLabelText('Example sentence');
+  click('Add skill');
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'JavaScript' }]);
 });

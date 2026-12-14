@@ -85,7 +85,7 @@ it('retries an unrelated summary and accepts a web-focused rewrite without old S
 });
 
 it('can draft from the posting alone, including a term missing from the resume', async () => {
-  const text = 'I am looking for a web development role focused on PHP and MySQL.';
+  const text = 'Web development focus includes PHP and MySQL applications.';
   draft.mockResolvedValueOnce({ text });
   expect(await suggestResumeSectionEdit('owner', {
     ...webSummary, evidence: '', original: '', keyword: 'PHP',
@@ -94,14 +94,17 @@ it('can draft from the posting alone, including a term missing from the resume',
 });
 
 it('retries for a selected keyword even if the resume does not mention it', async () => {
-  const text = 'I want to apply my web development experience to PHP projects.';
+  const text = 'Web developer focused on testing and maintaining PHP applications.';
   draft.mockResolvedValueOnce({ text: webAnswer }).mockResolvedValueOnce({ text });
   expect(await suggestResumeSectionEdit('owner', { ...webSummary, keyword: 'PHP' })).toEqual({ text });
 });
 
 it('does not return a keyword-free Salesforce summary when the retry also misses the job', async () => {
   draft.mockResolvedValue({ text: 'I developed Salesforce billing interfaces.' });
-  expect(await suggestResumeSectionEdit('owner', webSummary)).toHaveProperty('error');
+  const result = await suggestResumeSectionEdit('owner', webSummary);
+  expect(result.text).toContain('Customized Shopify themes using HTML, CSS and JavaScript.');
+  expect(result.text).not.toContain('Salesforce');
+  expect(result).toMatchObject({ notice: expect.stringContaining('Review') });
 });
 
 it('keeps a relevant fourth sentence when shortening a draft instead of rejecting the whole summary', async () => {
@@ -113,10 +116,10 @@ it('keeps a relevant fourth sentence when shortening a draft instead of rejectin
 });
 
 it('keeps an overlong single sentence editable after the retry and explains the actual issue', async () => {
-  const text = 'I use JavaScript to build forms ' + 'and improve accessibility '.repeat(18) + 'for customers.';
+  const text = 'I use JavaScript to build forms ' + 'and improve accessibility '.repeat(21) + 'for customers.';
   draft.mockResolvedValueOnce({ text }).mockResolvedValueOnce({ text: null });
   expect(await suggestResumeSectionEdit('owner', webSummary)).toMatchObject({
-    text, notice: expect.stringContaining('55 words'),
+    text, notice: expect.stringContaining('65 words'),
   });
   expect(draft.mock.calls[1][0][0].content).toContain('shorten');
 });
@@ -139,4 +142,48 @@ it('explains a missed selected term while preserving an otherwise relevant draft
 it('identifies unchanged output separately from a missing keyword', async () => {
   draft.mockResolvedValue({ text: webSummary.original });
   expect(await suggestResumeSectionEdit('owner', webSummary)).toEqual({ error: expect.stringContaining('repeated') });
+});
+
+const webRequest = {
+  ...webSummary, targetTitle: 'Web Developer', experienceMonths: 35,
+  jdText: webSummary.jdText + '. Maintain and modify websites. Troubleshoot software issues. Write technical instructions.',
+};
+const professional = 'Web Developer with over two years of software development experience building and maintaining websites. Developed interactive user interfaces using JavaScript, HTML, and CSS across Salesforce and e-commerce platforms. Worked on troubleshooting application issues and testing software changes to keep customer checkout and billing workflows running reliably.';
+
+it('retries the career objective from the Web Developer example and returns one relevant summary', async () => {
+  draft.mockResolvedValueOnce({ text: 'A skilled Salesforce Developer with interests in enhancing front-end functionality. I am interested in learning JavaScript and exploring front-end development opportunities.' })
+    .mockResolvedValueOnce({ text: professional });
+  expect(await suggestResumeSectionEdit('owner', webRequest)).toEqual({ text: professional });
+  expect(draft).toHaveBeenCalledTimes(2);
+  const [system, data] = draft.mock.calls[1][0];
+  expect(system.content).toContain('Replace career goals');
+  expect(system.content).toContain('Lead with the target role');
+  expect(JSON.parse(data.content)).toMatchObject({ targetTitle: 'Web Developer', experienceMonths: 35, duration: 'over 2 years',
+    focus: expect.arrayContaining(['CSS', 'HTML', 'JavaScript', 'Testing', 'Troubleshooting']) });
+});
+
+it('retains the stronger editable suggestion if the model cannot improve keyword coverage', async () => {
+  const text = 'Web Developer with two years of experience building websites. Maintained checkout pages using HTML and CSS. Designed reliable user interfaces for online shoppers.';
+  draft.mockResolvedValueOnce({ text }).mockRejectedValueOnce(new Error('provider unavailable'));
+  expect(await suggestResumeSectionEdit('owner', webRequest)).toMatchObject({ text, notice: expect.stringContaining('focus terms') });
+});
+
+it('does not require alphabetically first AJAX after two keyword misses', async () => {
+  draft.mockResolvedValue({ text: 'Built enterprise billing interfaces.' });
+  const result = await suggestResumeSectionEdit('owner', {
+    ...webRequest, jdText: webRequest.jdText + ' Other languages include AJAX.',
+  });
+  expect(draft).toHaveBeenCalledTimes(2);
+  expect(draft.mock.calls[1][0][0].content).toContain('HTML');
+  expect(result).not.toHaveProperty('error');
+  expect(result.text).toContain('Web Developer');
+  expect(result.text).toContain('JavaScript');
+  expect(result.text).not.toContain('AJAX');
+});
+
+it('keeps an explicitly selected AJAX term available without asking for evidence', async () => {
+  draft.mockResolvedValue({ text: 'Built enterprise billing interfaces.' });
+  const result = await suggestResumeSectionEdit('owner', { ...webRequest, keyword: 'AJAX', evidence: '', original: '' });
+  expect(result.text).toContain('AJAX');
+  expect(result).not.toHaveProperty('error');
 });

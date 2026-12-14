@@ -409,6 +409,16 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
 
     const docPath = `/api/resumes/generated/${result.generatedDocumentId}`;
     const sectionPath = `${docPath}/section-suggestion`;
+    replies.push({ text: 'Built billing interfaces.' }, { text: 'Maintained invoicing applications.' });
+    const summary = await request(sectionPath, {
+      kind: 'summary', original: '', targetTitle: 'Web Developer', facts: '',
+      evidence: 'Built interactive forms with HTML, CSS and JavaScript.',
+      jdText: 'Web Developer. Required skills: AJAX, CSS, HTML, JavaScript and testing.',
+    });
+    expect(summary.status).toBe(200);
+    expect(await summary.json()).toMatchObject({
+      text: expect.stringContaining('HTML, CSS and JavaScript'), notice: expect.stringContaining('Review'),
+    });
     const sectionInput = { kind: 'bullet', original: '', facts: 'used Docker run reporting service local', keyword: 'Docker' };
     expect((await request(sectionPath, sectionInput, otherToken)).status).toBe(404);
     replies.push({ text: 'Built dashboards with Kubernetes.' }, { text: 'Built dashboards with Kubernetes.' });

@@ -215,7 +215,7 @@ function recoverProjects(lines: string[]): CanonicalResume['projects'] {
 
 // A blocked rewrite should not turn a detailed summary into a list of tools.
 // Keep complete source sentences in their original order, including the introduction.
-export function selectSummarySentences(summary: string, jobTerms: string[]): string | undefined {
+export function selectSummarySentences(summary: string, jobTerms: string[], limit = 55): string | undefined {
   const sentences = Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(summary),
     item => item.segment.trim()).filter(Boolean);
   const candidates = sentences.map((text, index) => ({
@@ -223,9 +223,9 @@ export function selectSummarySentences(summary: string, jobTerms: string[]): str
     relevance: jobTerms.filter(term => containsJobKeyword(text, term, true)).length,
   }));
   const first = candidates.shift();
-  if (!first || first.words > 55) return undefined;
+  if (!first || first.words > limit) return undefined;
   const selected = [first];
-  let remaining = 55 - first.words;
+  let remaining = limit - first.words;
   for (const sentence of candidates.sort((a, b) => b.relevance - a.relevance)) {
     if (selected.length === 3) break;
     if (sentence.words > remaining || selected.some(s => s.text === sentence.text)) continue;

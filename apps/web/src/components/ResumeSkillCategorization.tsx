@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resumeSkillCategory, uniqueResumeSkills } from '@jobnavigator/shared';
 import { suggestResumeSkillCategories, type CanonicalResume } from '../lib/api';
 import { ResumeSkillGroups } from './ResumeSkillGroups';
-import type { WordingUpdate } from './ResumeSectionSuggestions';
+import type { WordingUpdate } from './editTargets';
 
 const skillNames = (skills: CanonicalResume['skills']) => uniqueResumeSkills(skills).map(skill => skill.name);
 
