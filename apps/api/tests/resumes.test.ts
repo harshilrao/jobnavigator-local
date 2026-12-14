@@ -276,6 +276,49 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     throw new Error('Resume job did not finish');
   }
 
+  it('opens the source for editing, reuses the parse across jobs and invalidates it after replacing the file', async () => {
+    const upload = async (line: string) => {
+      const file = await Packer.toBuffer(new Document({ sections: [{ children: [
+        new Paragraph('Morgan Chen'), new Paragraph('Northline & Co. | Software Developer'), new Paragraph(line),
+      ] }] }));
+      const data = new FormData();
+      data.set('file', new Blob([new Uint8Array(file)], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      }), 'editor.docx');
+      const response = await request('/api/documents/upload?type=resume', data);
+      expect(response.status).toBe(201);
+      return (await response.json()).id;
+    };
+    const baseResumeId = await upload('Built dashboards for the support team.');
+    const open = async (jdText: string) => {
+      const response = await request('/api/resumes/tailor/async', { baseResumeId, jdText, editorOnly: true });
+      const { runId } = await response.json();
+      const finished = await poll(runId);
+      expect(finished.error).toBeUndefined();
+      expect(finished.result.changes).toEqual([]);
+      expect(finished.result.canonicalResume).toEqual(finished.result.originalCanonicalResume);
+      expect(Object.keys(finished.result.stages!)).toEqual(['keywordCoverage']);
+      return finished.result;
+    };
+    const before = prompts.length;
+    replies.push(sampleResume);
+    const first = await open('Build dashboards with TypeScript.');
+    expect(prompts).toHaveLength(before + 1);
+    expect(prompts.at(-1)).toContain('resume parser');
+    expect(first.canonicalResume.experience[0].highlights).toEqual(['Built dashboards for the support team.']);
+    const second = await open('Manage Docker containers.');
+    expect(prompts).toHaveLength(before + 1);
+    expect(second.generatedDocumentId).not.toBe(first.generatedDocumentId);
+    expect(second.stages?.keywordCoverage?.keywords.map(item => item.keyword)).toContain('Docker');
+    expect(second.canonicalResume).toEqual(first.canonicalResume);
+    const changed = 'Maintained billing reports.';
+    expect(await upload(changed)).toBe(baseResumeId);
+    replies.push({ ...sampleResume, experience: [{ ...sampleResume.experience[0], highlights: [changed] }] });
+    const updated = await open('Manage Docker containers.');
+    expect(prompts).toHaveLength(before + 2);
+    expect(updated.canonicalResume.experience[0].highlights).toEqual([changed]);
+  });
+
   it('honors tailoring options, keeps the source snapshot and exports the reviewed content', async () => {
     const original = await Packer.toBuffer(new Document({
       sections: [{ children: [

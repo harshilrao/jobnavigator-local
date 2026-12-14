@@ -62,7 +62,6 @@ describe('App', () => {
     vi.spyOn(api, 'getDocuments').mockResolvedValue([{
       id: 'uploaded', documentType: 'resume', textExtractionStatus: 'complete', originalFilename: 'resume.docx',
     } as api.DocumentView]);
-    vi.spyOn(api, 'getJobMatches').mockResolvedValue({ matches: [] });
     const template = { id: 'template', name: 'ATS', htmlTemplate: '<p>{{basics.name}}</p>', cssTemplate: '', ownerId: '1', isDefault: true, isSystem: true, createdAt: '', updatedAt: '' };
     vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
     vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
@@ -86,14 +85,14 @@ describe('App', () => {
     });
     render(<App />);
     const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
-    const generate = await screen.findByRole('button', { name: 'Generate Tailored Resume' });
-    fireEvent.change(screen.getByLabelText('Additional instructions'), { target: { value: 'Keep it short' } });
+    const generate = await screen.findByRole('button', { name: 'Open resume editor' });
+    expect(screen.queryByLabelText('Additional instructions')).toBeNull();
     fireEvent.click(generate);
     await vi.waitFor(() => expect(poll).toHaveBeenCalledWith('run'));
     fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
     expect(screen.queryByRole('heading', { name: 'Tailor resume' })).toBeNull();
     goBack('/jobs/first/tailor');
-    expect(screen.getByRole('heading', { name: 'Starting…' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Opening editor…' })).toBeTruthy();
     fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
     await act(async () => { finish(); });
     goBack();
@@ -103,6 +102,7 @@ describe('App', () => {
     goBack();
     expect(screen.getByDisplayValue('Edited draft')).toBeTruthy();
     expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith({ baseResumeId: 'uploaded', jobId: 'first', templateId: 'template', editorOnly: true });
     expect(poll).toHaveBeenCalledTimes(1);
     expect(api.getJob).toHaveBeenCalledTimes(1);
     act(() => api.setSession(null));

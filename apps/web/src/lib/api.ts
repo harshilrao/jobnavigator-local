@@ -1010,6 +1010,7 @@ export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetai
 // ===== Async / Background Job API (Phase 6R.2) =====
 
 export interface TailorResumeAsyncInput {
+  editorOnly?: boolean;
   baseResumeId: string; // Resume ID or "persona"
   jobId?: string;
   jdText?: string;

@@ -77,6 +77,7 @@ const correctionSchema = z.object({
 });
 
 interface TailorResumeInput {
+  editorOnly?: boolean;
   baseResumeId: string;
   jobId?: string;
   jdText?: string;
@@ -95,13 +96,17 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string) {
 
   const document = await OriginalDocument.findOne({
     _id: baseResumeId, ownerId, documentType: 'resume', deletedAt: { $exists: false },
-  }).lean();
+  }).select('+parsedResume').lean();
   if (document) {
     const originalText = await readResumeSource(document);
     if (!originalText.trim()) {
       throw new Error('Resume text is unavailable. Upload a PDF or DOCX with selectable text.');
     }
-    return { originalText, originalDocumentId: document._id, name: document.originalFilename };
+    // Cache the source only. A job-specific rewrite or a user's edits must never become the next base.
+    const sourceHash = createHash('sha256').update(originalText).digest('hex');
+    const cached = document.parsedResume?.sourceHash === sourceHash
+      ? CanonicalResumeSchema.safeParse(document.parsedResume.content).data : undefined;
+    return { originalText, sourceHash, cached, originalDocumentId: document._id, name: document.originalFilename };
   }
 
   const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
@@ -362,9 +367,10 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     getBaseResumeContent(ownerId, baseResumeId),
     getJobDescription(ownerId, input.jobId, input.jdText),
     input.templateId ? getResumeTemplate(ownerId, input.templateId) : getDefaultResumeTemplate(ownerId),
-    getLLMConfig(ownerId, 'cv_tailor'),
+    input.editorOnly ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
   ]);
   if (!template) throw new Error('Resume template not found');
+  const selectedTemplate = template;
 
   let matchContext = '';
   let reportedKeywords: string[] = [];
@@ -390,10 +396,21 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     }
   }
 
-  const parsedSource = source.originalText ? undefined : parseResume(source.resume).data;
-  const parsedResume = source.originalText
-    ? await extractCanonicalResume(config, source.originalText)
-    : parsedSource && sourceResumeFacts(parsedSource);
+  let parsedResume: CanonicalResume | undefined;
+  if (source.originalText) {
+    parsedResume = source.cached;
+    if (!parsedResume) {
+      parsedResume = await extractCanonicalResume(config ?? await getLLMConfig(ownerId, 'cv_tailor'), source.originalText);
+      await OriginalDocument.updateOne(
+        { _id: source.originalDocumentId, ownerId, extractedText: source.originalText, deletedAt: { $exists: false } },
+        { $set: { parsedResume: { sourceHash: source.sourceHash, content: parsedResume } } },
+        { ignoreUndefined: true },
+      );
+    }
+  } else {
+    const parsed = parseResume(source.resume);
+    if (parsed.success) parsedResume = sourceResumeFacts(parsed.data);
+  }
   if (!parsedResume?.basics.name.trim()) throw new Error('Could not identify the name on the base resume.');
   const workingResume = {
     ...parsedResume,
@@ -402,15 +419,15 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     education: parsedResume.education.map(entry => ({ ...entry, highlights: resumeEntry(entry).highlights })),
   };
 
-  const [multiStage, atsCorrection] = await Promise.all([
-    getSetting(ownerId, SETTING_KEYS.CV_TAILOR_MULTI_STAGE),
-    getSetting(ownerId, SETTING_KEYS.CV_TAILOR_ATS_CORRECTION),
-  ]);
-  const useMultiStage = multiStage === 'true';
   const warnings: string[] = [];
   const stages: NonNullable<TailoredResumeResponse['stages']> = {};
+  const [multiStage, atsCorrection] = config ? await Promise.all([
+    getSetting(ownerId, SETTING_KEYS.CV_TAILOR_MULTI_STAGE),
+    getSetting(ownerId, SETTING_KEYS.CV_TAILOR_ATS_CORRECTION),
+  ]) : [];
+  const useMultiStage = multiStage === 'true';
 
-  if (useMultiStage) {
+  if (useMultiStage && config) {
     try {
       const prompt = await getStagePrompt(ownerId, 'analyze');
       stages.analyze = await callLLMWithJson(
@@ -437,9 +454,15 @@ async function tailorResumeImpl(input: TailorResumeInput): Promise<TailoredResum
     ...workingResume.skills.map(skill => skill.name),
     ...[...workingResume.experience, ...workingResume.projects].flatMap(entry => entry.technologies),
   ]);
+  const priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
+  if (!config) {
+    stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText);
+    for (const item of stages.keywordCoverage.keywords) item.priority = priorities.get(item.keyword);
+    return saveDraft(workingResume, []);
+  }
+
   const supportedKeywords = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText)
     .keywords.filter(item => item.source).map(item => item.keyword);
-  const priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
   const requiredKeywords = supportedKeywords.filter(term => priorities.get(term) === 'Critical');
 
   const summaryTerms = summaryFocus(job.jdText, jobKeywords).focus;
@@ -536,49 +559,53 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
     warnings.push(`[ATS] ${flag.type}: ${flag.message}${flag.location ? ` (${flag.location})` : ''}`);
   }
 
-  // Render before writing records so a broken custom template cannot leave an orphan draft.
-  const htmlPreview = buildHtml(template, finalResume);
-  const tailored = await Resume.create({
-    ownerId,
-    name: `Tailored: ${source.name} for ${job.jobTitle}`.slice(0, 200),
-    isBase: false,
-    parentId: source.parentId,
-    originalDocumentId: source.originalDocumentId,
-    jobId: job.jobId,
-    template: template.name,
-    pageFormat: 'Letter',
-    jsonData: workingResume,
-  });
+  return saveDraft(finalResume, changes);
 
-  const generated = await GeneratedDocument.create({
-    ownerId,
-    jobId: job.jobId || new mongoose.Types.ObjectId(),
-    originalResumeId: source.originalDocumentId || source.parentId || tailored._id,
-    resumeId: tailored._id,
-    matchReportId: input.matchReportId,
-    type: 'resume',
-    status: 'draft',
-    canonicalContent: workingResume,
-    sourceFacts: workingResume,
-    templateId: template._id,
-    templateName: template.name,
-  }).catch(async error => {
-    await Resume.deleteOne({ _id: tailored._id }).catch(() => undefined);
-    throw error;
-  });
+  async function saveDraft(finalResume: CanonicalResume, changes: TailoredResumeResponse['changes']): Promise<TailoredResumeResponse> {
+    // Render before writing records so a broken custom template cannot leave an orphan draft.
+    const htmlPreview = buildHtml(selectedTemplate, finalResume);
+    const tailored = await Resume.create({
+      ownerId,
+      name: `Tailored: ${source.name} for ${job.jobTitle}`.slice(0, 200),
+      isBase: false,
+      parentId: source.parentId,
+      originalDocumentId: source.originalDocumentId,
+      jobId: job.jobId,
+      template: selectedTemplate.name,
+      pageFormat: 'Letter',
+      jsonData: workingResume,
+    });
 
-  // Return full TailoredResumeResponse structure
-  return {
-    canonicalResume: finalResume,
-    originalCanonicalResume: workingResume,
-    originalText: source.originalText,
-    htmlPreview,
-    changes,
-    warnings,
-    generatedDocumentId: generated._id.toString(),
-    resumeId: tailored._id.toString(),
-    stages,
-  };
+    const generated = await GeneratedDocument.create({
+      ownerId,
+      jobId: job.jobId || new mongoose.Types.ObjectId(),
+      originalResumeId: source.originalDocumentId || source.parentId || tailored._id,
+      resumeId: tailored._id,
+      matchReportId: input.matchReportId,
+      type: 'resume',
+      status: 'draft',
+      canonicalContent: workingResume,
+      sourceFacts: workingResume,
+      templateId: selectedTemplate._id,
+      templateName: selectedTemplate.name,
+    }).catch(async error => {
+      await Resume.deleteOne({ _id: tailored._id }).catch(() => undefined);
+      throw error;
+    });
+
+    // Return full TailoredResumeResponse structure
+    return {
+      canonicalResume: finalResume,
+      originalCanonicalResume: workingResume,
+      originalText: source.originalText,
+      htmlPreview,
+      changes,
+      warnings,
+      generatedDocumentId: generated._id.toString(),
+      resumeId: tailored._id.toString(),
+      stages,
+    };
+  }
 }
 
 /**
