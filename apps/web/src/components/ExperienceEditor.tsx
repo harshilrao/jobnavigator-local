@@ -1,3 +1,4 @@
+import { useKeywordSelection } from './useKeywordSelection';
 import { useEffect, useImperativeHandle, type Ref, useMemo, useRef, useState } from 'react';
 import { experienceHeading, removeResumeHighlight } from '@jobnavigator/shared';
 import { suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
@@ -24,6 +25,7 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
   const [position, setPosition] = useState(-1);
   const [text, setText] = useState('');
   const [suggestion, setSuggestion] = useState<{ keyword?: string; notes: string }>();
+  const selection = useKeywordSelection();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const request = useRef<AbortController>();
@@ -32,7 +34,7 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
   const original = role.highlights[position] ?? '';
   const { coverage, otherTools } = useMemo(() => sectionKeywords(jdText ?? '', keywords, resume),
     [resume, keywords, jdText]);
-  const missing = coverage('experience').missing;
+  const { missing, covered } = coverage('experience');
   const update = (patch: Partial<Role>) => onChange({
     ...resume, experience: resume.experience.map((item, at) => at === index ? { ...item, ...patch } : item),
   });
@@ -43,10 +45,14 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
     setPosition(bullet);
     setText(resume.experience[at].highlights[bullet] ?? '');
     setSuggestion(undefined);
+    selection.clear();
     setError('');
   }
 
-  useImperativeHandle(keywordAction, () => term => { void generate('generate', term); });
+  function choose(term: string) {
+    if (!busy && !disabled) selection.choose(term, item => void generate('generate', item));
+  }
+  useImperativeHandle(keywordAction, () => choose);
   async function generate(action: 'generate' | 'humanize', term?: string) {
     if (disabled || request.current) return;
     const controller = new AbortController();
@@ -56,10 +62,11 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
     const notes = suggestion?.notes ?? text.trim();
     // A user's own notes take priority. Humanizing never selects a new term.
     const focus = action === 'generate' && (!notes || notes === original.trim()) ? missing[0] : undefined;
-    const keyword = term ?? suggestion?.keyword ?? focus;
+    const selectedKeywords = selection.multiple && selection.selected.length ? selection.selected : undefined;
+    const keyword = selectedKeywords?.[0] ?? term ?? suggestion?.keyword ?? focus;
     try {
       const result = await suggestResumeSectionEdit(documentId, {
-        kind: 'bullet', experienceAction: action, keyword,
+        kind: 'bullet', experienceAction: action, keyword, selectedKeywords,
         original: action === 'humanize' ? text.trim() : notes, facts: '',
         role: [heading(role), role.description, ...role.technologies].filter(Boolean).join(' · ').slice(0, 500),
         existingWording: role.highlights.filter((_, at) => at !== position).join('\n').slice(0, 5000),
@@ -90,6 +97,7 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
     setPosition(-1);
     setText('');
     setSuggestion(undefined);
+    selection.clear();
     setError('');
   }
 
@@ -121,18 +129,19 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
         {role.highlights.map((line, at) => line.trim() && <option key={at} value={at}>{line}</option>)}
       </select>
     </label>
-    {[missing, otherTools].map((terms, index) => {
+    {selection.controls}
+    {[missing, selection.multiple ? [...otherTools, ...covered] : otherTools].map((terms, index) => {
       if (!terms.length) return null;
       const buttons = <div className="flex max-h-32 flex-wrap gap-2 overflow-auto">
-        {terms.map(term => <button key={term} type="button" aria-pressed={term === suggestion?.keyword}
+        {terms.map(term => <button key={term} type="button" aria-pressed={selection.multiple ? selection.selected.includes(term) : term === suggestion?.keyword}
           className="rounded-full border px-3 py-1 text-xs font-medium hover:border-indigo-500 aria-pressed:bg-indigo-700 aria-pressed:text-white"
-          onClick={() => void generate('generate', term)}>{term}</button>)}
+          onClick={() => choose(term)}>{term}</button>)}
       </div>;
-      return index === 0 ? <div key="suggested">
-        <p className="mb-2 text-sm font-medium">Missing in experience · Select a keyword to generate</p>
+      return index === 0 || selection.multiple ? <div key={index}>
+        <p className="mb-2 text-sm font-medium">{index ? 'Other and covered keywords' : 'Missing in experience'}</p>
         {buttons}
       </div> : <details key="other">
-        <summary className="mb-2 cursor-pointer text-sm">Other job keywords ({terms.length})</summary>
+        <summary className="mb-2 cursor-pointer text-sm">Other and covered keywords ({terms.length})</summary>
         {buttons}
       </details>;
     })}

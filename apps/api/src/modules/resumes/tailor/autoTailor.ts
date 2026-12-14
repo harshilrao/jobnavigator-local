@@ -122,7 +122,7 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
     kind: 'summary', original: draft.basics.summary ?? '', facts: '', targetTitle: title,
     experienceMonths: months, jdText: context.jdText, jobTerms: context.jobTerms,
     evidence: [draft.basics.headline, context.evidence].filter(Boolean).join('\n').slice(0, 4000),
-  });
+  }, true);
   const duration = !months ? '' : months < 12 ? months + ' months' : Math.floor(months / 12) + ' years';
   const allowed = numericClaims([...evidence, draft.basics.summary, duration].join('\n'));
   if (result.text && numericClaims(result.text).some(value => !allowed.includes(value))) {

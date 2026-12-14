@@ -110,8 +110,6 @@ const skillCategories = [
   { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|ci\/cd|salesforce deployments?)$/i },
   { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing)$/i },
 ];
-const categoryOrder = new Map(skillCategories.map(({ label }, index) => [label.toLowerCase(), index]));
-
 export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
   const seen = new Set<string>();
   return skills.flatMap(skill => {
@@ -134,6 +132,6 @@ export function groupResumeSkills(skills: ResumeSkill[]) {
     group.names.push(skill.name);
     groups.set(key, group);
   }
-  const rank = (category: string) => category ? categoryOrder.get(category.toLowerCase()) ?? skillCategories.length : skillCategories.length + 1;
-  return [...groups.values()].sort((a, b) => rank(a.category) - rank(b.category));
+  // Preserve the editor's order, including the relevance ordering chosen by Auto Tailor.
+  return [...groups.values()];
 }

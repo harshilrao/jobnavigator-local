@@ -34,3 +34,19 @@ it('keeps optional tools accessible beyond the priority bullet suggestions', () 
   expect(coverage('experience').missing).not.toContain('Linux');
   expect(otherTools).toContain('Linux');
 });
+
+it('does not fill project and education gaps with unrelated job tools', () => {
+  const draft: CanonicalResume = {
+    basics: { name: 'Alex', summary: 'Web Developer using HTML and CSS.' },
+    skills: [], experience: [], certifications: [], languages: [],
+    projects: [{ name: 'Billing', description: 'Built an app using HTML and CSS.', highlights: [], technologies: [] }],
+    education: [{ institution: 'College', degree: 'Bachelor of Engineering', highlights: [] }],
+  };
+  const plan = sectionKeywords('Web development. HTML, CSS, Microsoft Access and Oracle.', [], draft, 'degree');
+  expect(plan.coverage('projects').missing).toEqual([]);
+  expect(plan.coverage('education').covered).toEqual(['degree']);
+  expect(plan.coverage('education').missing).toEqual([]);
+  expect(plan.coverage('summary').covered).toContain('Web development');
+  expect(plan.coverage('summary').other).toContain('Oracle');
+  expect(plan.coverage('skills').missing).toContain('Oracle');
+});

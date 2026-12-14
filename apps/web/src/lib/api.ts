@@ -1116,6 +1116,7 @@ export async function suggestResumeSectionEdit(id: string, input: {
   targetTitle?: string;
   experienceMonths?: number;
   experienceAction?: 'generate' | 'humanize';
+  selectedKeywords?: string[];
   writingSection?: 'summary' | 'skills' | 'projects' | 'education';
   role?: string;
   previousSuggestions?: string[];

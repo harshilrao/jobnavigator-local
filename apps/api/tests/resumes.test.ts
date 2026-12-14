@@ -98,13 +98,13 @@ describe('Resume templates', () => {
     expect(html).toContain('Maintained existing integrations.');
     const groups = [
       'Salesforce Development:</strong> LWC, Batch Apex',
-      'Cloud and Infrastructure:</strong> Kubernetes fundamentals',
-      'Identity and Access Management:</strong> permission sets, IAM',
-      'Programming Languages:</strong> JavaScript',
-      'Backend Frameworks and Runtimes:</strong> Node.js',
-      'APIs and Web Technology:</strong> Salesforce APIs',
-      'Version Control and Collaboration:</strong> Git',
       'Development Practices:</strong> Agile',
+      'Version Control and Collaboration:</strong> Git',
+      'Identity and Access Management:</strong> permission sets, IAM',
+      'Cloud and Infrastructure:</strong> Kubernetes fundamentals',
+      'Programming Languages:</strong> JavaScript',
+      'APIs and Web Technology:</strong> Salesforce APIs',
+      'Backend Frameworks and Runtimes:</strong> Node.js',
     ];
     groups.forEach((group, index) => expect(html.indexOf(group)).toBeGreaterThan(index ? html.indexOf(groups[index - 1]) : -1));
     expect(html).toContain('I bring Salesforce experience. I earned a diploma.');

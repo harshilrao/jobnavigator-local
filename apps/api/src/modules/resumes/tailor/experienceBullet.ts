@@ -8,6 +8,7 @@ type BulletRequest = {
   original: string;
   facts: string;
   keyword?: string;
+  selectedKeywords?: string[];
   jobTerms?: string[];
   jdText?: string;
   existingWording?: string;
@@ -44,10 +45,11 @@ export async function suggestExperienceBullet(ownerId: string, input: BulletRequ
   if (humanize && !notes) return { error: 'Select a bullet to humanize.' };
   const config = await getLLMConfig(ownerId, 'cv_tailor');
   const avoid = new Set([...(input.previousSuggestions ?? []), ...(input.existingWording ?? '').split('\n')].map(key));
-  const keyword = input.keyword || (!notes ? input.jobTerms?.[0] : undefined);
+  const keyword = input.selectedKeywords?.[0] || input.keyword || (!notes ? input.jobTerms?.[0] : undefined);
+  const selected = input.selectedKeywords?.length ? input.selectedKeywords : keyword ? [keyword] : [];
   const section = input.writingSection;
   const context = JSON.stringify({
-    notes, keyword, role: input.role,
+    notes, keyword, selectedKeywords: input.selectedKeywords, role: input.role,
     otherBullets: input.existingWording, avoid: input.previousSuggestions,
     jobDescription: humanize ? undefined : input.jdText,
   });
@@ -63,14 +65,16 @@ export async function suggestExperienceBullet(ownerId: string, input: BulletRequ
         section === 'projects' ? 'Describe a project feature, implementation or purpose. Do not claim employment.' : '',
         section === 'education' ? 'Describe coursework or an academic exercise. Never invent a degree, school, certification, grade or job.' : '',
         section === 'skills' ? 'Give an example sentence illustrating how this skill is used. Do not invent a personal achievement.' : '',
-        keyword ? 'Use the keyword verbatim in context.' : '',
+        keyword ? 'Use every selected keyword in the same sentence. Connect them naturally in context.' : '',
         feedback,
       ].join(' ') },
       { role: 'user', content: context },
     ], config, { temperature: attempt ? 0.45 : 0.25, maxTokens: 400 });
     const text = bulletText(response.content);
     if (!text) feedback = 'Return only the sentence, without any formatting.';
-    else if (keyword && !containsJobKeyword(text, keyword)) feedback = 'The last answer missed the keyword. Include it exactly as supplied.';
+    else if (selected.some(term => !containsJobKeyword(text, term))) {
+      feedback = 'The last answer missed the keyword. Include all of these terms: ' + selected.join(', ');
+    }
     else if (avoid.has(key(text)) || key(text) === key(notes)) feedback = 'Use a different opening and sentence structure. Do not repeat existing wording.';
     else return { text };
   }

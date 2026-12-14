@@ -25,11 +25,11 @@ export function ResumeKeywordGuide({ jdText, keywords, education, draft, section
     <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900">
       <h3 className="font-semibold">Keywords by resume section</h3>
       {draft && <p className="mt-1 text-sm" aria-live="polite">
-        {resumeKeywordEvidence(draft, terms).size} of {terms.length} job terms covered across the resume. Each section counts its own matches.
+        {resumeKeywordEvidence(draft, terms).size} of {terms.length} job terms covered across the resume. This includes optional skills and alternatives. Each section counts its own matches.
       </p>}
       <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {ordered.map(({ key, label, guidance }) => {
-          const { covered, missing, total } = coverage(key);
+          const { covered, missing, total, other } = coverage(key);
           if (!total && key !== section) return null;
           const active = section === key;
           return (
@@ -56,6 +56,11 @@ export function ResumeKeywordGuide({ jdText, keywords, education, draft, section
                   </div>;
                 })}
               </>}
+              {active && onGenerate && other.length > 0 && <details className="mt-2 text-xs">
+                <summary className="cursor-pointer">Other posting terms ({other.length})</summary>
+                <div className="mt-2 flex flex-wrap gap-2">{other.map(term => <button type="button" key={term}
+                  className="rounded border px-2 py-1" aria-label={'Generate with ' + term} onClick={() => onGenerate(term)}>{term}</button>)}</div>
+              </details>}
             </div>
           );
         })}

@@ -345,3 +345,28 @@ it('generates from a keyword, humanizes edits, and protects newer draft changes'
   click('Add skill');
   expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'JavaScript' }]);
 });
+
+it('selects multiple terms before generation and adds separate skill names only after approval', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan' }, projects: [], experience: [], skills: [], education: [], languages: [], certifications: [],
+  };
+  const suggest = vi.spyOn(api, 'suggestResumeSectionEdit').mockResolvedValue({ text: 'Built storefronts with HTML and CSS.' });
+  const onApply = vi.fn();
+  render(<ResumeAutoSuggestions draft={draft} keywordAction={null} section="skills" documentId="draft"
+    jdText="Use HTML and CSS" jobTerms={['HTML', 'CSS']} disabled={false} onApply={onApply} />);
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  fireEvent.click(screen.getByLabelText('Select multiple keywords'));
+  click('HTML');
+  click('CSS');
+  expect(suggest).not.toHaveBeenCalled();
+  click('Generate');
+  await screen.findByLabelText('Example sentence');
+  click('Humanize');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add skills' }).closest('fieldset')?.disabled).toBe(false));
+  expect(suggest).toHaveBeenCalledTimes(2);
+  for (const [, input] of suggest.mock.calls) expect(input.selectedKeywords).toEqual(['HTML', 'CSS']);
+  expect(onApply).not.toHaveBeenCalled();
+  click('Add skills');
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'HTML' }, { name: 'CSS' }]);
+});

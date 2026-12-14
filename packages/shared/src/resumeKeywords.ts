@@ -28,7 +28,7 @@ export interface JobKeywordCoverage {
 export type JobKeywordPriority = 'Critical' | 'High' | 'Medium' | 'Low';
 
 const skillNames = [
-  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Microsoft Access', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
+  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
   'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
   'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
   'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
@@ -44,7 +44,7 @@ const skillNames = [
 ];
 
 export const responsibilityTerms = [
-  ['Web development', 'develop websites', 'developed websites', 'web programming'],
+  ['Web development', 'web developer', 'front-end developer', 'front-end development', 'develop websites', 'developed websites', 'web programming'],
   ['Website maintenance', 'maintain websites', 'maintain and modify websites', 'maintained websites', 'maintaining websites'],
   ['Troubleshooting', 'troubleshoot', 'troubleshot', 'debugging'],
   ['Performance optimization', 'website performance', 'site performance', 'technical performance', 'performance tuning'],
@@ -62,6 +62,7 @@ export const responsibilityTerms = [
 
 const equivalents = [
   ...responsibilityTerms,
+  ['Microsoft Access', 'Microsoft Access Database'],
   ['AWS', 'Amazon Web Services'],
   ['ETL', 'extract transform load'],
   ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
