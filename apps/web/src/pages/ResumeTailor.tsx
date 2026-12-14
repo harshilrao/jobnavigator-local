@@ -5,7 +5,6 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   getJob,
   getDocuments,
-  getJobMatches,
   listResumeTemplates,
   getResumeTemplate,
   tailorResumeAsync,
@@ -16,7 +15,6 @@ import {
   getResumeRevisions,
   type DocumentView,
   type JobView,
-  type MatchReportView,
   type ResumeTemplateView,
   type TailoredResumeResponse,
   type CanonicalResume,
@@ -40,14 +38,12 @@ interface TailorState {
   step: 'select' | 'preview' | 'approved' | 'polling';
   resumeId?: string;
   uploadedResume?: Pick<DocumentView, 'id' | 'originalFilename'>;
-  matchReportId?: string;
   templateId?: string;
   tailoredResponse?: TailoredResumeResponse;
   draft?: CanonicalResume;
   acceptedChanges: Set<number>;
   rejectedChanges: Set<number>;
   generatedDocId?: string;
-  instructions?: string;
   loading: boolean;
   error: string | null;
   // Template content for preview
@@ -119,7 +115,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const [ready, setReady] = useState(false);
   const [optionsVersion, refreshOptions] = useState(0);
   const [documents, setDocuments] = useState<DocumentView[]>([]);
-  const [matchReports, setMatchReports] = useState<MatchReportView[]>([]);
   const [templates, setTemplates] = useState<ResumeTemplateView[]>([]);
   const [state, setState] = useState<TailorState>({
     step: 'select',
@@ -149,21 +144,17 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     let cancelled = false;
     setReady(false);
     const resumeId = searchParams.get('resume');
-    const matchId = searchParams.get('match');
-    Promise.all([getJob(jobId), getDocuments(), listResumeTemplates(), getJobMatches(jobId).catch(() => ({ matches: [] }))])
-      .then(([posting, files, layouts, reports]) => {
+    Promise.all([getJob(jobId), getDocuments(), listResumeTemplates()])
+      .then(([posting, files, layouts]) => {
         if (cancelled) return;
         const resumes = files.filter(d => d.documentType === 'resume' && d.textExtractionStatus === 'complete');
         const selected = resumes.find(d => d.id === resumeId) ?? (resumes.length === 1 ? resumes[0] : undefined);
-        const matches = reports.matches.filter(m => m.status === 'complete');
         const template = layouts.find(t => t.isDefault && !t.isSystem) ?? layouts.find(t => t.isDefault) ?? layouts[0];
         setJob(posting);
         setDocuments(resumes);
         setTemplates(layouts);
-        setMatchReports(matches);
         setState(previous => ({
           ...previous, resumeId: selected?.id, templateId: template?.id,
-          matchReportId: matches.find(m => m.id === matchId && m.resumeId === selected?.id)?.id,
           error: template ? null : 'No resume templates available.',
         }));
       })
@@ -208,7 +199,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       : html;
   }, [reviewedResume, state.templateHtml, state.templateCss, state.step, originalHtml, reviewKeywords, reviewSection, highlight]);
 
-  const handleGenerate = async () => {
+  const openEditor = async () => {
     if (!state.resumeId || !state.templateId) {
       setState(prev => ({ ...prev, error: 'Please select a resume and template' }));
       return;
@@ -217,7 +208,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     setWording(undefined);
     setHighlight(false);
 
-    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Starting…' }));
+    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', pollingProgress: 'Opening editor…' }));
 
     try {
       const template = await getResumeTemplate(state.templateId);
@@ -226,20 +217,19 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         baseResumeId: state.resumeId,
         jobId,
         templateId: state.templateId,
-        matchReportId: state.matchReportId,
-        instructions: state.instructions?.trim() || undefined,
+        editorOnly: true,
       });
       setState(prev => ({ ...prev, pollingRunId: runId }));
 
       const result = await pollJobResult(getTailorResult, runId, {
-        intervalMs: 3000,
+        intervalMs: 1000,
         onProgress: status => setState(prev => ({
           ...prev,
-          pollingProgress: status === 'pending' ? 'Job queued…' : 'Tailoring your resume…',
+          pollingProgress: status === 'pending' ? 'Job queued…' : 'Reading your resume…',
         })),
       });
       if (result.status === 'failed' || !result.result) {
-        throw new Error(result.error || 'No result returned from tailoring');
+        throw new Error(result.error || 'Could not open the resume editor.');
       }
       const response = result.result;
       const revisions = response.resumeId
@@ -399,7 +389,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const primary = 'rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-800 disabled:opacity-50';
   const muted = 'text-sm text-slate-600 dark:text-slate-300';
   const approved = state.step === 'approved';
-  const reports = matchReports.filter(report => report.resumeId === state.resumeId);
   const selected = templates.find(t => t.id === state.templateId);
   const checks = [...(state.tailoredResponse?.warnings ?? [])];
   if (reviewedResume) {
@@ -449,11 +438,11 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       {ready && state.step === 'select' && job && <>
         <div className="grid gap-4 lg:grid-cols-2">
           <section className={panel + ' space-y-4'}>
-            <h2 className="text-lg font-semibold">Build your draft</h2>
+            <h2 className="text-lg font-semibold">Choose your resume</h2>
             {documents.length ? <label className="grid gap-1.5 text-sm font-medium">Base resume
               <select className={control} value={state.resumeId ?? ''} onChange={event => {
                 const resumeId = event.target.value;
-                setState(prev => ({ ...prev, resumeId, matchReportId: undefined }));
+                setState(prev => ({ ...prev, resumeId }));
               }}>
                 <option disabled value="">Select an uploaded resume</option>
                 {documents.map(doc => <option key={doc.id} value={doc.id}>{doc.originalFilename}</option>)}
@@ -464,24 +453,13 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               <TemplateSelector templates={templates} selectedId={state.templateId} onSelect={templateId => setState(prev => ({ ...prev, templateId }))} />
               {templates.length > 1 && <p className={muted}>{selected?.description}</p>}
             </div>
-            <details>
-              <summary className="cursor-pointer text-sm font-medium">Optional instructions{reports.length ? ' and match report' : ''}</summary>
-              {!!reports.length && <select aria-label="Match report" className={control + ' mt-3'} value={state.matchReportId ?? ''}
-                onChange={event => { const id = event.target.value; setState(prev => ({ ...prev, matchReportId: id || undefined })); }}>
-                <option value="">No match report</option>
-                {reports.map(r => <option key={r.id} value={r.id}>{r.matchScore}/100 · {new Date(r.generatedAt).toLocaleDateString()} · {r.provider}</option>)}
-              </select>}
-              <textarea aria-label="Additional instructions" rows={3} className={control + ' mt-3'} value={state.instructions ?? ''}
-                placeholder="For example, emphasize my billing experience and keep the summary brief."
-                onChange={event => { const instructions = event.target.value; setState(prev => ({ ...prev, instructions })); }} />
-            </details>
-            <button className={primary + ' w-full'} disabled={!state.resumeId || !state.templateId || !job.description?.trim()} onClick={handleGenerate}>Generate Tailored Resume</button>
-            <p className={muted}>You can edit the draft before saving. Your original file stays unchanged.</p>
+            <button className={primary + ' w-full'} disabled={!state.resumeId || !state.templateId || !job.description?.trim()} onClick={openEditor}>Open resume editor</button>
+            <p className={muted}>The first time you open a file, AI extracts its sections. You choose what to rewrite.</p>
           </section>
           <section className={panel + ' space-y-3'}>
             <h2 className="text-lg font-semibold">Job description</h2>
             <div className="max-h-80 overflow-y-auto whitespace-pre-wrap break-words pr-2 text-sm leading-6">
-              {job.description?.trim() || <Link className="underline" to={`/jobs/${jobId}`}>Add a job description before generating your resume.</Link>}
+              {job.description?.trim() || <Link className="underline" to={`/jobs/${jobId}`}>Add a job description before editing your resume.</Link>}
             </div>
           </section>
         </div>

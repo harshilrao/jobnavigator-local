@@ -55,7 +55,6 @@ it('opens the tailored draft, supports direct edits in any order and approves th
     documentType: 'resume', textExtractionStatus: 'complete', size: 100, checksum: '', createdAt: '',
   }]);
   const originalFile = vi.spyOn(api, 'getOriginalDocumentFile').mockResolvedValue(new Blob(['original'], { type: wordType }));
-  vi.spyOn(api, 'getJobMatches').mockResolvedValue({ matches: [] });
   vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
   vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
   vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
@@ -90,7 +89,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
       <Routes><Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} /></Routes>
     </MemoryRouter>,
   );
-  const generate = await screen.findByRole('button', { name: 'Generate Tailored Resume' });
+  const generate = await screen.findByRole('button', { name: 'Open resume editor' });
   expect(await screen.findByText('Developer, Westline')).toBeTruthy();
   await waitFor(() => expect(generate.hasAttribute('disabled')).toBe(false));
   fireEvent.click(screen.getByText('Explore job keywords'));
