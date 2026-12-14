@@ -13,7 +13,7 @@ import { signAccessToken } from '../src/config/auth';
 import { connectDB, closeDB } from '../src/config/mongodb';
 import { MatchReport } from '../src/modules/ai/ai.model';
 import { extractText } from '../src/modules/documents/document.service';
-import { TECHNICAL_RESUME_TEMPLATE, DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLATE, ResumeTemplate } from '../src/modules/resumes/resume.model';
+import { Resume, TECHNICAL_RESUME_TEMPLATE, DEFAULT_RESUME_TEMPLATE, GeneratedDocument, PROFESSIONAL_RESUME_TEMPLATE, ResumeTemplate } from '../src/modules/resumes/resume.model';
 import { exportHtmlToPdf, shutdownBrowserPool } from '../src/modules/resumes/pdfExport';
 import { buildHtml, exportCanonicalResumeToDocx, type TailoredResumeResponse } from '../src/modules/resumes/resume.service';
 import { setSetting } from '../src/modules/settings/settings.service';
@@ -583,4 +583,53 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect((await poll(next.runId)).status).toBe('failed');
   });
 
+
+  it('resumes completed AI steps after interruption and saves one unapproved draft with the source intact', async () => {
+    const base = await Resume.create({ ownerId, name: 'Original', isBase: true, template: 'Standard', jsonData: sampleResume });
+    const payload = { baseResumeId: base.id, jdText: 'PostgreSQL is required. Build dashboards using TypeScript.', autoTailor: true };
+    expect((await request('/api/resumes/tailor/async', { ...payload, editorOnly: true })).status).toBe(400);
+    const launch = async () => (await (await request('/api/resumes/tailor/async', payload)).json()).runId;
+    const bullet = 'Developed TypeScript dashboards for the support team.';
+    replies.push(
+      { lines: ['Improved sales by 85%.'] }, { lines: [bullet] },
+      { lines: ['Created a searchable dashboard.', 'Added filters to weekly service reports.'] },
+      { lines: ['Completed an accessible data visualization capstone.'] },
+    );
+    // No summary reply on the first run. The retry should skip all completed steps.
+    const interrupted = await poll(await launch());
+    expect(interrupted.status).toBe('failed');
+    const before = prompts.length;
+    const text = 'Software developer building internal dashboards with TypeScript and PostgreSQL.';
+    replies.push({ text });
+    const id = await launch();
+    const finished = await poll(id);
+    expect(finished.error).toBeUndefined();
+    expect(prompts.length).toBe(before + 1);
+    expect(prompts.at(-1)).toContain(bullet);
+    const { canonicalResume, originalCanonicalResume, generatedDocumentId, changes } = finished.result;
+    expect(canonicalResume.basics.summary).toBe(text);
+    expect(canonicalResume.experience[0].highlights).toEqual([bullet]);
+    expect(canonicalResume.skills[0]).toMatchObject({ name: 'PostgreSQL', category: 'Databases and Query Languages' });
+    expect(changes.map(change => change.section)).toEqual(expect.arrayContaining(['summary', 'skills', 'projects', 'education', 'experience']));
+    expect(originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
+    const stored = await GeneratedDocument.findById(generatedDocumentId).select('+sourceFacts').lean();
+    expect(stored?.status).toBe('draft');
+    expect(stored?.canonicalContent).toEqual(canonicalResume);
+    expect(stored?.sourceFacts).toEqual(originalCanonicalResume);
+    expect((await request('/api/resumes/tailor/result/' + id, undefined, otherToken)).status).toBe(403);
+  });
+  it('preserves original text after malformed entry replies and invented summary metrics', async () => {
+    const jsonData = { ...sampleResume, projects: [], education: [] };
+    const base = await Resume.create({ ownerId, name: 'Fallback', isBase: true, template: 'Standard', jsonData });
+    replies.push({}, {}, { text: 'Built TypeScript dashboards and cut response times by 80%.' });
+    const response = await request('/api/resumes/tailor/async', {
+      baseResumeId: base.id, jdText: 'Build TypeScript dashboards.', autoTailor: true,
+    });
+    const finished = await poll((await response.json()).runId);
+    expect(finished.error).toBeUndefined();
+    const { canonicalResume, originalCanonicalResume, warnings } = finished.result;
+    expect(canonicalResume.experience).toEqual(originalCanonicalResume.experience);
+    expect(canonicalResume.basics.summary).toBe(originalCanonicalResume.basics.summary);
+    expect(warnings.join(' ')).toContain('new number');
+  });
 });

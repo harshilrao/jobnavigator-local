@@ -517,13 +517,15 @@ router.get('/revisions/:resumeId', (async (_req, res) => {
  */
 const tailorAsyncSchema = z.object({
   editorOnly: z.boolean().optional(),
+  autoTailor: z.boolean().optional(),
   baseResumeId: z.union([objectId, z.literal('persona')]),
   jobId: objectId.optional(),
   jdText: z.string().trim().min(1).optional(),
   templateId: objectId.optional(),
   matchReportId: objectId.optional(),
   instructions: z.string().trim().max(4000).optional(),
-}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' });
+}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' })
+  .refine(data => !(data.editorOnly && data.autoTailor), { message: 'Choose manual or automatic tailoring.' });
 
 router.post('/tailor/async', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
@@ -609,7 +611,7 @@ router.get('/tailor/result/:runId', (async (_req, res) => {
   }
 
   res.set('Cache-Control', 'no-store');
-  res.json({ status: job.status, runId, result: job.result, error: job.error });
+  res.json({ status: job.status, runId, progress: job.meta?.progress, result: job.result, error: job.error });
 }) as RequestHandler);
 
 /**

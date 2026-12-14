@@ -14,7 +14,7 @@ function claimWords(text: string): string[] {
     });
 }
 
-function numericClaims(text: string): string[] {
+export function numericClaims(text: string): string[] {
   const claims = [...text.normalize('NFKC').matchAll(
     /(?<![\p{L}\p{N}])([$€£])?\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(%|percent\b|per cent\b|[kmbx]\b|(?:years?|months?|weeks?|days?|hours?|minutes?|users?|customers?|people|clients?)\b))?/giu,
   )];
