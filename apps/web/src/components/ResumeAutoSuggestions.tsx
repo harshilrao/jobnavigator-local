@@ -1,5 +1,6 @@
+import { draftSummaryContext } from './draftSummary';
 import { useEffect, useRef, useState } from 'react';
-import { resumeText, summaryContext } from '@jobnavigator/shared';
+import { resumeText } from '@jobnavigator/shared';
 import { ResumeSectionSuggestionError, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import { editTargets, type EditTarget, type WordingUpdate } from './ResumeSectionSuggestions';
 import type { ResumeWritingSection } from './resumeReviewSections';
@@ -62,7 +63,7 @@ export function ResumeAutoSuggestions({ draft, section, documentId, jdText, jobT
   const nextPoint = useRef(0);
   const points = availablePoints(draft, section, Boolean(jdText?.trim()));
   const context = section === 'summary' && points[0] && jdText
-    ? summaryContext(jdText, points[0].evidence, jobTerms)
+    ? draftSummaryContext(draft.basics, jdText, points[0].evidence, jobTerms)
     : undefined;
 
   useEffect(() => () => activeRequest.current?.abort(), []);

@@ -1,5 +1,6 @@
+import { draftSummaryContext } from './draftSummary';
 import { useEffect, useRef, useState } from 'react';
-import { summaryContext, containsJobKeyword, parseResumeSectionWording, removeResumeHighlight, roleTitle } from '@jobnavigator/shared';
+import { containsJobKeyword, parseResumeSectionWording, removeResumeHighlight, roleTitle } from '@jobnavigator/shared';
 import { ResumeSectionSuggestionError, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import type { ResumeWritingSection } from './resumeReviewSections';
 
@@ -39,7 +40,7 @@ export function editTargets(resume: CanonicalResume, source?: CanonicalResume) {
   const targets: EditTarget[] = [{
     id: 'summary', label: 'Professional summary', kind: 'summary',
     original: resume.basics.summary ?? '', replaces: 'summary',
-    evidence: [source?.basics.summary ?? '', ...resume.experience.flatMap(role => [roleTitle(role.title, role.company), role.company, ...details(role)]),
+    evidence: [...resume.experience.flatMap(role => [roleTitle(role.title, role.company), role.company, ...details(role)]),
       ...resume.projects.flatMap(project => [project.name, ...details(project)]), ...resume.skills.map(skill => skill.name)].filter(Boolean),
     apply: (draft: CanonicalResume, text: string): CanonicalResume => ({ ...draft, basics: { ...draft.basics, summary: text } }),
   }];
@@ -191,7 +192,7 @@ export function ResumeSectionSuggestions({ draft, source, documentId, topic, jdT
             ...entry.evidence.filter(line => !containsJobKeyword(line, keyword, true))]
           : entry.evidence;
         const context = entry.kind === 'summary' && jdText
-          ? summaryContext(jdText, entry.evidence, jobTerms, keyword)
+          ? draftSummaryContext(draft.basics, jdText, entry.evidence, jobTerms, keyword)
           : undefined;
         const response = await suggestResumeSectionEdit(documentId, {
           kind: entry.kind, original: entry.original, evidence: context?.evidence ?? evidence.join('\n').slice(0, 4000),
