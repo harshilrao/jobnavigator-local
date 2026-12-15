@@ -8,7 +8,7 @@ import { callLLMWithJson, ModelReplyError, type LLMConfig } from '../../ai/llm/l
 import type { CanonicalResume } from '../resume.model';
 import { isFaithfulResumeEdit, numericClaims } from './resumeRewritePolicy';
 import { suggestResumeSectionEdit } from './resumeSectionEdit';
-import { suggestResumeSkillCategories } from './resumeSkillCategories';
+import { suggestSkillPlan } from './resumeSkillCategories';
 
 // Keep completed steps for interrupted runs only. Never store provider credentials.
 const checkpointSchema = new mongoose.Schema({
@@ -46,14 +46,16 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
   const draft = structuredClone(source);
   progress('Organizing skills for the posting…');
   const skills = uniqueResumeSkills(draft.skills);
-  if (skills.length && skills.some(skill => !skill.category)) {
-    try {
-      const groups = await step('skills', () => suggestResumeSkillCategories(ownerId, skills.map(skill => skill.name)));
-      const labels = new Map(groups.map(item => [item.name, item.category]));
-      for (const skill of skills) skill.category ||= labels.get(skill.name);
-    } catch {
-      warnings.push('Automatic grouping was unavailable. Check the order and categories in Skills.');
-    }
+  let discovered: string[] = [];
+  try {
+    const existing = skills.flatMap(({ name, category }) => category ? [{ name, category }] : []);
+    const plan = await step('skillPlan', () => suggestSkillPlan(ownerId, skills.map(skill => skill.name), { existing, description }, true));
+    const labels = new Map(plan.skills.map(item => [item.name, item.category]));
+    for (const skill of skills) skill.category ||= labels.get(skill.name);
+    discovered = plan.terms;
+    terms = [...new Set([...terms, ...discovered])];
+  } catch {
+    warnings.push('Automatic grouping was unavailable. Check the order and categories in Skills.');
   }
   const rank = (name: string) => {
     const index = terms.findIndex(term => containsJobKeyword(name, term));
@@ -122,7 +124,7 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
     kind: 'summary', original: draft.basics.summary ?? '', facts: '', targetTitle: title,
     experienceMonths: months, jdText: context.jdText, jobTerms: context.jobTerms,
     evidence: [draft.basics.headline, context.evidence].filter(Boolean).join('\n').slice(0, 4000),
-  });
+  }, true);
   const duration = !months ? '' : months < 12 ? months + ' months' : Math.floor(months / 12) + ' years';
   const allowed = numericClaims([...evidence, draft.basics.summary, duration].join('\n'));
   if (result.text && numericClaims(result.text).some(value => !allowed.includes(value))) {
@@ -131,5 +133,5 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
   if ('notice' in result && typeof result.notice === 'string') warnings.push(result.notice);
   if (result.error) warnings.push('Kept the original summary. ' + result.error);
   progress('Checking job keywords and resume details…');
-  return { draft, clear: () => Checkpoint.deleteOne({ _id: id }).exec() };
+  return { draft, discovered, clear: () => Checkpoint.deleteOne({ _id: id }).exec() };
 }

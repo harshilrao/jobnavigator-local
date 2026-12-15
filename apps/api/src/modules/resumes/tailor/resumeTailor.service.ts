@@ -447,7 +447,7 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   }
 
   const requiredHints = [...reportedRequiredSkills, ...(stages.analyze?.requiredKeywords ?? [])];
-  const jobKeywords = findJobKeywords(job.jdText, [
+  let jobKeywords = findJobKeywords(job.jdText, [
     ...job.derivedSkills,
     ...reportedKeywords,
     ...requiredHints,
@@ -456,7 +456,7 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     ...workingResume.skills.map(skill => skill.name),
     ...[...workingResume.experience, ...workingResume.projects].flatMap(entry => entry.technologies),
   ]);
-  const priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
+  let priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
   if (!config) {
     stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText);
     for (const item of stages.keywordCoverage.keywords) item.priority = priorities.get(item.keyword);
@@ -467,10 +467,14 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     workingResume.education = normalizeResumeEducation(workingResume.education);
     const weights = { Critical: 0, High: 1, Medium: 2, Low: 3 };
     const terms = [...jobKeywords].sort((a, b) => weights[priorities.get(a)!] - weights[priorities.get(b)!]);
-    const { draft, clear } = await autoTailor({
+    const { draft, discovered, clear } = await autoTailor({
       ownerId, scope: JSON.stringify(input), source: workingResume, description: job.jdText,
       title: job.jobId ? job.jobTitle : undefined, terms, config, warnings, progress,
     });
+    if (discovered.length) {
+      jobKeywords = findJobKeywords(job.jdText, [...jobKeywords, ...discovered]);
+      priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
+    }
     const response = await finish(draft, 0);
     await clear().catch(() => undefined); // TTL also expires abandoned runs.
     return response;

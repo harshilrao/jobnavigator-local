@@ -87,8 +87,11 @@ describe('Resume templates', () => {
     const html = buildHtml(template, {
       ...sampleResume,
       basics: { ...sampleResume.basics, summary: 'I bring Salesforce experience. I earned a diploma.' },
-      skills: ['LWC', 'lwc', 'Lightning Web Components', 'Agile', ' agile ', 'Git', 'Batch Apex',
-        'Profiles', 'permission sets', 'IAM', 'Kubernetes fundamentals', 'JavaScript', 'Salesforce APIs', 'Node.js'].map(name => ({ name, category: 'Imported skills' })),
+      skills: [
+        { name: 'LWC', category: 'Platform engineering' }, { name: 'lwc' }, { name: 'Lightning Web Components' },
+        { name: 'Agile', category: 'Delivery process' }, { name: ' agile ' },
+        { name: 'Batch Apex', category: 'Platform engineering' },
+      ],
       experience: [{
         ...sampleResume.experience[0], description: 'Built reports. Maintained existing integrations.',
         highlights: ['Built&#x20;reports.', 'Built reports.'],
@@ -96,16 +99,7 @@ describe('Resume templates', () => {
     });
     expect(html.match(/Built reports\./g)).toHaveLength(1);
     expect(html).toContain('Maintained existing integrations.');
-    const groups = [
-      'Salesforce Development:</strong> LWC, Batch Apex',
-      'Cloud and Infrastructure:</strong> Kubernetes fundamentals',
-      'Identity and Access Management:</strong> permission sets, IAM',
-      'Programming Languages:</strong> JavaScript',
-      'Backend Frameworks and Runtimes:</strong> Node.js',
-      'APIs and Web Technology:</strong> Salesforce APIs',
-      'Version Control and Collaboration:</strong> Git',
-      'Development Practices:</strong> Agile',
-    ];
+    const groups = ['Platform engineering:</strong> LWC, Batch Apex', 'Delivery process:</strong> Agile'];
     groups.forEach((group, index) => expect(html.indexOf(group)).toBeGreaterThan(index ? html.indexOf(groups[index - 1]) : -1));
     expect(html).toContain('I bring Salesforce experience. I earned a diploma.');
     expect(html).not.toContain('#x20;');
@@ -510,7 +504,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
         ...result.canonicalResume,
         basics: { ...result.canonicalResume.basics, name: 'Morgan A. Chen' },
         experience: result.originalCanonicalResume.experience.map(role => ({ ...role, description: 'Built&#x20;dashboards for the support team.' })),
-        skills: [...result.canonicalResume.skills, { name: 'LWC' }, { name: 'lwc' }],
+        skills: [...result.canonicalResume.skills, { name: 'LWC', category: 'Platform engineering' }, { name: 'lwc' }],
       },
       confirmedCorrections: [{ field: 'basics.name', before: 'Morgan Chen', after: 'Morgan A. Chen' }],
     });
@@ -528,7 +522,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(value).toContain('Software Developer, Northline & Co.');
     expect(value).toContain(sampleResume.experience[0].highlights[0]);
     expect(value.match(/Built dashboards for the support team\./g)).toHaveLength(1);
-    expect(value).toContain('Salesforce Development: LWC');
+    expect(value).toContain('Platform engineering: LWC');
     expect(value).not.toContain('#x20;');
     expect(value).not.toContain(corrected);
     if (existsSync(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath())) {
@@ -586,11 +580,12 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
 
   it('resumes completed AI steps after interruption and saves one unapproved draft with the source intact', async () => {
     const base = await Resume.create({ ownerId, name: 'Original', isBase: true, template: 'Standard', jsonData: sampleResume });
-    const payload = { baseResumeId: base.id, jdText: 'PostgreSQL is required. Build dashboards using TypeScript.', autoTailor: true };
+    const payload = { baseResumeId: base.id, jdText: 'PostgreSQL is required. Build dashboards using TypeScript. Monitor with ZynPlot.', autoTailor: true };
     expect((await request('/api/resumes/tailor/async', { ...payload, editorOnly: true })).status).toBe(400);
     const launch = async () => (await (await request('/api/resumes/tailor/async', payload)).json()).runId;
     const bullet = 'Developed TypeScript dashboards for the support team.';
     replies.push(
+      { groups: { 'Storage systems': ['PostgreSQL'], Languages: ['TypeScript'] }, postingSkills: ['ZynPlot', 'InventedTool'] },
       { lines: ['Improved sales by 85%.'] }, { lines: [bullet] },
       { lines: ['Created a searchable dashboard.', 'Added filters to weekly service reports.'] },
       { lines: ['Completed an accessible data visualization capstone.'] },
@@ -609,7 +604,11 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const { canonicalResume, originalCanonicalResume, generatedDocumentId, changes } = finished.result;
     expect(canonicalResume.basics.summary).toBe(text);
     expect(canonicalResume.experience[0].highlights).toEqual([bullet]);
-    expect(canonicalResume.skills[0]).toMatchObject({ name: 'PostgreSQL', category: 'Databases and Query Languages' });
+    expect(canonicalResume.skills[0]).toMatchObject({ name: 'PostgreSQL', category: 'Storage systems' });
+    const terms = finished.result.stages?.keywordCoverage?.keywords.map(item => item.keyword);
+    expect(terms).toContain('ZynPlot');
+    expect(terms).not.toContain('InventedTool');
+    expect(canonicalResume.skills).toHaveLength(2);
     expect(changes.map(change => change.section)).toEqual(expect.arrayContaining(['summary', 'skills', 'projects', 'education', 'experience']));
     expect(originalCanonicalResume.experience[0].highlights).toEqual(sampleResume.experience[0].highlights);
     const stored = await GeneratedDocument.findById(generatedDocumentId).select('+sourceFacts').lean();
@@ -621,7 +620,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
   it('preserves original text after malformed entry replies and invented summary metrics', async () => {
     const jsonData = { ...sampleResume, projects: [], education: [] };
     const base = await Resume.create({ ownerId, name: 'Fallback', isBase: true, template: 'Standard', jsonData });
-    replies.push({}, {}, { text: 'Built TypeScript dashboards and cut response times by 80%.' });
+    replies.push({ groups: { Development: ['TypeScript', 'PostgreSQL'] } }, {}, {}, { text: 'Built TypeScript dashboards and cut response times by 80%.' });
     const response = await request('/api/resumes/tailor/async', {
       baseResumeId: base.id, jdText: 'Build TypeScript dashboards.', autoTailor: true,
     });

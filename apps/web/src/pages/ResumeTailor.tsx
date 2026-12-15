@@ -532,7 +532,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                   </div>
                 )}
                 {reviewSection === 'skills' && state.draft && state.generatedDocId && (
-                  <ResumeSkillCategorization draft={state.draft} documentId={state.generatedDocId}
+                  <ResumeSkillCategorization jdText={job?.description} draft={state.draft} documentId={state.generatedDocId}
                     disabled={state.loading} onApply={applyWordingUpdate} />
                 )}
                 {state.draft && state.generatedDocId && (writingSection || reviewSection === 'skills') && (

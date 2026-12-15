@@ -1116,6 +1116,7 @@ export async function suggestResumeSectionEdit(id: string, input: {
   targetTitle?: string;
   experienceMonths?: number;
   experienceAction?: 'generate' | 'humanize';
+  selectedKeywords?: string[];
   writingSection?: 'summary' | 'skills' | 'projects' | 'education';
   role?: string;
   previousSuggestions?: string[];
@@ -1135,10 +1136,16 @@ export async function suggestResumeSectionEdit(id: string, input: {
   return { text: data.text, notice: typeof data.notice === 'string' ? data.notice : undefined };
 }
 
-export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal) {
+export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal,
+  draftSkills: CanonicalResume['skills'] = [], jdText?: string | null) {
+  const context = {
+    description: jdText?.slice(0, 8000) ?? '',
+    existing: draftSkills.flatMap(({ name, category }) => category && name.length <= 160 && category.length <= 80
+      ? [{ name, category }] : []).slice(0, 160),
+  };
   return fetchJson<{ skills: Array<{ name: string; category?: string | null }> }>(
     `/api/resumes/generated/${encodeURIComponent(id)}/skill-categories`,
-    { method: 'POST', body: JSON.stringify({ skills }), signal }, getAuthToken(),
+    { method: 'POST', body: JSON.stringify({ skills, context }), signal }, getAuthToken(),
   );
 }
 

@@ -129,8 +129,8 @@ it('copies the explicit skills list and keeps tool usage under its original entr
     { name: 'Kubernetes fundamentals', category: 'Cloud' },
     { name: 'AWS (EC2, S3)', category: 'Cloud' },
     { name: 'Git', category: 'Tools' },
-    { name: 'Swift (Beginner)', category: 'Programming Languages' },
-    { name: 'Rust (Intermediate)', category: 'Programming Languages' },
+    { name: 'Swift (Beginner)', category: undefined },
+    { name: 'Rust (Intermediate)', category: undefined },
   ]);
   expect(resume.experience[0].technologies).toEqual(['Docker']);
   expect(sourceResumeFacts(parsed, 'Work Experience\nNorthline | Developer\nTechnologies: Docker').skills).toEqual([]);

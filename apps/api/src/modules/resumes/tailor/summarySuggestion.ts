@@ -1,4 +1,4 @@
-import { containsJobKeyword, resumeText } from '@jobnavigator/shared';
+import { containsJobKeyword, findJobKeywords, resumeText } from '@jobnavigator/shared';
 import { selectSummarySentences } from './sourceResumeFacts';
 
 interface SummaryRequest {
@@ -10,6 +10,8 @@ interface SummaryRequest {
   facts: string;
   experienceMonths?: number;
   keyword?: string;
+  selectedKeywords?: string[];
+  automatic?: boolean;
   original: string;
   previousSuggestions?: string[];
 }
@@ -50,7 +52,11 @@ export async function suggestJobSummary(
   const seen = new Set([original, ...previousSuggestions].map(key));
   const relevant = (value: string) => !terms.length || terms.some(term => containsJobKeyword(value, term))
     || Boolean(keyword && containsJobKeyword(value, keyword));
-  const matchesSelection = (value: string) => !keyword || containsJobKeyword(value, keyword);
+  const selections = input.selectedKeywords?.length ? input.selectedKeywords : keyword ? [keyword] : [];
+  const matchesSelection = (value: string) => selections.every(term => containsJobKeyword(value, term));
+  const supported = (term: string) => containsJobKeyword(input.evidence, term, true)
+    || Boolean(targetTitle && containsJobKeyword(targetTitle, term));
+  const minimum = Math.min(5, focus.length);
   let best: { text: string; notice: string; rank: number } | undefined;
   let retry = '';
   let previousAttempt = '';
@@ -72,6 +78,12 @@ export async function suggestJobSummary(
       error = 'The model repeated an existing summary. Try a different opening or choose a job keyword.';
       continue;
     }
+    if (input.automatic && (findJobKeywords(full, terms).some(term => !supported(term))
+      || /\b(?:i|my|me|myself)\b/i.test(full) || objective.test(full))) {
+      missed = full;
+      retry = 'Use only the technologies and tasks in evidence. Remove first person and generic self-praise. Include ' + focus.slice(0, 5).join(', ');
+      continue;
+    }
     if (!relevant(full)) {
       missed = full;
       retry = 'Rewrite for the posted role. Use these exact priority terms naturally: ' + focus.slice(0, 5).join(', ')
@@ -80,7 +92,7 @@ export async function suggestJobSummary(
     }
 
     // Never truncate mid-sentence or lose the only term tying the draft to this job.
-    const short = selectSummarySentences(full, keyword ? [keyword] : terms, 65);
+    const short = selectSummarySentences(full, selections.length ? selections : terms, 65);
     const concise = short && !seen.has(key(short)) && relevant(short)
       && (!matchesSelection(full) || matchesSelection(short));
     const text = concise ? short : full;
@@ -89,9 +101,13 @@ export async function suggestJobSummary(
     const opening = sentences[0]?.segment ?? '';
     const count = text.split(/\s+/).length;
     const covered = focus.filter(term => containsJobKeyword(text, term)).length;
-    const minimum = Math.min(5, focus.length);
+    if (input.automatic && covered < Math.min(3, minimum)) {
+      missed = full;
+      retry = 'Describe actual contributions using these terms from the resume: ' + focus.slice(0, 5).join(', ');
+      continue;
+    }
     const notes: string[] = [];
-    if (!selected) notes.push('Include the selected keyword “' + keyword + '”.');
+    if (!selected) notes.push('Include the selected keywords ' + selections.filter(term => !containsJobKeyword(text, term)).join(', ') + '.');
     if (objective.test(text)) notes.push('Replace career goals and clichés with specific contributions.');
     if (!concise || count > 65) notes.push('Please shorten the summary to 65 words or fewer.');
     if (targetTitle) {
@@ -106,6 +122,11 @@ export async function suggestJobSummary(
     retry = 'Revise previousAttempt. ' + notes.join(' ');
   }
   if (best) return { text: best.text, notice: best.notice };
+  if (missed && input.automatic) {
+    const text = recoverSummary({ ...input, original: '' }, '');
+    if (!text || text.split(/\s+/).length < 8) return { error: 'Review the summary for this job.' };
+    return { text, notice: 'The AI missed relevant work. This version uses lines from your resume. Review it before approval.' };
+  }
   if (missed) {
     const text = recoverSummary(input, missed);
     return {

@@ -187,3 +187,28 @@ it('keeps an explicitly selected AJAX term available without asking for evidence
   expect(result.text).toContain('AJAX');
   expect(result).not.toHaveProperty('error');
 });
+
+it('rejects posting-only database claims and recovers front-end work after two bad replies', async () => {
+  const unsupported = 'Web Developer integrating SQL Server, Microsoft Access and Oracle databases with corporate websites.';
+  draft.mockResolvedValue({ text: unsupported });
+  const result = await suggestResumeSectionEdit('owner', {
+    ...webSummary, targetTitle: 'Web Developer', experienceMonths: 35,
+    jdText: webSummary.jdText + ' Oracle and Microsoft Access. Troubleshoot websites.',
+  }, true);
+  const prompt = JSON.parse(draft.mock.calls[0][0][1].content);
+  expect(prompt.focus).toEqual(expect.arrayContaining(['HTML', 'CSS', 'JavaScript', 'Testing']));
+  expect(JSON.stringify(prompt)).not.toMatch(/SQL Server|Oracle|Microsoft Access/);
+  expect(draft).toHaveBeenCalledTimes(2);
+  expect(result.text).toContain('Web Developer');
+  expect(result.text).toContain('Shopify');
+  expect(result.text).not.toMatch(/SQL Server|Oracle|Microsoft Access/);
+});
+
+it('asks for every manually selected term when one is missing', async () => {
+  draft.mockResolvedValueOnce({ text: 'Developed a site using CSS.' }).mockResolvedValueOnce({ text: webAnswer });
+  const selectedKeywords = ['CSS', 'JavaScript', 'HTML'];
+  const result = await suggestResumeSectionEdit('owner', { ...webSummary, selectedKeywords });
+  expect(result.text).toBe(webAnswer);
+  expect(JSON.parse(draft.mock.calls[0][0][1].content).focus.slice(0, 3)).toEqual(selectedKeywords);
+  expect(draft).toHaveBeenCalledTimes(2);
+});

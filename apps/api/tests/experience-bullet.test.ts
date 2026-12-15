@@ -58,3 +58,12 @@ it.each([
   expect(model.mock.calls[0][0][0].content).toContain(instruction);
   expect(model).toHaveBeenCalledTimes(1);
 });
+
+it('retries a partial keyword match and returns a single sentence with every selected term', async () => {
+  reply('Styled checkout pages using CSS.');
+  reply('Built checkout pages with HTML, CSS and JavaScript.');
+  expect(await generate({ selectedKeywords: ['CSS', 'HTML', 'JavaScript'] })).toEqual({
+    text: 'Built checkout pages with HTML, CSS and JavaScript.',
+  });
+  expect(model).toHaveBeenCalledTimes(2);
+});

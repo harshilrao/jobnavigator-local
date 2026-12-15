@@ -28,7 +28,7 @@ export interface JobKeywordCoverage {
 export type JobKeywordPriority = 'Critical' | 'High' | 'Medium' | 'Low';
 
 const skillNames = [
-  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Microsoft Access', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
+  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
   'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
   'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
   'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
@@ -44,7 +44,7 @@ const skillNames = [
 ];
 
 export const responsibilityTerms = [
-  ['Web development', 'develop websites', 'developed websites', 'web programming'],
+  ['Web development', 'web developer', 'front-end developer', 'front-end development', 'develop websites', 'developed websites', 'web programming'],
   ['Website maintenance', 'maintain websites', 'maintain and modify websites', 'maintained websites', 'maintaining websites'],
   ['Troubleshooting', 'troubleshoot', 'troubleshot', 'debugging'],
   ['Performance optimization', 'website performance', 'site performance', 'technical performance', 'performance tuning'],
@@ -62,6 +62,7 @@ export const responsibilityTerms = [
 
 const equivalents = [
   ...responsibilityTerms,
+  ['Microsoft Access', 'Microsoft Access Database'],
   ['AWS', 'Amazon Web Services'],
   ['ETL', 'extract transform load'],
   ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
@@ -138,10 +139,28 @@ export function containsJobKeyword(text: string, keyword: string, requireEvidenc
   return hasKeyword(key(text), keyword, requireEvidence);
 }
 
+// Structured posting lists can introduce terminology outside the synonym index.
+export function postingSkillLists(description: string) {
+  const lists: { label: string; names: string[] }[] = [];
+  for (const line of description.split(/[\r\n;]/)) {
+    const match = /^\s*[-•*]?\s*([^:]{1,60}):\s*(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const label = match[1].trim();
+    if (!label || /^(?:job |work |office )?(?:locations?|addresses?|salary|pay|benefits|compensation|responsibilities|contact|hours|schedule|dates?|type|title|company|department|employment type|apply|about us)\b/i.test(label)) continue;
+    const values = match[2].replace(/\.$/, '');
+    if (/https?:|@|[.!?]\s/.test(values)) continue;
+    const names = values.split(/[,|•·]|\s+(?:and|or)\s+/i).map(name => name.trim())
+      .filter(name => name && name.length <= 80 && name.split(/\s+/).length <= 4 && /\p{L}/u.test(name));
+    const generic = /^(?:(?:required|preferred|technical|core|desired|key)\s+)?(?:skills?|tools?|technologies|requirements?|qualifications?|experience|stack)$|^(?:required|preferred|nice to have|must have|optional)$/i.test(label);
+    if (names.length && (generic || names.length >= 2)) lists.push({ label: generic ? '' : label, names });
+  }
+  return lists;
+}
+
 export function findJobKeywords(description: string, hints: string[] = []): string[] {
   const descriptionKey = key(description);
   const detected = keywords.filter(keyword => hasKeyword(descriptionKey, keyword.label)).map(keyword => keyword.label);
-  for (const hint of hints) {
+  for (const hint of [...hints, ...postingSkillLists(description).flatMap(list => list.names)]) {
     const trimmed = hint.trim();
     const hintKey = key(trimmed);
     if (!trimmed || trimmed.length > 80 || ambiguousHints.has(hintKey)) continue;

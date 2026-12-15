@@ -20,6 +20,7 @@ export const resumeSectionEditSchema = z.object({
   previousSuggestions: z.array(text(5000).min(1)).max(3).optional(),
   hint: text(500).optional(),
   keyword: text(100).optional(),
+  selectedKeywords: z.array(text(100).min(1)).max(8).optional(),
   jdText: text(6000).optional(),
   jobTerms: z.array(text(80)).max(100).optional(),
 });
@@ -28,7 +29,7 @@ const statements = (value: string) => resumeText(value).split(/(?<=[.!?])\s+|\r?
   .map(part => part.trim().replace(/^[-*•]\s+/, '')).filter(Boolean);
 const wordingKey = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[.!?,;:\s]+/g, ' ').trim();
 
-export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<typeof resumeSectionEditSchema>) {
+export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<typeof resumeSectionEditSchema>, automatic = false) {
   if (input.kind === 'bullet' && input.experienceAction) {
     return suggestExperienceBullet(ownerId, { ...input, experienceAction: input.experienceAction });
   }
@@ -39,9 +40,12 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
   if (!targetedSummary && input.keyword && !containsJobKeyword(evidence, input.keyword, true)) {
     return { error: `The selected field and its supporting details don’t show how you used ${input.keyword}. Choose a field that documents it or describe how you used it.` };
   }
-  const { terms, focus } = targetedSummary
+  const { terms, focus: ranked } = targetedSummary
     ? summaryFocus(input.jdText!, input.jobTerms, input.keyword, input.evidence)
     : { terms: [], focus: [] };
+  const preferred = input.selectedKeywords?.length ? input.selectedKeywords : input.keyword ? [input.keyword] : [];
+  const focus = automatic ? ranked.filter(term => containsJobKeyword(input.evidence, term, true))
+    : [...new Set([...preferred, ...ranked])].slice(0, 12);
   const months = targetedSummary && input.experienceMonths;
   const duration = months ? (months < 12 ? months + (months === 1 ? ' month' : ' months')
     : (months % 12 ? 'over ' : '') + Math.floor(months / 12) + (months < 24 ? ' year' : ' years')) : undefined;
@@ -58,7 +62,8 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
         'Open with the targetTitle or the role in the posting. Connect it to the latest draft headline and transferable experience. Past employers and titles are history. Do not claim prior tenure in a new role.',
         'Use duration for total professional experience only. Without it, omit tenure. Never use the posting’s minimum as the applicant’s experience.',
         'Next, describe a concrete contribution using relevant tools. Close with the practical effect on users, quality, reliability or another priority of this role.',
-        'Use 5–8 distinct relevant terms from focus naturally when available, including the selected keyword. Connect skills to responsibilities. Avoid keyword lists.',
+        'Use 5–8 distinct relevant terms from focus naturally when available, including every term in selectedKeywords. Connect skills to responsibilities. Avoid keyword lists.',
+        automatic ? 'Use only the applicant’s actual work and tools in evidence. The target title is a goal. Never turn posting requirements into past work. Include specific tools and a concrete example from the most relevant entry.' : '',
         'Use the current draft and notes. Do not invent employers, qualifications, accomplishments or metrics. Never describe listed skills as things the applicant hopes to learn. If mentioning location, use the current location only. Omit contact details.',
         'Avoid first person, career objectives, aspirations and clichés such as interested in, seeking, eager to learn, passionate about, dynamic professional, proven track record, results-driven and highly motivated.',
         input.experienceAction === 'humanize' ? 'Rewrite the original in natural, direct language. Keep its meaning, numbers and technologies. Do not introduce new claims.' : '',
@@ -78,11 +83,11 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
       ]).join(' '),
     },
     { role: 'user', content: JSON.stringify({
-      ...input, duration, previousAttempt, jobTerms: undefined, focus: targetedSummary ? focus : undefined,
+      ...input, jdText: automatic ? undefined : input.jdText, duration, previousAttempt, jobTerms: undefined, focus: targetedSummary ? focus : undefined,
       evidence: input.facts && !targetedSummary ? '' : input.evidence,
     }) },
   ], config, { schema: z.object({ text: text(5000).min(1).nullable() }), temperature: previous.size ? 0.5 : 0.2, maxTokens: input.kind === 'section' ? 1500 : 500 });
-  if (targetedSummary) return suggestJobSummary({ ...input, terms, focus, duration }, draft);
+  if (targetedSummary) return suggestJobSummary({ ...input, terms, focus, duration, automatic }, draft);
 
   const newBullet = input.kind === 'bullet' && !input.original && existing.size > 0;
   const withoutRepeatedStatements = (value: string) => statements(value).filter(part => !existing.has(wordingKey(part))).join(' ');

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -162,7 +163,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   const skills = overlay('Skills');
   fireEvent.click(skills.getByRole('button', { name: 'Auto categorize skills' }));
   const applyCategories = await skills.findByRole('button', { name: 'Apply categories' });
-  expect(categorize).toHaveBeenCalledWith('draft', ['TypeScript', 'SQL'], expect.anything());
+  expect(categorize).toHaveBeenCalledWith('draft', ['TypeScript', 'SQL'], expect.anything(), expect.any(Array), 'Build dashboards with TypeScript.');
   expect(previewText()).not.toContain('Data and Query Languages');
   fireEvent.click(applyCategories);
   expect(previewText()).toContain('Data and Query Languages: SQL');
@@ -339,9 +340,88 @@ it('generates from a keyword, humanizes edits, and protects newer draft changes'
   rerender(<ResumeAutoSuggestions {...props} section="summary" draft={{ ...draft, basics: { name: 'Morgan', summary: 'Newer edits.' } }} />);
   expect(screen.queryByText('Apply to resume')).toBeNull();
   expect(onApply).not.toHaveBeenCalled();
+  vi.spyOn(api, 'suggestResumeSkillCategories').mockResolvedValue({ skills: [{ name: 'JavaScript', category: 'Scripting' }] });
   rerender(<ResumeAutoSuggestions key="skills" {...props} section="skills" />);
   click('JavaScript');
+  await waitFor(() => expect(onApply).toHaveBeenCalledTimes(2));
+  const added = onApply.mock.calls[0][0](draft).draft;
+  expect(onApply.mock.calls[1][0](added).draft.skills).toEqual([{ name: 'JavaScript', category: 'Scripting' }]);
+  const replaced = { ...draft, skills: [{ name: 'JavaScript', category: 'User group' }] };
+  expect(onApply.mock.calls[1][0](replaced).draft).toBe(replaced);
+});
+
+it('selects multiple terms before generation and adds separate skill names only after approval', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan' }, projects: [], experience: [], skills: [], education: [], languages: [], certifications: [],
+  };
+  const suggest = vi.spyOn(api, 'suggestResumeSectionEdit').mockResolvedValue({ text: 'Built storefronts with HTML and CSS.' });
+  const onApply = vi.fn();
+  render(<ResumeAutoSuggestions draft={draft} keywordAction={null} section="skills" documentId="draft"
+    jdText="Interface design: HTML, CSS" jobTerms={['HTML', 'CSS']} disabled={false} onApply={onApply} />);
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  fireEvent.click(screen.getByLabelText('Select multiple keywords'));
+  click('HTML');
+  click('CSS');
+  expect(suggest).not.toHaveBeenCalled();
+  click('Generate example');
   await screen.findByLabelText('Example sentence');
-  click('Add skill');
-  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'JavaScript' }]);
+  click('Humanize');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add skills' }).closest('fieldset')?.disabled).toBe(false));
+  expect(suggest).toHaveBeenCalledTimes(2);
+  for (const [, input] of suggest.mock.calls) expect(input.selectedKeywords).toEqual(['HTML', 'CSS']);
+  expect(onApply).not.toHaveBeenCalled();
+  click('Add skills');
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'HTML', category: 'Interface design' }, { name: 'CSS', category: 'Interface design' }]);
+});
+
+it('adds AJAX directly to the existing Front-End group, coverage and preview, hiding stale category results', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const { ResumeSkillCategorization } = await import('@/components/ResumeSkillCategorization');
+  const { ResumeKeywordGuide } = await import('@/components/ResumeKeywordGuide');
+  const { renderDocumentTemplate } = await import('@jobnavigator/shared');
+  const suggest = vi.spyOn(api, 'suggestResumeSectionEdit');
+  vi.spyOn(api, 'suggestResumeSkillCategories').mockResolvedValue({ skills: [{ name: 'HTML', category: 'Web' }] });
+  function Skills() {
+    const [draft, setDraft] = useState<api.CanonicalResume>({
+      basics: { name: 'Morgan' }, projects: [], experience: [], education: [], languages: [], certifications: [],
+      skills: [{ name: 'HTML', category: 'Front-End' }],
+    });
+    const props = { draft, documentId: 'draft', disabled: false,
+      onApply: (update: (value: api.CanonicalResume) => { draft: api.CanonicalResume }) => setDraft(value => update(value).draft) };
+    const terms = ['HTML', 'AJAX', 'MySQL'];
+    return <>
+      <ResumeSkillCategorization {...props} />
+      <ResumeAutoSuggestions {...props} keywordAction={null} section="skills" jdText="Storefront: HTML, AJAX" jobTerms={terms} />
+      <ResumeKeywordGuide keywords={terms} draft={draft} />
+      <output>{renderDocumentTemplate('{{#each skillGroups}}{{category}}: {{join names ", "}}{{/each}}', '', { ...draft })}</output>
+    </>;
+  }
+  render(<Skills />);
+  fireEvent.click(screen.getByRole('button', { name: 'Auto categorize skills' }));
+  await screen.findByRole('button', { name: 'Apply categories' });
+  const list = (name: string) => screen.getByRole('list', { name: 'Technical Skills ' + name }).textContent;
+  expect(list('missing')).toContain('AJAX');
+  fireEvent.click(screen.getByRole('button', { name: 'AJAX' }));
+  expect(suggest).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Apply categories' })).toBeNull();
+  expect(list('missing')).toBe('MySQL');
+  expect(list('covered')).toContain('AJAX');
+  expect(screen.getByText('Front-End').nextElementSibling?.textContent).toBe('HTML, AJAX');
+  expect(document.querySelector('output')?.textContent).toContain('Front-End: HTML, AJAX');
+});
+
+it('keeps an unfamiliar skill in the draft when the model is offline', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan' }, projects: [], experience: [], skills: [], education: [], languages: [], certifications: [],
+  };
+  vi.spyOn(api, 'suggestResumeSkillCategories').mockRejectedValue(new Error('offline'));
+  const onApply = vi.fn();
+  render(<ResumeAutoSuggestions draft={draft} keywordAction={null} section="skills" documentId="draft"
+    jdText="Tools: NebulaKit" jobTerms={[]} disabled={false} onApply={onApply} />);
+  fireEvent.click(screen.getByRole('button', { name: 'NebulaKit' }));
+  await screen.findByText(/retry grouping/);
+  expect(onApply).toHaveBeenCalledTimes(1);
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'NebulaKit' }]);
 });
