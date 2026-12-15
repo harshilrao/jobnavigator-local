@@ -1,24 +1,23 @@
 import { expect, it } from 'vitest';
 import { categoryForNewSkill, groupResumeSkills } from '../src/resumePresentation';
+import { findJobKeywords } from '../src/resumeKeywords';
 
-it('uses the existing web resume headings without treating all languages as front-end skills', () => {
-  const skills = [
-    { name: 'JavaScript', category: 'Front-End' },
-    { name: 'MongoDB', category: 'Back-End and Database' },
-  ];
-  expect(categoryForNewSkill('AJAX', skills)).toBe('Front-End');
-  expect(categoryForNewSkill('MySQL', skills)).toBe('Back-End and Database');
-  expect(categoryForNewSkill('Java', skills)).toBe('Programming Languages');
+it('derives unfamiliar tools and categories from the posting and preserves matching resume headings', () => {
+  const description = 'Spatial workflows: FluxMap, GeoLoom\nTools: ArborFlow';
+  expect(findJobKeywords(description)).toEqual(expect.arrayContaining(['FluxMap', 'GeoLoom', 'ArborFlow']));
+  expect(categoryForNewSkill('GeoLoom', [], description)).toBe('Spatial workflows');
+  expect(categoryForNewSkill('GeoLoom', [{ name: 'FluxMap', category: 'Map design' }], description)).toBe('Map design');
+  expect(categoryForNewSkill('GeoLoom', [], 'Field systems: GeoLoom, ArborFlow')).toBe('Field systems');
+  expect(categoryForNewSkill('ArborFlow', [], description)).toBeUndefined();
 });
 
-it('assigns default categories to missing web posting terms without duplicate skills', () => {
-  const names = ['AJAX', 'ajax', 'Microsoft Access', 'SQL Server', 'Oracle', 'WordPress', 'Linux', 'Unix', 'IIS', 'Apache', 'Testing'];
-  expect(groupResumeSkills(names.map(name => ({ name })))).toEqual([
-    { category: 'Frontend Technologies', names: ['AJAX'] },
-    { category: 'Databases and Query Languages', names: ['Microsoft Access', 'SQL Server', 'Oracle'] },
-    { category: 'Content Management and E-commerce', names: ['WordPress'] },
-    { category: 'Operating Systems', names: ['Linux', 'Unix'] },
-    { category: 'Web Servers', names: ['IIS', 'Apache'] },
-    { category: 'Testing and debugging', names: ['Testing'] },
+it('leaves ungrouped names visible without assigning a fixed heading', () => {
+  expect(groupResumeSkills([{ name: 'AJAX' }, { name: 'ajax' }, { name: 'OtherTool', category: 'My toolkit' }])).toEqual([
+    { category: '', names: ['AJAX'] },
+    { category: 'My toolkit', names: ['OtherTool'] },
   ]);
+});
+
+it('ignores location and compensation lists in posting metadata', () => {
+  expect(findJobKeywords('Location: Toronto, Canada\nBenefits: Dental, Vision\nTools: GeoLoom')).toEqual(['GeoLoom']);
 });

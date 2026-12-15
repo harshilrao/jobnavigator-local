@@ -1,7 +1,7 @@
 import { useKeywordSelection } from './useKeywordSelection';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { categoryForNewSkill, containsJobKeyword } from '@jobnavigator/shared';
-import { suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
+import { suggestResumeSkillCategories, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import { draftSummaryContext, experienceMonths } from './draftSummary';
 import { editTargets, type EditTarget, type WordingUpdate } from './editTargets';
 import { sectionKeywords } from './sectionKeywords';
@@ -43,6 +43,8 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
   const [targetId, setTargetId] = useState('');
   const [result, setResult] = useState<Suggestion>();
   const selection = useKeywordSelection(section === 'skills');
+  const [grouping, setGrouping] = useState(0);
+  const [groupingError, setGroupingError] = useState('');
   const [lastAdded, setLastAdded] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -61,15 +63,35 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
 
   function addSkills(names: string[]) {
     if (!names.length || disabled || busy) return;
+    const additions = names.map(name => ({ name, category: categoryForNewSkill(name, draft.skills, jdText ?? '') }));
     onApply(latest => {
       const skills = [...latest.skills];
-      for (const name of names) {
-        if (skills.some(item => containsJobKeyword(item.name, name, true))) continue;
-        skills.push({ name, category: categoryForNewSkill(name, skills) });
+      for (const item of additions) {
+        if (!skills.some(skill => containsJobKeyword(skill.name, item.name, true))) skills.push(item);
       }
       if (skills.length === latest.skills.length) return { draft: latest };
       return { draft: { ...latest, skills }, replaces: ['skills'] };
     });
+    // Add immediately. A late response may only label the exact objects inserted here.
+    const pending = additions.filter(item => !item.category);
+    if (pending.length) {
+      setGrouping(count => count + 1);
+      setGroupingError('');
+      void suggestResumeSkillCategories(documentId, pending.map(item => item.name), undefined, draft.skills, jdText)
+        .then(response => {
+          const categories = new Map(response.skills.map(item => [item.name, item.category]));
+          onApply(latest => {
+            const skills = latest.skills.map(skill => {
+              const category = categories.get(skill.name);
+              return category && !skill.category && pending.some(item => item === skill) ? { ...skill, category } : skill;
+            });
+            return skills.some((item, index) => item !== latest.skills[index])
+              ? { draft: { ...latest, skills }, replaces: ['skills'] } : { draft: latest };
+          });
+        })
+        .catch(() => setGroupingError('Skills added. Use Auto categorize skills to retry grouping.'))
+        .finally(() => setGrouping(count => count - 1));
+    }
     setLastAdded(names);
     setResult(undefined);
     setError('');
@@ -154,6 +176,8 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
     {skill && recentSkills.length > 0 && <p role="status" className="text-sm">
       Added to Technical Skills · {recentSkills.join(', ')}
     </p>}
+    {grouping > 0 && <p role="status" className="text-sm">Grouping new skills…</p>}
+    {groupingError && <p role="status" className="text-sm">{groupingError}</p>}
     {busy && <p role="status">Writing…</p>}
     {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
     {stale && <p role="status">The entry changed. Generate a fresh suggestion.</p>}

@@ -163,7 +163,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   const skills = overlay('Skills');
   fireEvent.click(skills.getByRole('button', { name: 'Auto categorize skills' }));
   const applyCategories = await skills.findByRole('button', { name: 'Apply categories' });
-  expect(categorize).toHaveBeenCalledWith('draft', ['TypeScript', 'SQL'], expect.anything());
+  expect(categorize).toHaveBeenCalledWith('draft', ['TypeScript', 'SQL'], expect.anything(), expect.any(Array), 'Build dashboards with TypeScript.');
   expect(previewText()).not.toContain('Data and Query Languages');
   fireEvent.click(applyCategories);
   expect(previewText()).toContain('Data and Query Languages: SQL');
@@ -340,9 +340,14 @@ it('generates from a keyword, humanizes edits, and protects newer draft changes'
   rerender(<ResumeAutoSuggestions {...props} section="summary" draft={{ ...draft, basics: { name: 'Morgan', summary: 'Newer edits.' } }} />);
   expect(screen.queryByText('Apply to resume')).toBeNull();
   expect(onApply).not.toHaveBeenCalled();
+  vi.spyOn(api, 'suggestResumeSkillCategories').mockResolvedValue({ skills: [{ name: 'JavaScript', category: 'Scripting' }] });
   rerender(<ResumeAutoSuggestions key="skills" {...props} section="skills" />);
   click('JavaScript');
-  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'JavaScript', category: 'Programming Languages' }]);
+  await waitFor(() => expect(onApply).toHaveBeenCalledTimes(2));
+  const added = onApply.mock.calls[0][0](draft).draft;
+  expect(onApply.mock.calls[1][0](added).draft.skills).toEqual([{ name: 'JavaScript', category: 'Scripting' }]);
+  const replaced = { ...draft, skills: [{ name: 'JavaScript', category: 'User group' }] };
+  expect(onApply.mock.calls[1][0](replaced).draft).toBe(replaced);
 });
 
 it('selects multiple terms before generation and adds separate skill names only after approval', async () => {
@@ -353,7 +358,7 @@ it('selects multiple terms before generation and adds separate skill names only 
   const suggest = vi.spyOn(api, 'suggestResumeSectionEdit').mockResolvedValue({ text: 'Built storefronts with HTML and CSS.' });
   const onApply = vi.fn();
   render(<ResumeAutoSuggestions draft={draft} keywordAction={null} section="skills" documentId="draft"
-    jdText="Use HTML and CSS" jobTerms={['HTML', 'CSS']} disabled={false} onApply={onApply} />);
+    jdText="Interface design: HTML, CSS" jobTerms={['HTML', 'CSS']} disabled={false} onApply={onApply} />);
   const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
   fireEvent.click(screen.getByLabelText('Select multiple keywords'));
   click('HTML');
@@ -367,7 +372,7 @@ it('selects multiple terms before generation and adds separate skill names only 
   for (const [, input] of suggest.mock.calls) expect(input.selectedKeywords).toEqual(['HTML', 'CSS']);
   expect(onApply).not.toHaveBeenCalled();
   click('Add skills');
-  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'HTML', category: 'Frontend Technologies' }, { name: 'CSS', category: 'Frontend Technologies' }]);
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'HTML', category: 'Interface design' }, { name: 'CSS', category: 'Interface design' }]);
 });
 
 it('adds AJAX directly to the existing Front-End group, coverage and preview, hiding stale category results', async () => {
@@ -387,7 +392,7 @@ it('adds AJAX directly to the existing Front-End group, coverage and preview, hi
     const terms = ['HTML', 'AJAX', 'MySQL'];
     return <>
       <ResumeSkillCategorization {...props} />
-      <ResumeAutoSuggestions {...props} keywordAction={null} section="skills" jobTerms={terms} />
+      <ResumeAutoSuggestions {...props} keywordAction={null} section="skills" jdText="Storefront: HTML, AJAX" jobTerms={terms} />
       <ResumeKeywordGuide keywords={terms} draft={draft} />
       <output>{renderDocumentTemplate('{{#each skillGroups}}{{category}}: {{join names ", "}}{{/each}}', '', { ...draft })}</output>
     </>;
@@ -404,4 +409,19 @@ it('adds AJAX directly to the existing Front-End group, coverage and preview, hi
   expect(list('covered')).toContain('AJAX');
   expect(screen.getByText('Front-End').nextElementSibling?.textContent).toBe('HTML, AJAX');
   expect(document.querySelector('output')?.textContent).toContain('Front-End: HTML, AJAX');
+});
+
+it('keeps an unfamiliar skill in the draft when the model is offline', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan' }, projects: [], experience: [], skills: [], education: [], languages: [], certifications: [],
+  };
+  vi.spyOn(api, 'suggestResumeSkillCategories').mockRejectedValue(new Error('offline'));
+  const onApply = vi.fn();
+  render(<ResumeAutoSuggestions draft={draft} keywordAction={null} section="skills" documentId="draft"
+    jdText="Tools: NebulaKit" jobTerms={[]} disabled={false} onApply={onApply} />);
+  fireEvent.click(screen.getByRole('button', { name: 'NebulaKit' }));
+  await screen.findByText(/retry grouping/);
+  expect(onApply).toHaveBeenCalledTimes(1);
+  expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'NebulaKit' }]);
 });

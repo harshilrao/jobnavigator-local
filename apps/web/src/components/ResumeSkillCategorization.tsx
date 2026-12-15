@@ -6,7 +6,8 @@ import type { WordingUpdate } from './editTargets';
 
 const skillNames = (skills: CanonicalResume['skills']) => uniqueResumeSkills(skills).map(skill => skill.name);
 
-export function ResumeSkillCategorization({ draft, documentId, disabled, onApply }: {
+export function ResumeSkillCategorization({ draft, documentId, disabled, onApply, jdText }: {
+  jdText?: string | null;
   draft: CanonicalResume;
   documentId: string;
   disabled: boolean;
@@ -17,7 +18,8 @@ export function ResumeSkillCategorization({ draft, documentId, disabled, onApply
   const [error, setError] = useState('');
   const [result, setResult] = useState<{ source: string; skills: CanonicalResume['skills'] }>();
   const names = skillNames(draft.skills);
-  const stale = result && result.source !== JSON.stringify(names);
+  const source = JSON.stringify(draft.skills);
+  const stale = result && result.source !== source;
   useEffect(() => () => request.current?.abort(), []);
 
   const generate = async () => {
@@ -27,10 +29,10 @@ export function ResumeSkillCategorization({ draft, documentId, disabled, onApply
     setBusy(true);
     setError('');
     try {
-      const { skills } = await suggestResumeSkillCategories(documentId, names, controller.signal);
+      const { skills } = await suggestResumeSkillCategories(documentId, names, controller.signal, draft.skills, jdText);
       if (controller.signal.aborted) return;
       const categories = new Map(skills.map(skill => [skill.name, resumeSkillCategory(skill.category)]));
-      setResult({ source: JSON.stringify(names), skills: uniqueResumeSkills(draft.skills).map(skill => ({
+      setResult({ source, skills: uniqueResumeSkills(draft.skills).map(skill => ({
         ...skill, category: categories.get(skill.name) || skill.category,
       })) });
     } catch (err) {
@@ -56,7 +58,7 @@ export function ResumeSkillCategorization({ draft, documentId, disabled, onApply
         <button type="button" disabled={disabled || busy} className="rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50"
           onClick={() => {
             onApply(current => {
-              if (result.source !== JSON.stringify(skillNames(current.skills))) return { draft: current };
+              if (result.source !== JSON.stringify(current.skills)) return { draft: current };
               const categories = new Map(result.skills.map(skill => [skill.name, skill.category]));
               const skills = uniqueResumeSkills(current.skills).map(skill => ({ ...skill, category: categories.get(skill.name) ?? skill.category }));
               return { draft: { ...current, skills }, replaces: ['skills'] };

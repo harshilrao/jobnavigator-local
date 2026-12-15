@@ -58,7 +58,7 @@ router.post('/generated/:id/skill-categories', (async (_req, res) => {
       res.status(404).json({ error: 'Resume draft not found.' });
       return;
     }
-    res.json({ skills: await suggestResumeSkillCategories(ownerId, input.data.skills) });
+    res.json({ skills: await suggestResumeSkillCategories(ownerId, input.data.skills, input.data.context) });
   } catch (error) {
     const status = error instanceof ModelReplyError ? 422 : error instanceof LLMError ? 503 : 502;
     res.status(status).json({ error: 'Could not categorize skills. Try again or review your current categories.' });

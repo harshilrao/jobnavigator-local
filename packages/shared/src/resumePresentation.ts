@@ -1,4 +1,4 @@
-import { containsJobKeyword, jobKeywordSpellings } from './resumeKeywords';
+import { containsJobKeyword, jobKeywordSpellings, postingSkillLists } from './resumeKeywords';
 
 export function resumeText(value?: string | null): string {
   return (value ?? '').replace(/(?:&amp;|&)#(?:x20|32);|&nbsp;|\u00a0/gi, ' ').replace(/[ \t]+/g, ' ').trim();
@@ -96,41 +96,21 @@ export function resumeSkillCategory(value?: string | null): string {
   const category = resumeText(value);
   return /^(?:general|other(?: skills)?|skills|technical skills|imported skills|uncategorized)$/i.test(category) ? '' : category;
 }
-const skillCategories = [
-  { label: 'Salesforce Development', matches: /^(?:lwc|lightning web components(?: \(lwc\))?|apex|batch apex|apex test classes|soql|salesforce|visualforce)$/i },
-  { label: 'Salesforce Security and Administration', matches: /^salesforce (?:profiles?|permission sets?|record types?|multi[- ]currency|sharing rules?|field.level security|administration)$/i },
-  { label: 'Cloud and Infrastructure', matches: /^(?:aws|amazon web services|aws (?:iam|s3|lambda|vpc|dynamodb)|azure|google cloud(?: platform)?|gcp|docker|kubernetes|k8s)$/i },
-  { label: 'Identity and Access Management', matches: /^(?:iam|identity and access management|permission sets?)$/i },
-  { label: 'Programming Languages', matches: /^(?:javascript|typescript|java|python|go|golang|c(?:\+\+|#)?|ruby|rust|swift|kotlin|php|dart)$/i },
-  { label: 'Databases and Query Languages', matches: /^(?:sql|sql server|microsoft sql server|microsoft access|oracle|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb)$/i },
-  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|ajax|jquery|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
-  { label: 'Operating Systems', matches: /^(?:linux|unix|macos|mac os x|windows)$/i },
-  { label: 'Web Servers', matches: /^(?:apache|apache web server|iis|iis server|nginx)$/i },
-  { label: 'Content Management and E-commerce', matches: /^(?:wordpress|shopify)$/i },
-  { label: 'Backend Frameworks and Runtimes', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|spring(?: boot)?|django|flask|fastapi)$/i },
-  { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml)$/i },
-  { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|pull requests?)$/i },
-  { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|ci\/cd|salesforce deployments?)$/i },
-  { label: 'Testing and debugging', matches: /^(?:testing|debugging|unit testing|regression testing|quality assurance|selenium|playwright|cypress|jest)$/i },
-];
-function defaultCategory(name: string) {
-  const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
-  return skillCategories.find(({ matches }) => matches.test(technology))?.label;
-}
-
-// Respect custom headings such as "Front-End" when adding a related skill.
-export function categoryForNewSkill(name: string, skills: ResumeSkill[]) {
-  const category = defaultCategory(name);
-  if (!category) return undefined;
-  const aliases: Record<string, RegExp> = {
-    'Frontend Technologies': /^front[ -]?end(?: technologies| development)?$/i,
-    'Databases and Query Languages': /\bdatabases?\b/i,
-    'Programming Languages': /^programming languages?$/i,
-    'Testing and debugging': /\b(?:testing|qa)\b/i,
-  };
-  const existing = skills.map(skill => resumeSkillCategory(skill.category)).find(label =>
-    label.toLowerCase() === category.toLowerCase() || aliases[category]?.test(label));
-  return existing || category;
+// Infer a heading from this posting only when the list gives a clear grouping.
+export function categoryForNewSkill(name: string, skills: ResumeSkill[], description = '') {
+  const key = (term: string) => comparison(jobKeywordSpellings(term)[0]);
+  for (const { label, names } of postingSkillLists(description)) {
+    if (!names.some(term => key(term) === key(name))) continue;
+    const headings = skills.map(skill => resumeSkillCategory(skill.category)).filter(Boolean);
+    const exact = headings.find(heading => comparison(heading) === comparison(label));
+    if (exact) return exact;
+    if (!label) continue;
+    const peers = new Set(skills.filter(skill => names.some(term => key(term) === key(skill.name)))
+      .map(skill => resumeSkillCategory(skill.category)).filter(Boolean));
+    if (peers.size === 1) return [...peers][0];
+    if (!peers.size) return resumeSkillCategory(label) || undefined;
+  }
+  return undefined;
 }
 
 export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
@@ -140,7 +120,7 @@ export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
     const key = comparison(jobKeywordSpellings(name)[0]);
     if (!key || seen.has(key)) return [];
     seen.add(key);
-    const category = resumeSkillCategory(skill.category) || defaultCategory(name);
+    const category = resumeSkillCategory(skill.category) || undefined;
     return [{ ...skill, name, category }];
   });
 }
