@@ -7,7 +7,7 @@ export class ResumeIntegrityError extends Error {
   }
 }
 
-export function validateResume(value: unknown, source?: CanonicalResume) {
+export function validateResume(value: unknown, source?: CanonicalResume, options?: { allowMissingDraftName: boolean }) {
   const critical: string[] = [];
   const warnings: string[] = [];
   const result = CanonicalResumeSchema.safeParse(value);
@@ -16,7 +16,7 @@ export function validateResume(value: unknown, source?: CanonicalResume) {
   }
   const resume = result.data;
   const normalize = (text?: string | null) => (text ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
-  if (!resume.basics.name.trim()) critical.push('Enter the candidate’s full name.');
+  if (!options?.allowMissingDraftName && !resume.basics.name.trim()) critical.push('Enter the candidate’s full name.');
   if (source) {
     for (const field of ['name', 'headline', 'email', 'phone', 'location', 'linkedin', 'github', 'website'] as const) {
       if (source.basics[field] && normalize(resume.basics[field]) !== normalize(source.basics[field])) {

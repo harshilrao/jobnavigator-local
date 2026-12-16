@@ -465,3 +465,39 @@ it('shows live checks only for Auto Tailor and routes final findings to the edit
   expect(screen.queryByText(/Add an email address/)).toBeNull();
   expect(api.tailorResumeAsync).toHaveBeenCalledTimes(1);
 });
+
+it('starts with no uploads and lets the applicant confirm skills and add the first role', async () => {
+  const draft: api.CanonicalResume = {
+    basics: { name: '', summary: 'Targeting the designer role.' }, experience: [], projects: [],
+    skills: [], education: [], certifications: [], languages: [],
+  };
+  const template = { id: 'template', ownerId: 'owner', name: 'Standard', isDefault: true, isSystem: true,
+    createdAt: '', updatedAt: '', htmlTemplate: '<main>{{basics.summary}}</main>', cssTemplate: '' };
+  vi.spyOn(api, 'getJob').mockResolvedValue({ id: 'job', title: 'Designer', description: 'Tools: GeoLoom' } as api.JobView);
+  vi.spyOn(api, 'getDocuments').mockResolvedValue([]);
+  vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
+  vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
+  vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
+  vi.spyOn(api, 'getTailorResult').mockResolvedValue({ status: 'completed', runId: 'run', result: {
+    canonicalResume: draft, originalCanonicalResume: draft, htmlPreview: '', warnings: [], generatedDocumentId: 'draft', changes: [],
+    suggestedJobSkills: [{ name: 'GeoLoom', category: 'Mapping' }],
+  } });
+  render(<MemoryRouter initialEntries={['/jobs/job/tailor']}>
+    <Routes><Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} /></Routes>
+  </MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'AI Auto Tailor' }));
+  const skill = await screen.findByRole('button', { name: 'GeoLoom' });
+  expect(api.tailorResumeAsync).toHaveBeenCalledWith(expect.objectContaining({ baseResumeId: 'persona', autoTailor: true }));
+  expect(skill.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(skill);
+  expect(skill.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Work experience' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add work experience' }));
+  fireEvent.change(screen.getByLabelText('Employer'), { target: { value: 'Northline' } });
+  expect((screen.getByLabelText('Employer') as HTMLInputElement).value).toBe('Northline');
+  fireEvent.click(screen.getByRole('button', { name: 'Add work experience' }));
+  expect((screen.getByLabelText('Employer') as HTMLInputElement).value).toBe('');
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove role' }));
+  expect((screen.getByLabelText('Employer') as HTMLInputElement).value).toBe('Northline');
+});

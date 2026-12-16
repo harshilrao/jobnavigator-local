@@ -60,6 +60,7 @@ export interface GeneratedDocumentView {
 }
 
 export interface TailoredResumeResponse {
+  suggestedJobSkills?: Array<{ name: string; category?: string }>;
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
   originalText?: string;

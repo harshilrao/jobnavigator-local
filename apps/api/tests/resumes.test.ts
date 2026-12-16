@@ -635,4 +635,36 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(finished.watch?.checked).toContain('Experience 1 · original retained');
     expect(warnings.join(' ')).toContain('new number');
   });
+
+  it('starts from the posting for an empty profile and approves only after a name is supplied', async () => {
+    const jdText = 'Map Designer. Build terrain maps using GeoLoom. Three years required.';
+    const run = '/api/resumes/tailor/async';
+    expect((await request(run, { baseResumeId: 'job-description', jdText, editorOnly: true })).status).toBe(400);
+    replies.push({ title: 'Map Designer', goals: ['Build terrain maps', 'invent a degree'],
+      skills: [{ name: 'GeoLoom', category: 'Mapping' }, { name: 'ImaginaryTool', category: 'Other' }] });
+    const launched = await request(run, { baseResumeId: 'persona', autoTailor: true, jdText });
+    const done = await poll((await launched.json()).runId);
+    expect(done.error).toBeUndefined();
+    const { canonicalResume: draft, generatedDocumentId, suggestedJobSkills } = done.result;
+    expect(draft.basics.summary).toContain('build terrain maps');
+    expect(draft.basics.summary).not.toContain('degree');
+    expect(draft.basics.headline).toBe('Map Designer');
+    expect(suggestedJobSkills).toEqual([{ name: 'GeoLoom', category: 'Mapping' }]);
+    expect(draft).toMatchObject({ skills: [], experience: [], education: [], projects: [] });
+    expect(done.watch?.findings.some(item => item.section === 'contact')).toBe(true);
+    const approve = '/api/resumes/generated/' + generatedDocumentId + '/approve';
+    expect((await request(approve, { canonicalResume: draft })).status).toBe(422);
+    draft.basics.name = 'Morgan Chen';
+    draft.basics.email = 'm@example.com';
+    draft.skills = suggestedJobSkills!;
+    expect((await request(approve, { canonicalResume: draft })).status).toBe(200);
+  });
+
+  it('uses posting terms without a base resume if the model returns unusable JSON', async () => {
+    const launched = await request('/api/resumes/tailor/async', { autoTailor: true, jdText: 'Tools: ArborFlow, GeoLoom' });
+    const done = await poll((await launched.json()).runId);
+    expect(done.error).toBeUndefined();
+    expect(done.result.canonicalResume.basics.summary).toContain('ArborFlow');
+    expect(done.result.warnings.join(' ')).toContain('AI extraction was unavailable');
+  });
 });

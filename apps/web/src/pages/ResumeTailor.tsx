@@ -26,7 +26,7 @@ import { DiffViewer } from '../components/DiffViewer';
 import { TemplateSelector } from '../components/TemplateSelector';
 import { DocumentPreview, TemplatePreviewSideBySide } from '../components/TemplatePreview';
 import { RevisionHistory } from '../components/RevisionHistory';
-import { ExperienceEditor } from '../components/ExperienceEditor';
+import { blankRole, ExperienceEditor } from '../components/ExperienceEditor';
 import { ResumeEditor } from '../components/ResumeEditor';
 import type { WordingUpdate } from '../components/editTargets';
 import { ResumeAutoSuggestions } from '../components/ResumeAutoSuggestions';
@@ -145,7 +145,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const keywordAction = useRef<(term: string) => void>(null);
   const editor = useRef<HTMLDivElement>(null);
   const { reviewSection } = state;
-  const reviewSections = getResumeReviewSections(state.draft);
+  const reviewSections = getResumeReviewSections(state.draft, !!state.tailoredResponse?.suggestedJobSkills);
   const writingSection = reviewSection !== 'experience' && isWritingSection(reviewSection) ? reviewSection : undefined;
   const sectionChanges = (state.tailoredResponse?.changes ?? []).flatMap((change, index) =>
     change.section === reviewSection ? [{ change, index }] : []);
@@ -163,7 +163,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         setDocuments(resumes);
         setTemplates(layouts);
         setState(previous => ({
-          ...previous, resumeId: selected?.id, templateId: template?.id,
+          ...previous, resumeId: selected?.id ?? (resumes.length ? undefined : 'persona'), templateId: template?.id,
           error: template ? null : 'No resume templates available.',
         }));
       })
@@ -209,6 +209,8 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   }, [reviewedResume, state.templateHtml, state.templateCss, state.step, originalHtml, reviewKeywords, reviewSection, highlight]);
 
   const runKey = ['auto-tailor', getCurrentUser()?.id, jobId, state.resumeId, state.templateId].join(':');
+  const profileSource = state.resumeId === 'persona' || state.resumeId === 'job-description';
+  const starter = state.tailoredResponse?.suggestedJobSkills;
   const canStart = !!(state.resumeId && state.templateId && job?.description?.trim() && !state.loading);
   const openEditor = async (automatic: boolean) => {
     if (!state.resumeId || !state.templateId) {
@@ -416,7 +418,9 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     }
   }
   const comparison = state.templateHtml && state.originalResume && reviewedResume && <>
-    {state.selectedRevision && <button className={button} onClick={() => setState(prev => ({ ...prev, selectedRevision: undefined }))}>Compare with original resume</button>}
+    {state.selectedRevision && <button className={button} onClick={() => setState(prev => ({
+      ...prev, selectedRevision: undefined, activeTab: starter ? 'changes' : prev.activeTab,
+    }))}>{starter ? 'Return to draft' : 'Compare with original resume'}</button>}
     <TemplatePreviewSideBySide originalResume={state.selectedRevision?.canonicalResume ?? state.originalResume}
       uploadedResume={state.selectedRevision?.canonicalResume ? undefined : state.uploadedResume}
       tailoredResume={reviewedResume} htmlTemplate={state.templateHtml} cssTemplate={state.templateCss ?? ''}
@@ -444,7 +448,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
           }}>Start over</button>
           {reviewSection || state.activeTab !== 'changes'
             ? <button className={primary} onClick={() => selectSection(null)}>Review &amp; finish</button>
-            : <button className={primary} disabled={state.loading} onClick={handleApprove}>
+            : <button className={primary} disabled={state.loading || (profileSource && !reviewedResume?.basics.name.trim())} onClick={handleApprove}>
               {state.loading ? 'Saving…' : corrections.length ? 'Approve corrected resume' : 'Approve resume'}
             </button>}
         </div>}
@@ -455,15 +459,18 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         <div className="grid gap-4 lg:grid-cols-2">
           <section className={panel + ' space-y-4'}>
             <h2 className="text-lg font-semibold">Choose your resume</h2>
-            {documents.length ? <label className="grid gap-1.5 text-sm font-medium">Base resume
+            <label className="grid gap-1.5 text-sm font-medium">Base resume
               <select className={control} value={state.resumeId ?? ''} onChange={event => {
                 const resumeId = event.target.value;
                 setState(prev => ({ ...prev, resumeId }));
               }}>
                 <option disabled value="">Select an uploaded resume</option>
+                <option value="persona">My profile or job description if empty</option>
+                <option value="job-description">Job description only</option>
                 {documents.map(doc => <option key={doc.id} value={doc.id}>{doc.originalFilename}</option>)}
               </select>
-            </label> : <p>No processed resume yet. <Link to="/documents" className="underline">Upload a resume</Link></p>}
+            </label>
+            {!documents.length && <p className={muted}>No upload needed. Start from the job description or <Link to="/documents" className="underline">upload a resume</Link>.</p>}
             <div className="space-y-1.5">
               <p className="text-sm font-medium">Template</p>
               <TemplateSelector templates={templates} selectedId={state.templateId} onSelect={templateId => setState(prev => ({ ...prev, templateId }))} />
@@ -474,8 +481,8 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                 {sessionStorage.getItem(runKey) ? 'Resume AI Auto Tailor' : 'AI Auto Tailor'}
               </button>
               <p className={muted}>Watch each section take shape, then scan the draft for errors before approving.</p>
-              <button className={button + ' w-full'} disabled={!canStart} onClick={() => void openEditor(false)}>Open resume editor</button>
-              <p className={muted}>Choose your own edits. AI reads the file on first use.</p>
+              {!profileSource && <><button className={button + ' w-full'} disabled={!canStart} onClick={() => void openEditor(false)}>Open resume editor</button>
+              <p className={muted}>Choose your own edits. AI reads the file on first use.</p></>}
             </div>
           </section>
           <section className={panel + ' space-y-3'}>
@@ -497,7 +504,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       </section>}
       {state.step === 'preview' && state.tailoredResponse && renderedHtml && <>
         <div className="flex flex-wrap items-center gap-2">
-          {(['changes', 'preview', 'revisions'] as const).map(tab => tab === 'revisions' && !history ? null :
+          {(['changes', 'preview', 'revisions'] as const).map(tab => (tab === 'revisions' && !history) || (starter && tab === 'preview' && !state.selectedRevision) ? null :
             <button key={tab} disabled={state.loading} aria-pressed={state.activeTab === tab}
               className={button + ' aria-pressed:border-indigo-500 aria-pressed:text-indigo-700 dark:aria-pressed:text-indigo-300'}
               onClick={() => setState(prev => ({ ...prev, activeTab: tab, reviewSection: tab === 'changes' ? prev.reviewSection ?? 'summary' : prev.reviewSection }))}>
@@ -510,6 +517,28 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         </div>
         {state.activeTab === 'preview' && <section className={panel + ' space-y-3'}>{comparison}</section>}
         {state.activeTab === 'revisions' && history}
+        {starter && state.draft && state.activeTab === 'changes' && <section className={panel + ' space-y-3'}>
+          <h2 className="font-semibold">Job description draft</h2>
+          <p className={muted}>Add your details and select only skills you have used. The posting supplies the target role and career objective.</p>
+          {!state.draft.basics.name.trim() && <p className="text-sm font-medium">Enter your name in Contact details to enable approval.</p>}
+          <div className="flex flex-wrap gap-2">
+            <button className={button} onClick={() => selectSection('contact')}>Contact details</button>
+            <button className={button} onClick={() => selectSection('experience')}>Work experience</button>
+            <button className={button} onClick={() => selectSection('projects')}>Projects</button>
+            <button className={button} onClick={() => selectSection('education')}>Education</button>
+          </div>
+          {starter.length > 0 && <fieldset disabled={state.loading} className="flex flex-wrap gap-2">
+            <legend className="mb-2 text-sm font-medium">Select your skills from the posting</legend>
+            {starter.map(skill => {
+              const selected = state.draft?.skills.some(item => item.name.toLowerCase() === skill.name.toLowerCase());
+              return <button key={skill.name} aria-pressed={selected} className={button + ' aria-pressed:bg-indigo-700 aria-pressed:text-white'}
+                onClick={() => applyWordingUpdate(draft => ({
+                  draft: { ...draft, skills: selected ? draft.skills.filter(item => item.name.toLowerCase() !== skill.name.toLowerCase())
+                    : uniqueResumeSkills([...draft.skills, skill]) }, replaces: ['skills'],
+                }))}>{skill.name}</button>;
+            })}
+          </fieldset>}
+        </section>}
         {state.autoTailor && state.draft && <AutoResumeWatcher draft={state.draft} terms={reviewKeywords} edit={selectSection} />}
         <div hidden={state.activeTab !== 'changes'} className="space-y-4">{reviewSection ? <>
           <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -521,8 +550,13 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               </label>
               {reviewSection === 'summary' && <p className={muted}>Aim for three sentences and 45–65 words. Lead with the target role, then describe your work and its impact.</p>}
               <div ref={editor} key={reviewSection} className="space-y-3">
-                {reviewSection === 'experience' && state.draft && state.generatedDocId && (
-                  <ExperienceEditor keywordAction={keywordAction} resume={state.draft} documentId={state.generatedDocId} keywords={reviewKeywords}
+                {reviewSection === 'experience' && starter && state.draft && !state.draft.experience.length && (
+                  <button className={button} disabled={state.loading} onClick={() => applyWordingUpdate(draft => ({
+                    draft: { ...draft, experience: [blankRole()] },
+                  }))}>Add work experience</button>
+                )}
+                {reviewSection === 'experience' && !!state.draft?.experience.length && state.generatedDocId && (
+                  <ExperienceEditor key={state.draft.experience.length} allowRoleChanges={!!starter} keywordAction={keywordAction} resume={state.draft} documentId={state.generatedDocId} keywords={reviewKeywords}
                     jdText={job?.description} disabled={state.loading}
                     onChange={draft => applyWordingUpdate(previous => manualEdit(previous, draft, 'experience'))} />
                 )}
@@ -581,7 +615,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         </> : <div className="mx-auto max-w-4xl space-y-3">
           {state.autoTailor && <section className={panel}>
             <h2 className="font-semibold">AI Auto Tailor · Review your draft</h2>
-            <p className={muted}>Use Compare to see changes alongside your source. Check the suggested wording before approving.</p>
+            {!starter && <p className={muted}>Use Compare to see changes alongside your source. Check the suggested wording before approving.</p>}
             <details className="mt-3">
               <summary className="cursor-pointer font-medium">Check keyword coverage</summary>
               <ResumeKeywordGuide jdText={job?.description} keywords={reviewKeywords} draft={reviewedResume} education={job?.derivedEducation} />
