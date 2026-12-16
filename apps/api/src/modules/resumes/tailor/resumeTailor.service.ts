@@ -1,3 +1,4 @@
+import { jobOnlyDraft } from './jobOnlyDraft';
 import { autoTailor } from './autoTailor';
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
@@ -89,9 +90,17 @@ interface TailorResumeInput {
   ownerId: string;
 }
 
-async function getBaseResumeContent(ownerId: string, baseResumeId: string) {
+async function getBaseResumeContent(ownerId: string, baseResumeId: string, automatic = false) {
+  if (automatic && baseResumeId === 'job-description') return { resume: { basics: { name: '' } }, name: 'Job description' };
   if (baseResumeId === 'persona') {
     const persona = await Persona.findOne({ ownerId }).lean();
+    if (automatic) {
+      const basics = persona?.resumeContent?.basics;
+      return { name: 'Profile', resume: { ...persona?.resumeContent, basics: {
+        ...basics, name: basics?.name || persona?.fullName || '', email: basics?.email || persona?.email || undefined,
+        phone: basics?.phone || persona?.phone,
+      } } };
+    }
     if (!persona?.resumeContent) throw new Error('Persona not found or has no resume content');
     return { resume: persona.resumeContent, name: 'Persona Base Resume' };
   }
@@ -366,7 +375,7 @@ const keywordInstructions = `Use job posting terminology only when equivalent to
 async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
   const [source, job, template, config] = await Promise.all([
-    getBaseResumeContent(ownerId, baseResumeId),
+    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor),
     getJobDescription(ownerId, input.jobId, input.jdText),
     input.templateId ? getResumeTemplate(ownerId, input.templateId) : getDefaultResumeTemplate(ownerId),
     input.editorOnly ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
@@ -413,7 +422,8 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     const parsed = parseResume(source.resume);
     if (parsed.success) parsedResume = sourceResumeFacts(parsed.data);
   }
-  if (!parsedResume?.basics.name.trim()) throw new Error('Could not identify the name on the base resume.');
+  const profile = input.autoTailor && (baseResumeId === 'job-description' || baseResumeId === 'persona');
+  if (!parsedResume || (!profile && !parsedResume.basics.name.trim())) throw new Error('Could not identify the name on the base resume.');
   const workingResume = {
     ...parsedResume,
     experience: parsedResume.experience.map(entry => resumeEntry(entry)),
@@ -463,6 +473,13 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     return saveDraft(workingResume, []);
   }
 
+  if (profile && !workingResume.basics.summary?.trim() && !workingResume.experience.length &&
+    !workingResume.skills.length && !workingResume.projects.length && !workingResume.education.length) {
+    const { draft, keywords, options } = await jobOnlyDraft(workingResume, job, jobKeywords, config, progress, warnings);
+    stages.keywordCoverage = auditJobKeywordCoverage(keywords, workingResume, draft);
+    const response = await saveDraft(draft, []);
+    return { ...response, suggestedJobSkills: options };
+  }
   if (input.autoTailor) {
     workingResume.education = normalizeResumeEducation(workingResume.education);
     const weights = { Critical: 0, High: 1, Medium: 2, Low: 3 };
@@ -558,7 +575,7 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
 
   async function finish(finalResume: CanonicalResume, blockedEdits: number) {
     stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, finalResume, source.originalText);
-    const validation = validateResume(finalResume, workingResume);
+    const validation = validateResume(finalResume, workingResume, { allowMissingDraftName: !!profile });
     if (validation.critical.length) throw new Error(validation.critical.join(' '));
     warnings.push(...validation.warnings);
     for (const entry of stages.keywordCoverage.keywords) entry.priority = priorities.get(entry.keyword);

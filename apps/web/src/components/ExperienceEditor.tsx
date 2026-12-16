@@ -6,7 +6,12 @@ import { sectionKeywords } from './sectionKeywords';
 import { Field } from './ResumeEditor';
 
 type Role = CanonicalResume['experience'][number];
+export const blankRole = (): Role => ({
+  title: '', company: '', startDate: '', current: false, description: '', technologies: [], highlights: [],
+});
+
 type Props = {
+  allowRoleChanges?: boolean;
   resume: CanonicalResume;
   keywordAction: Ref<(term: string) => void>;
   documentId: string;
@@ -20,8 +25,8 @@ const control = 'mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 tex
 const button = 'rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50';
 const heading = (role: Role) => Object.values(experienceHeading(role.title, role.company)).filter(Boolean).join(', ');
 
-export function ExperienceEditor({ keywordAction, resume, documentId, keywords, jdText, disabled, onChange }: Props) {
-  const [index, setIndex] = useState(0);
+export function ExperienceEditor({ allowRoleChanges, keywordAction, resume, documentId, keywords, jdText, disabled, onChange }: Props) {
+  const [index, setIndex] = useState(allowRoleChanges ? resume.experience.length - 1 : 0);
   const [position, setPosition] = useState(-1);
   const [text, setText] = useState('');
   const [suggestion, setSuggestion] = useState<{ keyword?: string; notes: string }>();
@@ -31,6 +36,7 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
   const request = useRef<AbortController>();
   useEffect(() => () => request.current?.abort(), []);
   const role = resume.experience[index];
+  const [expandNewRole] = useState(!role.company && !role.title);
   const original = role.highlights[position] ?? '';
   const { coverage, otherTools } = useMemo(() => sectionKeywords(jdText ?? '', keywords, resume),
     [resume, keywords, jdText]);
@@ -107,7 +113,18 @@ export function ExperienceEditor({ keywordAction, resume, documentId, keywords, 
         {resume.experience.map((item, at) => <option key={at} value={at}>{heading(item) || 'Role ' + (at + 1)}</option>)}
       </select>
     </label>
-    <details className="rounded-lg border p-3 dark:border-slate-700">
+    {allowRoleChanges && <div className="flex flex-wrap gap-2">
+      <button className={button} type="button" onClick={() => {
+        if (text !== original && !window.confirm('Discard the unapplied bullet?')) return;
+        onChange({ ...resume, experience: [...resume.experience, blankRole()] });
+      }}>Add work experience</button>
+      <button className={button} type="button" onClick={() => {
+        if (window.confirm('Remove this role and its bullets from the draft?')) {
+          onChange({ ...resume, experience: resume.experience.filter((_, at) => at !== index) });
+        }
+      }}>Remove role</button>
+    </div>}
+    <details open={expandNewRole || undefined} className="rounded-lg border p-3 dark:border-slate-700">
       <summary className="cursor-pointer text-sm font-medium">Role details</summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <Field label="Job title" value={role.title} onChange={title => update({ title })} />

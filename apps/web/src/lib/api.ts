@@ -881,6 +881,7 @@ export interface CanonicalCoverLetter {
 }
 
 export interface TailoredResumeResponse {
+  suggestedJobSkills?: Array<{ name: string; category?: string }>;
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
   originalText?: string;
@@ -1013,7 +1014,7 @@ export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetai
 export interface TailorResumeAsyncInput {
   editorOnly?: boolean;
   autoTailor?: boolean;
-  baseResumeId: string; // Resume ID or "persona"
+  baseResumeId: string; // Resume ID, "persona" or "job-description"
   jobId?: string;
   jdText?: string;
   templateId?: string;

@@ -519,13 +519,14 @@ router.get('/revisions/:resumeId', (async (_req, res) => {
 const tailorAsyncSchema = z.object({
   editorOnly: z.boolean().optional(),
   autoTailor: z.boolean().optional(),
-  baseResumeId: z.union([objectId, z.literal('persona')]),
+  baseResumeId: z.union([objectId, z.literal('persona'), z.literal('job-description')]).default('job-description'),
   jobId: objectId.optional(),
   jdText: z.string().trim().min(1).optional(),
   templateId: objectId.optional(),
   matchReportId: objectId.optional(),
   instructions: z.string().trim().max(4000).optional(),
 }).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' })
+  .refine(data => data.baseResumeId !== 'job-description' || data.autoTailor, { message: 'Choose a resume or use AI Auto Tailor.' })
   .refine(data => !(data.editorOnly && data.autoTailor), { message: 'Choose manual or automatic tailoring.' });
 
 router.post('/tailor/async', (async (_req, res) => {
