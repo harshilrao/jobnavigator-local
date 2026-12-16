@@ -263,7 +263,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     for (let attempt = 0; attempt < 100; attempt++) {
       const response = await request(`/api/resumes/tailor/result/${runId}`);
       expect(response.status).toBe(200);
-      const result: { status: string; error?: string; result: TailoredResumeResponse } = await response.json();
+      const result: { status: string; error?: string; watch?: import('@jobnavigator/shared').ResumeWatch; result: TailoredResumeResponse } = await response.json();
       if (result.status === 'completed' || result.status === 'failed') return result;
       await delay(30);
     }
@@ -599,6 +599,9 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const id = await launch();
     const finished = await poll(id);
     expect(finished.error).toBeUndefined();
+    expect(finished.watch?.checked).toEqual(['Contact details', 'Technical skills', 'Experience 1', 'Projects 1', 'Education 1', 'Professional summary']);
+    expect(finished.watch?.excerpt).toBe(text);
+    expect(finished.watch?.findings).toContainEqual(expect.objectContaining({ section: 'summary', level: 'review' }));
     expect(prompts.length).toBe(before + 1);
     expect(prompts.at(-1)).toContain(bullet);
     const { canonicalResume, originalCanonicalResume, generatedDocumentId, changes } = finished.result;
@@ -629,6 +632,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const { canonicalResume, originalCanonicalResume, warnings } = finished.result;
     expect(canonicalResume.experience).toEqual(originalCanonicalResume.experience);
     expect(canonicalResume.basics.summary).toBe(originalCanonicalResume.basics.summary);
+    expect(finished.watch?.checked).toContain('Experience 1 · original retained');
     expect(warnings.join(' ')).toContain('new number');
   });
 });

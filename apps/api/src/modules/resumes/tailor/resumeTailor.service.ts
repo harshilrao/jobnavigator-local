@@ -13,7 +13,7 @@ import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMConfig } from '../../ai/llm/llmClient';
 import {
-  normalizeResumeEducation, summaryFocus, auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
+  type ResumeWatch, normalizeResumeEducation, summaryFocus, auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
 import { isGroundedRewrite, summaryInstructions } from './resumeRewritePolicy';
@@ -363,7 +363,7 @@ function parseResume(data: unknown) {
 const rewriteInstructions = `Keep source roles, projects and their order. Copy employer names, role titles and project names exactly. Preserve distinct facts and documented metrics. ${summaryInstructions} Start bullets with concrete verbs. Explain what changed and how, using outcomes only where documented. Vary sentence structure. State every contribution once per entry. A description is optional and only provides context missing from the bullets. Leave it empty if it repeats an accomplishment. Each bullet must describe a different action, scope or outcome. A synonym or paraphrase of another line is a duplicate. Never fill space with a repeated claim or repeat a contribution verbatim across sections. Return only documented responsibilities, outcomes, qualifications and tools.`;
 const keywordInstructions = `Use job posting terminology only when equivalent to documented facts. Use supported keywords naturally where each mention adds distinct evidence. Avoid keyword stuffing and repeated wording. Treat unsupported mandatory terms as skill gaps.`;
 
-async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string) => void): Promise<TailoredResumeResponse> {
+async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
   const [source, job, template, config] = await Promise.all([
     getBaseResumeContent(ownerId, baseResumeId),
@@ -631,6 +631,13 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
   }
 }
 
+// Keep draft excerpts out of generic job-monitor metadata. The owner-checked
+// result route can read the snapshot until the background job expires.
+const watches = new WeakMap<object, ResumeWatch>();
+export function getResumeWatch(meta?: object) {
+  return meta && watches.get(meta);
+}
+
 /**
  * Launch background resume tailoring job
  * Returns runId immediately (202 pattern)
@@ -643,7 +650,10 @@ export async function launchTailorResume(input: TailorResumeInput): Promise<{ ru
     ownerId: input.ownerId,
     targetJobId: input.jobId,
     meta,
-    func: args => tailorResumeImpl(args, message => { meta.progress = message; }),
+    func: args => tailorResumeImpl(args, (message, watch) => {
+      meta.progress = message;
+      if (watch) watches.set(meta, watch);
+    }),
     funcArgs: { ...input },
   });
 }

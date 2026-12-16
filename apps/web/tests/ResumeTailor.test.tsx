@@ -97,6 +97,7 @@ it('opens the tailored draft, supports direct edits in any order and approves th
   expect(screen.getByRole('heading', { name: 'Keywords by resume section' })).toBeTruthy();
   expect(screen.getByRole('list', { name: 'Work Experience keyword suggestions' }).textContent).toContain('TypeScript');
   fireEvent.click(generate);
+  expect(screen.queryByText('Auto detect errors')).toBeNull();
   const overlay = (name: string) => within(screen.getByRole('region', { name }));
   const jump = (value: string) => fireEvent.change(screen.getByLabelText('Edit section'), { target: { value } });
   const highlight = () => fireEvent.click(screen.getByLabelText('Highlight edits and keywords'));
@@ -424,4 +425,43 @@ it('keeps an unfamiliar skill in the draft when the model is offline', async () 
   await screen.findByText(/retry grouping/);
   expect(onApply).toHaveBeenCalledTimes(1);
   expect(onApply.mock.calls[0][0](draft).draft.skills).toEqual([{ name: 'NebulaKit' }]);
+});
+
+it('shows live checks only for Auto Tailor and routes final findings to the editor without another generation', async () => {
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan', summary: 'Built dashboards.' }, experience: [], projects: [],
+    skills: [], education: [], certifications: [], languages: [],
+  };
+  const template = { id: 'template', ownerId: 'owner', name: 'Standard', isDefault: true, isSystem: true,
+    createdAt: '', updatedAt: '', htmlTemplate: '<main>{{basics.name}}</main>', cssTemplate: '' };
+  const wordType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  vi.spyOn(api, 'getJob').mockResolvedValue({ id: 'job', title: 'Developer', companyName: 'Westline', description: 'Build dashboards with TypeScript.' } as api.JobView);
+  vi.spyOn(api, 'getDocuments').mockResolvedValue([{
+    id: 'uploaded', ownerId: 'owner', originalFilename: 'resume.docx', mimeType: wordType,
+    documentType: 'resume', textExtractionStatus: 'complete', size: 100, checksum: '', createdAt: '',
+  }]);
+  vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
+  vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
+  vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
+  vi.spyOn(api, 'getTailorResult').mockResolvedValueOnce({
+    status: 'running', runId: 'run', watch: { checked: ['Technical skills'], findings: [], excerpt: 'New skill group' },
+  }).mockResolvedValue({ status: 'completed', runId: 'run', result: {
+    canonicalResume: draft, originalCanonicalResume: draft, htmlPreview: '', warnings: [], generatedDocumentId: 'draft', changes: [],
+  } });
+  render(
+    <MemoryRouter initialEntries={['/jobs/job/tailor?resume=uploaded']}>
+      <Routes><Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} /></Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'AI Auto Tailor' }));
+  expect(await screen.findByText(/New skill group/)).toBeTruthy();
+  const scan = await screen.findByRole('button', { name: 'Auto detect errors' }, { timeout: 3000 });
+  fireEvent.click(scan);
+  expect(screen.getByText(/Add an email address/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Contact details' }));
+  expect(screen.getByRole('region', { name: 'Contact details' })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'm@example.com' } });
+  fireEvent.click(scan);
+  expect(screen.queryByText(/Add an email address/)).toBeNull();
+  expect(api.tailorResumeAsync).toHaveBeenCalledTimes(1);
 });

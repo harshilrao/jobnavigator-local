@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import {
+  scanAutoResume, unfinishedWording, type ResumeWatch, type WatchSection,
   containsJobKeyword, experienceMonths, resumeContributionKey, summaryContext, uniqueResumeSkills,
 } from '@jobnavigator/shared';
 import { callLLMWithJson, ModelReplyError, type LLMConfig } from '../../ai/llm/llmClient';
@@ -28,11 +29,11 @@ type Options = {
   terms: string[];
   config: LLMConfig;
   warnings: string[];
-  progress: (message: string) => void;
+  progress: (message: string, watch?: ResumeWatch) => void;
 };
 
 export async function autoTailor({ ownerId, scope, source, description, title, terms, config, warnings, progress }: Options) {
-  const id = createHash('sha256').update(JSON.stringify([ownerId, scope, source, description, title, terms])).digest('hex');
+  const id = createHash('sha256').update(JSON.stringify(['watch-v1', ownerId, scope, source, description, title, terms])).digest('hex');
   const previous = await Checkpoint.findOne({ _id: id, expires: { $gt: new Date() } }).lean();
   async function step<T>(key: string, run: () => Promise<T>): Promise<T> {
     if (previous?.steps?.[key] !== undefined) return previous.steps[key] as T;
@@ -44,6 +45,15 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
   }
 
   const draft = structuredClone(source);
+  const watch: ResumeWatch = { checked: [], findings: [] };
+  function check(section: WatchSection, label: string, index?: number, excerpt?: string, before?: string) {
+    watch.checked.push(label);
+    watch.findings.push(...scanAutoResume(draft, terms, section, index));
+    watch.before = before?.slice(0, 320);
+    watch.excerpt = excerpt?.slice(0, 320);
+    progress('Checked ' + label, watch);
+  }
+  check('contact', 'Contact details');
   progress('Organizing skills for the posting…');
   const skills = uniqueResumeSkills(draft.skills);
   let discovered: string[] = [];
@@ -63,12 +73,18 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
   };
   draft.skills = skills.sort((a, b) => rank(a.name) - rank(b.name));
 
+  check('skills', 'Technical skills', undefined, draft.skills.map(skill => skill.name).join(', '));
+
   // One entry at a time keeps local inference small and prevents facts moving between employers.
   for (const section of ['experience', 'projects', 'education'] as const) {
     for (const [index, entry] of draft[section].entries()) {
       const hasDescription = 'description' in entry && Boolean(entry.description?.trim());
       const lines = [...(hasDescription ? [entry.description!] : []), ...entry.highlights];
-      if (!lines.length) continue;
+      const label = section[0].toUpperCase() + section.slice(1) + ' ' + (index + 1);
+      if (!lines.length) {
+        check(section, label, index);
+        continue;
+      }
       const name = 'company' in entry ? entry.title + ' at ' + entry.company :
         'degree' in entry ? entry.degree + ' at ' + entry.institution : entry.name;
       progress('Refining ' + section + ' · ' + (index + 1) + ' of ' + draft[section].length);
@@ -83,6 +99,7 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
               'Return JSON with a lines array. Keep the exact line count and order. Rewrite each line in natural English.',
               'Use specific action verbs, related tools and the actual outcome where known. Remove filler, first person, clichés and repetition.',
               'Use relevant focus terms naturally. Preserve numbers, negations and technical names. Never invent results, duties, employers or qualifications.',
+              'Never output placeholders, template instructions or unfinished text. Lead with actions instead of listing duties.',
               feedback,
             ].join(' ') },
             { role: 'user', content: JSON.stringify({ section, name, tools, lines, title, focus: context.focus, posting: context.jdText }) },
@@ -94,7 +111,7 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
           if (!result) return null;
           const proposed = result.lines.map(line => line.replace(/^[-*•]\s+/, ''));
           const valid = proposed.length === lines.length && new Set(proposed.map(resumeContributionKey)).size === lines.length
-            && proposed.every((line, i) => line.trim() && !/[\r\n]/.test(line)
+            && proposed.every((line, i) => line.trim() && !unfinishedWording.test(line) && !/[\r\n]/.test(line)
               && isFaithfulResumeEdit(lines[i], tools.join('\n'), line, undefined, terms)
               && terms.every(term => !containsJobKeyword(lines[i], term) || containsJobKeyword(line, term)));
           if (valid) return proposed;
@@ -103,11 +120,14 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
         return null;
       });
       if (!updated) {
+        check(section, label + ' · original retained', index, lines[0]);
         warnings.push('Kept the original wording for ' + name + '. Review its details.');
         continue;
       }
       if (hasDescription) entry.description = updated[0];
       entry.highlights = updated.slice(hasDescription ? 1 : 0);
+      const changed = updated.findIndex((line, i) => line !== lines[i]);
+      check(section, label, index, updated[Math.max(0, changed)], lines[changed]);
     }
   }
 
@@ -129,9 +149,14 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
   const allowed = numericClaims([...evidence, draft.basics.summary, duration].join('\n'));
   if (result.text && numericClaims(result.text).some(value => !allowed.includes(value))) {
     warnings.push('Kept your original summary because the suggestion introduced a new number. Review the summary before approval.');
+  } else if (result.text && unfinishedWording.test(result.text)) {
+    warnings.push('Kept your original summary because the suggestion contained unfinished text.');
   } else if (result.text) draft.basics.summary = result.text;
   if ('notice' in result && typeof result.notice === 'string') warnings.push(result.notice);
   if (result.error) warnings.push('Kept the original summary. ' + result.error);
-  progress('Checking job keywords and resume details…');
+  check('summary', 'Professional summary', undefined, draft.basics.summary ?? undefined,
+    draft.basics.summary !== source.basics.summary ? source.basics.summary ?? undefined : undefined);
+  watch.findings = scanAutoResume(draft, terms);
+  progress('Checking job keywords and resume details…', watch);
   return { draft, discovered, clear: () => Checkpoint.deleteOne({ _id: id }).exec() };
 }
