@@ -1,3 +1,4 @@
+import type { ResumeWatch } from '@jobnavigator/shared';
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
@@ -1045,6 +1046,7 @@ export interface CoverLetterAsyncResponse {
 }
 
 export interface JobResultResponse<T> {
+  watch?: ResumeWatch;
   progress?: string;
   status: 'pending' | 'running' | 'completed' | 'failed';
   runId: string;
@@ -1082,7 +1084,7 @@ export async function getCoverLetterResult(runId: string): Promise<JobResultResp
 export async function pollJobResult<T>(
   getResult: (runId: string) => Promise<JobResultResponse<T>>,
   runId: string,
-  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string, progress?: string) => void }
+  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string, progress?: string, watch?: ResumeWatch) => void }
 ): Promise<JobResultResponse<T>> {
   const intervalMs = options?.intervalMs ?? 2000;
   const timeoutMs = options?.timeoutMs ?? 600000; // 10 minutes default (Ollama multi-stage pipeline can take longer)
@@ -1090,7 +1092,7 @@ export async function pollJobResult<T>(
 
   while (Date.now() <= deadline) {
     const response = await getResult(runId);
-    options?.onProgress?.(response.status, response.progress);
+    options?.onProgress?.(response.status, response.progress, response.watch);
     if (response.status === 'completed' || response.status === 'failed') return response;
 
     await new Promise(resolve => setTimeout(resolve, intervalMs));

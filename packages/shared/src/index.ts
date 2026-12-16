@@ -139,3 +139,4 @@ export {
 export { reviewResumeFacts, type ResumeFactCorrection } from './resumeFactReview';
 export { summaryContext, summaryFocus } from './resumeSummaryFocus';
 export { experienceMonths } from './experienceMonths';
+export * from './resumeWatcher';

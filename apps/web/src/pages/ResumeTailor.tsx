@@ -1,6 +1,7 @@
 import { useTabReturn } from '@/layout/WorkspaceTabs';
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
+import { LiveResumeWatcher, AutoResumeWatcher } from '../components/AutoResumeWatcher';
+import { type ResumeWatch, reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
@@ -55,6 +56,7 @@ interface TailorState {
   autoTailor?: boolean;
   pollingRunId?: string;
   pollingProgress?: string;
+  watch?: ResumeWatch;
   // Revision history
   revisions?: ResumeRevisionView[];
   selectedRevision?: ResumeRevisionView;
@@ -216,7 +218,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     const uploadedResume = documents.find(doc => doc.id === state.resumeId);
     setHighlight(false);
 
-    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', autoTailor: automatic, pollingProgress: automatic ? 'Preparing AI Auto Tailor…' : 'Opening editor…' }));
+    setState(prev => ({ ...prev, loading: true, error: null, step: 'polling', autoTailor: automatic, watch: undefined, pollingProgress: automatic ? 'Preparing AI Auto Tailor…' : 'Opening editor…' }));
 
     try {
       const template = await getResumeTemplate(state.templateId);
@@ -234,8 +236,8 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       setState(prev => ({ ...prev, pollingRunId: runId }));
       const result = await pollJobResult(getTailorResult, runId, {
         intervalMs: 1000, timeoutMs: automatic ? 1800000 : 600000,
-        onProgress: (status, progress) => setState(prev => ({
-          ...prev,
+        onProgress: (status, progress, watch) => setState(prev => ({
+          ...prev, watch,
           pollingProgress: status === 'pending' ? 'Job queued…' : progress || 'Reading your resume…',
         })),
       });
@@ -405,7 +407,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const approved = state.step === 'approved';
   const selected = templates.find(t => t.id === state.templateId);
   const checks = [...(state.tailoredResponse?.warnings ?? [])];
-  if (reviewedResume) {
+  if (reviewedResume && !state.autoTailor) {
     const { basics } = reviewedResume;
     if (!basics.email?.trim() && !basics.phone?.trim()) checks.push('Add an email or phone number under Contact details.');
     if (!basics.summary?.trim()) checks.push('Consider adding a short summary of your most relevant work.');
@@ -471,7 +473,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               <button className={primary + ' w-full'} disabled={!canStart} onClick={() => void openEditor(true)}>
                 {sessionStorage.getItem(runKey) ? 'Resume AI Auto Tailor' : 'AI Auto Tailor'}
               </button>
-              <p className={muted}>Organize skills, refine work and project details, and write a job-specific summary. Review the draft before approving.</p>
+              <p className={muted}>Watch each section take shape, then scan the draft for errors before approving.</p>
               <button className={button + ' w-full'} disabled={!canStart} onClick={() => void openEditor(false)}>Open resume editor</button>
               <p className={muted}>Choose your own edits. AI reads the file on first use.</p>
             </div>
@@ -491,6 +493,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-4 border-indigo-100 border-t-indigo-700" />
         <h2 className="font-semibold">{state.pollingProgress}</h2>
         <p className={muted}>You can switch tabs. Return to this job to review your draft.</p>
+        {state.autoTailor && <LiveResumeWatcher watch={state.watch} />}
       </section>}
       {state.step === 'preview' && state.tailoredResponse && renderedHtml && <>
         <div className="flex flex-wrap items-center gap-2">
@@ -507,6 +510,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         </div>
         {state.activeTab === 'preview' && <section className={panel + ' space-y-3'}>{comparison}</section>}
         {state.activeTab === 'revisions' && history}
+        {state.autoTailor && state.draft && <AutoResumeWatcher draft={state.draft} terms={reviewKeywords} edit={selectSection} />}
         <div hidden={state.activeTab !== 'changes'} className="space-y-4">{reviewSection ? <>
           <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <section aria-label={reviewSections.find(s => s.id === reviewSection)?.label} className={panel + ' space-y-4'}>
@@ -589,7 +593,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
             {corrections.map(change => <p className="break-words" key={change.field}>{change.field} · {change.before} → {change.after}</p>)}
           </section>}
           {!!checks.length && <section className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
-            <h2 className="font-semibold">Items to check</h2>
+            <h2 className="font-semibold">{state.autoTailor ? 'Notes from generation' : 'Items to check'}</h2>
             <ul className="list-disc pl-5">{checks.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
           </section>}
           <DocumentPreview title="Final resume preview" html={renderedHtml} />

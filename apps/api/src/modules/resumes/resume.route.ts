@@ -22,6 +22,7 @@ import {
   getResumeRevisions,
 } from './resume.service';
 import {
+  getResumeWatch,
   launchTailorResume,
   isTailoringInFlight,
   generateCoverLetterDraft,
@@ -611,7 +612,7 @@ router.get('/tailor/result/:runId', (async (_req, res) => {
   }
 
   res.set('Cache-Control', 'no-store');
-  res.json({ status: job.status, runId, progress: job.meta?.progress, result: job.result, error: job.error });
+  res.json({ status: job.status, runId, progress: job.meta?.progress, watch: getResumeWatch(job.meta), result: job.result, error: job.error });
 }) as RequestHandler);
 
 /**
