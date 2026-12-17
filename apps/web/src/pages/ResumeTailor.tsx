@@ -541,7 +541,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
             })}
           </fieldset>}
         </section>}
-        {state.autoTailor && state.draft && <AutoResumeWatcher context={state.summaryContext} draft={state.draft} terms={reviewKeywords} edit={selectSection} />}
+        {state.autoTailor && state.draft && <AutoResumeWatcher description={job?.description ?? ''} context={state.summaryContext} draft={state.draft} terms={reviewKeywords} edit={selectSection} />}
         <div hidden={state.activeTab !== 'changes'} className="space-y-4">{reviewSection ? <>
           <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <section aria-label={reviewSections.find(s => s.id === reviewSection)?.label} className={panel + ' space-y-4'}>

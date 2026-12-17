@@ -4,7 +4,7 @@ import { resumeContributionKey } from './resumePresentation';
 
 type Text = string | null | undefined;
 type Entry = { description?: Text; highlights: string[]; startDate?: Text; endDate?: Text };
-type WatchResume = {
+export type WatchResume = {
   basics: { name: string; email?: Text; phone?: Text; summary?: Text; headline?: Text; github?: Text; linkedin?: Text; website?: Text };
   skills: { name: string; category?: Text }[];
   experience: (Entry & { title: string; company: string; current: boolean; technologies: string[] })[];
