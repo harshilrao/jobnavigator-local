@@ -1,7 +1,7 @@
-import { roleTitle } from '@jobnavigator/shared';
+import { roleTitle, type SummaryContext } from '@jobnavigator/shared';
 import type { CanonicalResume } from '../lib/api';
 
-export type WordingUpdate = { draft: CanonicalResume; replaces?: string[] };
+export type WordingUpdate = { draft: CanonicalResume; replaces?: string[]; summaryContext?: SummaryContext };
 
 export type EditTarget = {
   id: string;

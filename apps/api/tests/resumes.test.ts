@@ -594,7 +594,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const interrupted = await poll(await launch());
     expect(interrupted.status).toBe('failed');
     const before = prompts.length;
-    const text = 'Software developer building internal dashboards with TypeScript and PostgreSQL.';
+    const text = 'Software developer building internal dashboards with TypeScript and PostgreSQL. Built dashboards for the support team. Added filters to weekly reports.';
     replies.push({ text });
     const id = await launch();
     const finished = await poll(id);

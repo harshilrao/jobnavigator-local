@@ -501,3 +501,35 @@ it('starts with no uploads and lets the applicant confirm skills and add the fir
   fireEvent.click(screen.getByRole('button', { name: 'Remove role' }));
   expect((screen.getByLabelText('Employer') as HTMLInputElement).value).toBe('Northline');
 });
+
+it('checks the selection used for a suggestion and keeps it for the applied draft', async () => {
+  const { ResumeAutoSuggestions } = await import('@/components/ResumeAutoSuggestions');
+  const { AutoResumeWatcher } = await import('@/components/AutoResumeWatcher');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan', summary: 'Built reports using GeoLoom.' }, projects: [], experience: [],
+    skills: [], education: [], languages: [], certifications: [],
+  };
+  const terms = ['GeoLoom', 'FluxMap', 'ArborFlow'];
+  const onApply = vi.fn();
+  vi.spyOn(api, 'suggestResumeSectionEdit').mockResolvedValue({ text: 'I used FluxMap.' });
+  const view = render(<ResumeAutoSuggestions watchSummary draft={draft} section="summary" documentId="draft"
+    jdText="Tools: GeoLoom, FluxMap, ArborFlow" jobTerms={terms} disabled={false} onApply={onApply} keywordAction={null} />);
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  fireEvent.click(screen.getByLabelText('Select multiple keywords'));
+  click('FluxMap');
+  click('ArborFlow');
+  click('Suggest a summary');
+  const issues = await screen.findByLabelText('Summary watcher');
+  expect(issues.textContent).toContain('Missing selected terms — ArborFlow');
+  expect(issues.textContent).toContain('previous summary — GeoLoom');
+  fireEvent.change(screen.getByLabelText('Suggested summary'), { target: { value: 'Built maps using GeoLoom and FluxMap.' } });
+  expect(issues.textContent).not.toContain('previous summary');
+  click('Apply to resume');
+  const applied = onApply.mock.calls[0][0](draft);
+  view.rerender(<AutoResumeWatcher draft={applied.draft} terms={terms} context={applied.summaryContext} edit={vi.fn()} />);
+  click('Auto detect errors');
+  expect(screen.getByText(/Missing selected terms — ArborFlow/)).toBeTruthy();
+  view.rerender(<AutoResumeWatcher draft={{ ...draft, basics: { name: 'Morgan', summary: 'Mapped areas using GeoLoom, ArborFlow and FluxMap.' } }}
+    terms={terms} context={applied.summaryContext} edit={vi.fn()} />);
+  expect(screen.queryByText(/Missing selected terms/)).toBeNull();
+});

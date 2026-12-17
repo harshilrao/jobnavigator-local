@@ -156,7 +156,7 @@ export async function autoTailor({ ownerId, scope, source, description, title, t
   if (result.error) warnings.push('Kept the original summary. ' + result.error);
   check('summary', 'Professional summary', undefined, draft.basics.summary ?? undefined,
     draft.basics.summary !== source.basics.summary ? source.basics.summary ?? undefined : undefined);
-  watch.findings = scanAutoResume(draft, terms);
+  watch.findings = scanAutoResume(draft, terms, undefined, undefined, { original: source.basics.summary });
   progress('Checking job keywords and resume details…', watch);
   return { draft, discovered, clear: () => Checkpoint.deleteOne({ _id: id }).exec() };
 }

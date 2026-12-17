@@ -212,3 +212,15 @@ it('asks for every manually selected term when one is missing', async () => {
   expect(JSON.parse(draft.mock.calls[0][0][1].content).focus.slice(0, 3)).toEqual(selectedKeywords);
   expect(draft).toHaveBeenCalledTimes(2);
 });
+
+it('retries a watched rewrite that has all selections but drops job terms and misstates tenure', async () => {
+  const first = 'Web Developer with over two years of experience in HTML and CSS. I have a strong background in designing and maintaining checkout pages. I supported a growing team of developers by troubleshooting problems and testing changes on storefronts before deploying updates to production.';
+  draft.mockResolvedValueOnce({ text: first }).mockResolvedValueOnce({ text: professional });
+  const result = await suggestResumeSectionEdit('owner', { ...webRequest, original: 'Built interfaces using JavaScript.',
+    watchSummary: true, selectedKeywords: ['HTML', 'CSS'] });
+  expect(result.text).toBe(professional);
+  const retry = draft.mock.calls[1][0][0].content;
+  expect(retry).toContain('previous summary — JavaScript');
+  expect(retry).toContain('Separate overall experience');
+  expect(retry).toContain('personal pronouns');
+});
