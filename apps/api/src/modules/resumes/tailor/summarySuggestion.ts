@@ -1,4 +1,4 @@
-import { summaryWarnings, containsJobKeyword, findJobKeywords, resumeText } from '@jobnavigator/shared';
+import { summaryWarnings, containsJobKeyword, resumeText } from '@jobnavigator/shared';
 import { selectSummarySentences } from './sourceResumeFacts';
 
 interface SummaryRequest {
@@ -55,8 +55,6 @@ export async function suggestJobSummary(
     || Boolean(keyword && containsJobKeyword(value, keyword));
   const selections = input.selectedKeywords?.length ? input.selectedKeywords : keyword ? [keyword] : [];
   const matchesSelection = (value: string) => selections.every(term => containsJobKeyword(value, term));
-  const supported = (term: string) => containsJobKeyword(input.evidence, term, true)
-    || Boolean(targetTitle && containsJobKeyword(targetTitle, term));
   const minimum = Math.min(5, focus.length);
   let best: { text: string; notice: string; rank: number } | undefined;
   let retry = '';
@@ -79,10 +77,9 @@ export async function suggestJobSummary(
       error = 'The model repeated an existing summary. Try a different opening or choose a job keyword.';
       continue;
     }
-    if (input.automatic && (findJobKeywords(full, terms).some(term => !supported(term))
-      || /\b(?:i|my|me|myself)\b/i.test(full) || objective.test(full))) {
+    if (input.automatic && (/\b(?:i|my|me|myself)\b/i.test(full) || objective.test(full))) {
       missed = full;
-      retry = 'Use only the technologies and tasks in evidence. Remove first person and generic self-praise. Include ' + focus.slice(0, 5).join(', ');
+      retry = 'Remove first person and generic self-praise. Connect relevant work to ' + focus.slice(0, 5).join(', ');
       continue;
     }
     if (!relevant(full)) {
@@ -102,17 +99,15 @@ export async function suggestJobSummary(
     const opening = sentences[0]?.segment ?? '';
     const count = text.split(/\s+/).length;
     const covered = focus.filter(term => containsJobKeyword(text, term)).length;
-    if (input.automatic && covered < Math.min(3, minimum)) {
-      missed = full;
-      retry = 'Describe actual contributions using these terms from the resume: ' + focus.slice(0, 5).join(', ');
-      continue;
-    }
     const notes: string[] = [];
     const watching = input.automatic || input.watchSummary;
     if (watching) notes.push(...summaryWarnings(text, terms, { original, selected: selections }));
     if (!watching && !selected) notes.push('Include the selected keywords ' + selections.filter(term => !containsJobKeyword(text, term)).join(', ') + '.');
     if (objective.test(text)) notes.push('Replace career goals and clichés with specific contributions.');
     if (!concise || count > 65) notes.push('Please shorten the summary to 65 words or fewer.');
+    if (input.automatic && !targetTitle && covered < Math.min(3, minimum)) {
+      notes.push('Connect the work to more relevant posting terms where appropriate.');
+    }
     if (targetTitle) {
       if (!containsJobKeyword(opening, targetTitle)) notes.push('Lead with the target role: ' + targetTitle + '.');
       if ((!watching && sentences.length !== 3) || count < 45) notes.push('Aim for three sentences and 45–65 words.');
