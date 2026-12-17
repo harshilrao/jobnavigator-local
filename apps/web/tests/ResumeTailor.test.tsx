@@ -533,3 +533,18 @@ it('checks the selection used for a suggestion and keeps it for the applied draf
     terms={terms} context={applied.summaryContext} edit={vi.fn()} />);
   expect(screen.queryByText(/Missing selected terms/)).toBeNull();
 });
+
+it('updates the job match estimate when the applicant edits the draft without calling AI', async () => {
+  const { AutoResumeWatcher } = await import('@/components/AutoResumeWatcher');
+  const draft: api.CanonicalResume = {
+    basics: { name: 'Morgan', email: 'm@example.com', summary: 'Built websites with HTML.' },
+    experience: [], projects: [], skills: [], education: [], certifications: [], languages: [],
+  };
+  const props = { description: 'Required: HTML', terms: ['HTML'], edit: vi.fn() };
+  const { rerender } = render(<AutoResumeWatcher {...props} draft={draft} />);
+  expect(screen.getByText(/points below target/)).toBeTruthy();
+  rerender(<AutoResumeWatcher {...props} draft={{ ...draft, projects: [
+    { name: 'Portal', description: 'Built a registration form with HTML.', highlights: [], technologies: [] },
+  ] }} />);
+  expect(screen.getByText(/100% · Target met/)).toBeTruthy();
+});

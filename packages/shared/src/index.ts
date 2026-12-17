@@ -141,3 +141,4 @@ export { summaryContext, summaryFocus } from './resumeSummaryFocus';
 export { experienceMonths } from './experienceMonths';
 export * from './resumeWatcher';
 export * from './summaryWatch';
+export * from './resumeMatch';

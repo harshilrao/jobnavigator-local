@@ -25,8 +25,15 @@ it('retries an existing field when the first model response declines to rewrite 
   expect(draft).toHaveBeenCalledTimes(2);
 });
 
-it('retries a rewrite that adds an undocumented tool and still checks the next response', async () => {
-  draft.mockResolvedValueOnce({ text: 'Built SQL reports using Docker for 20 users.' })
+it('allows new posting terminology while preserving the original numbers', async () => {
+  const text = 'Built SQL reports for 20 users with Docker.';
+  draft.mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', input)).toEqual({ text });
+  expect(draft).toHaveBeenCalledTimes(1);
+});
+
+it('retries changed numbers and still checks the next response', async () => {
+  draft.mockResolvedValueOnce({ text: 'Built SQL reports using Docker for 40 users.' })
     .mockResolvedValueOnce({ text: 'Created SQL reports for 30 users.' });
 
   expect(await suggestResumeSectionEdit('owner', input)).toEqual({ error: expect.stringContaining('failed a factual check') });
@@ -188,20 +195,20 @@ it('keeps an explicitly selected AJAX term available without asking for evidence
   expect(result).not.toHaveProperty('error');
 });
 
-it('rejects posting-only database claims and recovers front-end work after two bad replies', async () => {
-  const unsupported = 'Web Developer integrating SQL Server, Microsoft Access and Oracle databases with corporate websites.';
-  draft.mockResolvedValue({ text: unsupported });
-  const result = await suggestResumeSectionEdit('owner', {
-    ...webSummary, targetTitle: 'Web Developer', experienceMonths: 35,
-    jdText: webSummary.jdText + ' Oracle and Microsoft Access. Troubleshoot websites.',
-  }, true);
+it('uses new JD terminology in Auto Tailor without requiring a prior literal match', async () => {
+  const text = 'Web Developer building storefronts with HTML, CSS and JavaScript. Customized Shopify themes for online stores and maintained the front end as client needs changed. Contributed to quality assurance by testing changes and debugging e-commerce pages before they were released to customers.';
+  draft.mockResolvedValue({ text });
+  const result = await suggestResumeSectionEdit('owner', { ...webSummary, targetTitle: 'Web Developer' }, true);
   const prompt = JSON.parse(draft.mock.calls[0][0][1].content);
-  expect(prompt.focus).toEqual(expect.arrayContaining(['HTML', 'CSS', 'JavaScript', 'Testing']));
-  expect(JSON.stringify(prompt)).not.toMatch(/SQL Server|Oracle|Microsoft Access/);
-  expect(draft).toHaveBeenCalledTimes(2);
-  expect(result.text).toContain('Web Developer');
-  expect(result.text).toContain('Shopify');
-  expect(result.text).not.toMatch(/SQL Server|Oracle|Microsoft Access/);
+  expect(prompt.jdText).toBe(webSummary.jdText);
+  expect(prompt.focus).toContain('Quality assurance');
+  expect(result.text).toBe(text);
+});
+
+it('allows a keyword alone to start an empty section', async () => {
+  const text = 'Tested user interfaces as part of quality assurance.';
+  draft.mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', { kind: 'bullet', original: '', facts: '', evidence: '', keyword: 'Quality assurance' })).toEqual({ text });
 });
 
 it('asks for every manually selected term when one is missing', async () => {

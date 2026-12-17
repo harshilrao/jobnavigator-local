@@ -415,13 +415,13 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     });
     const sectionInput = { kind: 'bullet', original: '', facts: 'used Docker run reporting service local', keyword: 'Docker' };
     expect((await request(sectionPath, sectionInput, otherToken)).status).toBe(404);
-    replies.push({ text: 'Built dashboards with Kubernetes.' }, { text: 'Built dashboards with Kubernetes.' });
-    const unsupportedJdEdit = await request(sectionPath, {
+    replies.push({ text: 'Built dashboards with Kubernetes.' });
+    const jdEdit = await request(sectionPath, {
       kind: 'bullet', original: 'Built dashboards for the support team.', facts: '',
       jdText: 'The role requires dashboards and Kubernetes experience.',
     });
-    expect(unsupportedJdEdit.status).toBe(422);
-    expect((await unsupportedJdEdit.json()).error).toContain('failed a factual check');
+    expect(jdEdit.status).toBe(200);
+    expect((await jdEdit.json()).text).toContain('Kubernetes');
     expect(JSON.parse(JSON.parse(prompts.at(-1)!).messages[1].content)).toMatchObject({
       jdText: 'The role requires dashboards and Kubernetes experience.',
       facts: '',
@@ -435,9 +435,10 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     });
     expect(experience.status).toBe(200);
     expect(await experience.json()).toEqual({ text: 'Used Docker to run the reporting service locally.' });
-    const unsupportedKeyword = await request(sectionPath, { ...sectionInput, facts: '', evidence: 'Built reports.' });
-    expect(unsupportedKeyword.status).toBe(422);
-    expect((await unsupportedKeyword.json()).error).toContain('show how you used Docker');
+    replies.push({ text: 'Ran the reporting service locally using Docker.' });
+    const selectedKeyword = await request(sectionPath, { ...sectionInput, facts: '', evidence: 'Built reports.' });
+    expect(selectedKeyword.status).toBe(200);
+    expect((await selectedKeyword.json()).text).toContain('Docker');
     replies.push({ text: 'Ran the reporting service locally using Docker.' });
     expect(await (await request(sectionPath, { ...sectionInput, facts: '', evidence: sectionInput.facts })).json())
       .toEqual({ text: 'Ran the reporting service locally using Docker.' });
@@ -580,12 +581,12 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
 
   it('resumes completed AI steps after interruption and saves one unapproved draft with the source intact', async () => {
     const base = await Resume.create({ ownerId, name: 'Original', isBase: true, template: 'Standard', jsonData: sampleResume });
-    const payload = { baseResumeId: base.id, jdText: 'PostgreSQL is required. Build dashboards using TypeScript. Monitor with ZynPlot.', autoTailor: true };
+    const payload = { baseResumeId: base.id, jdText: 'PostgreSQL is required. Build dashboards using TypeScript. Monitor with ZynPlot. Include reporting.', autoTailor: true };
     expect((await request('/api/resumes/tailor/async', { ...payload, editorOnly: true })).status).toBe(400);
     const launch = async () => (await (await request('/api/resumes/tailor/async', payload)).json()).runId;
-    const bullet = 'Developed TypeScript dashboards for the support team.';
+    const bullet = 'Developed TypeScript reporting dashboards for the support team.';
     replies.push(
-      { groups: { 'Storage systems': ['PostgreSQL'], Languages: ['TypeScript'] }, postingSkills: ['ZynPlot', 'InventedTool'] },
+      { groups: { 'Storage systems': ['PostgreSQL'], Languages: ['TypeScript'] }, postingSkills: ['ZynPlot', 'reporting', 'InventedTool'] },
       { lines: ['Improved sales by 85%.'] }, { lines: [bullet] },
       { lines: ['Created a searchable dashboard.', 'Added filters to weekly service reports.'] },
       { lines: ['Completed an accessible data visualization capstone.'] },
@@ -594,7 +595,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     const interrupted = await poll(await launch());
     expect(interrupted.status).toBe('failed');
     const before = prompts.length;
-    const text = 'Software developer building internal dashboards with TypeScript and PostgreSQL. Built dashboards for the support team. Added filters to weekly reports.';
+    const text = 'Software developer building internal dashboards with TypeScript and PostgreSQL. Built reporting dashboards for the support team. Added filters to weekly reports.';
     replies.push({ text });
     const id = await launch();
     const finished = await poll(id);
@@ -609,7 +610,7 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(canonicalResume.experience[0].highlights).toEqual([bullet]);
     expect(canonicalResume.skills[0]).toMatchObject({ name: 'PostgreSQL', category: 'Storage systems' });
     const terms = finished.result.stages?.keywordCoverage?.keywords.map(item => item.keyword);
-    expect(terms).toContain('ZynPlot');
+    expect(terms).toEqual(expect.arrayContaining(['ZynPlot', 'reporting']));
     expect(terms).not.toContain('InventedTool');
     expect(canonicalResume.skills).toHaveLength(2);
     expect(changes.map(change => change.section)).toEqual(expect.arrayContaining(['summary', 'skills', 'projects', 'education', 'experience']));
