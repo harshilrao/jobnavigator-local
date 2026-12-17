@@ -1,7 +1,7 @@
 import { useTabReturn } from '@/layout/WorkspaceTabs';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { LiveResumeWatcher, AutoResumeWatcher } from '../components/AutoResumeWatcher';
-import { type ResumeWatch, reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
+import { type ResumeWatch, type SummaryContext, reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
@@ -57,6 +57,7 @@ interface TailorState {
   pollingRunId?: string;
   pollingProgress?: string;
   watch?: ResumeWatch;
+  summaryContext?: SummaryContext;
   // Revision history
   revisions?: ResumeRevisionView[];
   selectedRevision?: ResumeRevisionView;
@@ -268,6 +269,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         step: 'preview',
         draft,
         tailoredResponse: response,
+        summaryContext: { original: originalResume.basics.summary },
         generatedDocId: response.generatedDocumentId,
         templateHtml: template.htmlTemplate,
         templateCss: template.cssTemplate,
@@ -316,7 +318,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
   const applyWordingUpdate = (update: (draft: CanonicalResume) => WordingUpdate) => {
     setState(previous => {
       if (!previous.draft || previous.loading) return previous;
-      const { draft, replaces } = update(previous.draft);
+      const { draft, replaces, summaryContext = previous.summaryContext } = update(previous.draft);
       if (draft === previous.draft) return previous;
       if (!replaces?.length || !previous.tailoredResponse) return { ...previous, draft };
       const acceptedChanges = new Set<number>();
@@ -328,7 +330,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         if (previous.rejectedChanges.has(oldIndex)) rejectedChanges.add(changes.length);
         changes.push(change);
       });
-      return { ...previous, draft, acceptedChanges, rejectedChanges, tailoredResponse: { ...previous.tailoredResponse, changes } };
+      return { ...previous, draft, summaryContext, acceptedChanges, rejectedChanges, tailoredResponse: { ...previous.tailoredResponse, changes } };
     });
   };
 
@@ -539,7 +541,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
             })}
           </fieldset>}
         </section>}
-        {state.autoTailor && state.draft && <AutoResumeWatcher draft={state.draft} terms={reviewKeywords} edit={selectSection} />}
+        {state.autoTailor && state.draft && <AutoResumeWatcher context={state.summaryContext} draft={state.draft} terms={reviewKeywords} edit={selectSection} />}
         <div hidden={state.activeTab !== 'changes'} className="space-y-4">{reviewSection ? <>
           <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <section aria-label={reviewSections.find(s => s.id === reviewSection)?.label} className={panel + ' space-y-4'}>
@@ -574,7 +576,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
                     disabled={state.loading} onApply={applyWordingUpdate} />
                 )}
                 {state.draft && state.generatedDocId && (writingSection || reviewSection === 'skills') && (
-                  <ResumeAutoSuggestions keywordAction={keywordAction} education={job?.derivedEducation} draft={state.draft} section={writingSection ?? 'skills'} documentId={state.generatedDocId}
+                  <ResumeAutoSuggestions watchSummary={state.autoTailor} keywordAction={keywordAction} education={job?.derivedEducation} draft={state.draft} section={writingSection ?? 'skills'} documentId={state.generatedDocId}
                     jdText={job?.description} jobTerms={reviewKeywords} targetTitle={job?.title} disabled={state.loading} onApply={applyWordingUpdate} />
                 )}
                 {reviewSection !== 'experience' && sectionChanges.length > 0 && (

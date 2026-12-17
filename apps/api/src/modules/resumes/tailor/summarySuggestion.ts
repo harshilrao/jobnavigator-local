@@ -1,4 +1,4 @@
-import { containsJobKeyword, findJobKeywords, resumeText } from '@jobnavigator/shared';
+import { summaryWarnings, containsJobKeyword, findJobKeywords, resumeText } from '@jobnavigator/shared';
 import { selectSummarySentences } from './sourceResumeFacts';
 
 interface SummaryRequest {
@@ -12,6 +12,7 @@ interface SummaryRequest {
   keyword?: string;
   selectedKeywords?: string[];
   automatic?: boolean;
+  watchSummary?: boolean;
   original: string;
   previousSuggestions?: string[];
 }
@@ -107,12 +108,14 @@ export async function suggestJobSummary(
       continue;
     }
     const notes: string[] = [];
-    if (!selected) notes.push('Include the selected keywords ' + selections.filter(term => !containsJobKeyword(text, term)).join(', ') + '.');
+    const watching = input.automatic || input.watchSummary;
+    if (watching) notes.push(...summaryWarnings(text, terms, { original, selected: selections }));
+    if (!watching && !selected) notes.push('Include the selected keywords ' + selections.filter(term => !containsJobKeyword(text, term)).join(', ') + '.');
     if (objective.test(text)) notes.push('Replace career goals and clichés with specific contributions.');
     if (!concise || count > 65) notes.push('Please shorten the summary to 65 words or fewer.');
     if (targetTitle) {
       if (!containsJobKeyword(opening, targetTitle)) notes.push('Lead with the target role: ' + targetTitle + '.');
-      if (sentences.length !== 3 || count < 45) notes.push('Aim for three sentences and 45–65 words.');
+      if ((!watching && sentences.length !== 3) || count < 45) notes.push('Aim for three sentences and 45–65 words.');
       if (experienceMonths && !/\b(?:years?|months?)\b/i.test(opening)) notes.push('Mention overall experience in the opening sentence.');
       if (covered < minimum) notes.push('Use ' + minimum + ' relevant focus terms naturally.');
     }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { scanAutoResume, type ResumeWatch, type WatchSection } from '@jobnavigator/shared';
+import { scanAutoResume, type SummaryContext, type ResumeWatch, type WatchSection } from '@jobnavigator/shared';
 import type { CanonicalResume } from '../lib/api';
 import { resumeReviewSections } from './resumeReviewSections';
 
@@ -19,12 +19,13 @@ export function LiveResumeWatcher({ watch }: { watch?: ResumeWatch }) {
   </div>;
 }
 
-export function AutoResumeWatcher({ draft, terms, edit }: {
+export function AutoResumeWatcher({ draft, terms, edit, context }: {
+  context?: SummaryContext;
   draft: CanonicalResume; terms: string[]; edit: (section: WatchSection) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [run, setRun] = useState(0);
-  const findings = useMemo(() => scanAutoResume(draft, terms), [draft, terms, run]);
+  const findings = useMemo(() => scanAutoResume(draft, terms, undefined, undefined, context), [draft, terms, context, run]);
   const errors = findings.filter(item => item.level === 'error').length;
   return <section aria-label="Resume watcher" className={panel}>
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -57,7 +58,7 @@ export function AutoResumeWatcher({ draft, terms, edit }: {
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer">What the watcher checks</summary>
       <p className="mt-2"><a href="https://www.jobbank.gc.ca/findajob/resources/write-good-resume" target="_blank" rel="noreferrer" className="underline">Canada Job Bank guidance</a> informs suggestions about personal pronouns, action verbs and keeping each entry to seven bullets or fewer.</p>
-      <p className="mt-2">App checks cover contact details, date order, placeholders, repeated contributions, skills and job terms. The 45–65 word summary is an editing target. Review flags need your judgment.</p>
+      <p className="mt-2">App checks cover contact details, date order, placeholders, repeated contributions, skills and job terms. Summary checks flag dropped job terms, missing selections, repeated wording, skill-specific tenure and keyword lists. Three sentences and 45–65 words are editing targets. Review flags need your judgment.</p>
     </details>
   </section>;
 }

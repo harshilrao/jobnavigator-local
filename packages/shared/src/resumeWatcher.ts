@@ -1,3 +1,4 @@
+import { summaryWarnings, type SummaryContext } from './summaryWatch';
 import { containsJobKeyword } from './resumeKeywords';
 import { resumeContributionKey } from './resumePresentation';
 
@@ -35,7 +36,7 @@ function resumeWorkText(draft: WatchResume) {
 }
 
 // Job Bank writing guidance is advisory. Structural errors and the editor's summary targets are app rules.
-export function scanAutoResume(draft: WatchResume, terms: string[], only?: WatchSection, index?: number) {
+export function scanAutoResume(draft: WatchResume, terms: string[], only?: WatchSection, index?: number, context?: SummaryContext) {
   const findings: WatchFinding[] = [];
   const add = (section: WatchSection, message: string, level: WatchFinding['level'] = 'review') =>
     findings.push({ section, message, level });
@@ -64,7 +65,7 @@ export function scanAutoResume(draft: WatchResume, terms: string[], only?: Watch
   }
   function wording(section: WatchSection, text: string, label: string) {
     if (unfinishedWording.test(text)) add(section, label + ' contains unfinished text. Replace it before submitting.', 'error');
-    if (/\b(?:I|[Mm]y|me|[Ww]e|[Oo]ur|us)\b/.test(text))
+    if (section !== 'summary' && /\b(?:I|[Mm]y|me|[Ww]e|[Oo]ur|us)\b/.test(text))
       add(section, label + ' uses personal pronouns. Lead with the work or outcome.');
   }
   for (const section of ['experience', 'projects', 'education'] as const) {
@@ -96,6 +97,7 @@ export function scanAutoResume(draft: WatchResume, terms: string[], only?: Watch
   }
   if (!only || only === 'summary') {
     const text = summary?.trim() ?? '';
+    for (const message of summaryWarnings(text, terms, context)) add('summary', message);
     if (!text) add('summary', 'Write a short summary connecting your work to the role.');
     else {
       wording('summary', text, 'The summary');

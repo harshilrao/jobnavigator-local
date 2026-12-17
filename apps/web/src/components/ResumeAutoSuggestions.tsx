@@ -1,6 +1,6 @@
 import { useKeywordSelection } from './useKeywordSelection';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { categoryForNewSkill, containsJobKeyword } from '@jobnavigator/shared';
+import { summaryWarnings, categoryForNewSkill, containsJobKeyword } from '@jobnavigator/shared';
 import { suggestResumeSkillCategories, suggestResumeSectionEdit, type CanonicalResume } from '../lib/api';
 import { draftSummaryContext, experienceMonths } from './draftSummary';
 import { editTargets, type EditTarget, type WordingUpdate } from './editTargets';
@@ -28,7 +28,8 @@ const unchanged = (a: EditTarget | undefined, b: EditTarget) => a?.id === b.id &
   && a.original === b.original && a.existingWording === b.existingWording && a.evidence.join('\n') === b.evidence.join('\n');
 const button = 'rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50';
 
-export function ResumeAutoSuggestions({ keywordAction, education, draft, section, documentId, jdText, jobTerms, targetTitle, disabled, onApply }: {
+export function ResumeAutoSuggestions({ watchSummary, keywordAction, education, draft, section, documentId, jdText, jobTerms, targetTitle, disabled, onApply }: {
+  watchSummary?: boolean;
   education?: string;
   draft: CanonicalResume;
   section: Section;
@@ -57,6 +58,11 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
   const { missing, covered, other } = sectionKeywords(jdText ?? '', jobTerms, draft, education).coverage(section);
   const stale = result && !unchanged(target, result.target);
   const current = stale ? undefined : result;
+  const watching = summary && watchSummary;
+  const requested = current?.selectedKeywords ?? (current?.keyword ? [current.keyword] : []);
+  const issues = watching && current ? summaryWarnings(current.text, jobTerms, {
+    original: current.target.original, selected: requested,
+  }) : [];
   const wording = current?.text ?? target?.original ?? '';
   const recentSkills = lastAdded.filter(name => covered.includes(name));
   const pendingSkills = selection.selected.filter(term => missing.includes(term));
@@ -119,6 +125,7 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
     setError('');
     try {
       const response = await suggestResumeSectionEdit(documentId, {
+        watchSummary: watching || undefined,
         kind: summary ? 'summary' : 'bullet', experienceAction: action, keyword, selectedKeywords,
         original: (humanize ? wording : target.original).slice(0, 5000), facts: '',
         role: summary ? undefined : [target.label, ...target.evidence].join(' · ').slice(0, 500),
@@ -146,7 +153,10 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
     onApply(latest => {
       const point = targetsFor(latest, section).find(item => item.id === current.target.id);
       if (!point || !unchanged(point, current.target)) return { draft: latest };
-      return { draft: point.apply(latest, value), replaces: point.replaces ? [point.replaces] : undefined };
+      return {
+        draft: point.apply(latest, value), replaces: point.replaces ? [point.replaces] : undefined,
+        summaryContext: watching ? { original: point.original, selected: requested } : undefined,
+      };
     });
     setResult(undefined);
     selection.clear();
@@ -186,7 +196,10 @@ export function ResumeAutoSuggestions({ keywordAction, education, draft, section
         value={current.text} rows={summary ? 5 : 3}
         onChange={text => setResult({ ...current, text, notice: undefined })} />
       {skill && <p className="text-sm">Only skill names go in Technical Skills. You can copy the sentence for a bullet.</p>}
-      {current.notice && <p className="text-sm">{current.notice}</p>}
+      {!!issues.length && <ul aria-label="Summary watcher" className="list-disc space-y-1 pl-5 text-sm text-amber-800 dark:text-amber-200">
+        {issues.map(issue => <li key={issue}>{issue}</li>)}
+      </ul>}
+      {current.notice && !issues.length && <p className="text-sm">{current.notice}</p>}
     </>}
     {(!skill || selection.selected.length > 0 || recentSkills.length > 0 || current) && <div className="flex flex-wrap gap-2">
       <button type="button" className={button} disabled={!target} onClick={() => void generate('generate')}>
