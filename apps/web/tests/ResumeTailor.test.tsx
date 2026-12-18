@@ -521,6 +521,7 @@ it('checks the selection used for a suggestion and keeps it for the applied draf
   click('Suggest a summary');
   const issues = await screen.findByLabelText('Summary watcher');
   expect(issues.textContent).toContain('Missing selected terms — ArborFlow');
+  expect(screen.getByText("1 of 2 selected keywords in this suggestion")).toBeTruthy();
   expect(issues.textContent).toContain('previous summary — GeoLoom');
   fireEvent.change(screen.getByLabelText('Suggested summary'), { target: { value: 'Built maps using GeoLoom and FluxMap.' } });
   expect(issues.textContent).not.toContain('previous summary');

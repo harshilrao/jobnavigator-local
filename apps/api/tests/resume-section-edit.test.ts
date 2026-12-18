@@ -1,3 +1,4 @@
+import { summaryWarnings } from '@jobnavigator/shared';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { callLLMWithJson } from '../src/modules/ai/llm/llmClient';
 import { resumeSectionEditSchema, suggestResumeSectionEdit } from '../src/modules/resumes/tailor/resumeSectionEdit';
@@ -230,4 +231,41 @@ it('retries a watched rewrite that has all selections but drops job terms and mi
   expect(retry).toContain('previous summary — JavaScript');
   expect(retry).toContain('Separate overall experience');
   expect(retry).toContain('personal pronouns');
+});
+
+const selections = ['MySQL', 'AJAX', 'Quality assurance', 'HTML', 'Customer service', 'Problem solving', 'Troubleshooting'];
+const selectedRequest = {
+  ...webRequest, keyword: selections[0], selectedKeywords: selections, watchSummary: true,
+  original: 'Customized Shopify themes using HTML, CSS and JavaScript.',
+  jdText: webRequest.jdText + ' AJAX, customer service and problem solving.',
+};
+const incomplete = 'I use MySQL, AJAX and HTML. My work includes quality assurance.';
+
+it('repairs the seven-term selection after two incomplete responses without returning stale warnings', async () => {
+  draft.mockResolvedValue({ text: incomplete });
+  const result = await suggestResumeSectionEdit('owner', selectedRequest);
+  expect(draft).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(draft.mock.calls[1][0][1].content)).toMatchObject({
+    selectedKeywords: selections, focus: selections, missingKeywords: selections.slice(4),
+  });
+  expect(result.text).toContain(selectedRequest.original);
+  expect(summaryWarnings(result.text!, selections, { selected: selections })).toEqual([]);
+  expect(result).not.toHaveProperty('notice');
+});
+
+it('keeps one complete AI revision after a partial response', async () => {
+  const text = 'Web Developer with over two years of overall professional experience supporting customer service teams. Built interactive forms using HTML, CSS, JavaScript, AJAX and MySQL to capture requests from online shoppers. Applied problem solving during troubleshooting and quality assurance checks to identify checkout issues before release.';
+  draft.mockResolvedValueOnce({ text: incomplete }).mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', selectedRequest)).toEqual({ text });
+});
+
+it('handles eight arbitrary terms and an empty profile without inventing past projects', async () => {
+  const selectedKeywords = Array.from({ length: 8 }, (_, index) => 'MapTool' + index);
+  draft.mockResolvedValue({ text: null });
+  const result = await suggestResumeSectionEdit('owner', {
+    ...selectedRequest, selectedKeywords, keyword: selectedKeywords[0], experienceMonths: undefined,
+    original: '', evidence: '', targetTitle: 'Surveyor', jdText: selectedKeywords.join(', '),
+  });
+  expect(result.text).toContain('Surveyor');
+  expect(summaryWarnings(result.text!, selectedKeywords, { selected: selectedKeywords })).toEqual([]);
 });

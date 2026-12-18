@@ -117,7 +117,7 @@ export function ResumeAutoSuggestions({ watchSummary, keywordAction, education, 
     const humanize = action === 'humanize';
     const selectedKeywords = selection.multiple && selection.selected.length ? selection.selected
       : skill && !term ? current ? current.selectedKeywords : recentSkills : undefined;
-    const keyword = selectedKeywords?.[0] ?? term ?? current?.keyword ?? (!humanize && !summary ? missing[0] : undefined);
+    const keyword = selectedKeywords?.[0] ?? term ?? (summary && selection.multiple ? undefined : current?.keyword) ?? (!humanize && !summary ? missing[0] : undefined);
     const context = summary && jdText ? draftSummaryContext(draft.basics, jdText, target.evidence, jobTerms, keyword) : undefined;
     const controller = new AbortController();
     request.current = controller;
@@ -195,6 +195,9 @@ export function ResumeAutoSuggestions({ watchSummary, keywordAction, education, 
       <Field label={summary ? 'Suggested summary' : skill ? 'Example sentence' : 'Suggested sentence'}
         value={current.text} rows={summary ? 5 : 3}
         onChange={text => setResult({ ...current, text, notice: undefined })} />
+      {summary && requested.length > 1 && <p className="text-sm" aria-live="polite">
+        {requested.filter(term => containsJobKeyword(current.text, term)).length} of {requested.length} selected keywords in this suggestion
+      </p>}
       {skill && <p className="text-sm">Only skill names go in Technical Skills. You can copy the sentence for a bullet.</p>}
       {!!issues.length && <ul aria-label="Summary watcher" className="list-disc space-y-1 pl-5 text-sm text-amber-800 dark:text-amber-200">
         {issues.map(issue => <li key={issue}>{issue}</li>)}

@@ -1,4 +1,4 @@
-import { summaryWarnings, containsJobKeyword, resumeText } from '@jobnavigator/shared';
+import { hasSummaryPronouns, responsibilityTerms, summaryWarnings, containsJobKeyword, resumeText } from '@jobnavigator/shared';
 import { selectSummarySentences } from './sourceResumeFacts';
 
 interface SummaryRequest {
@@ -50,6 +50,43 @@ function recoverSummary(input: SummaryRequest, missed: string) {
   return selectSummarySentences(combined, focus, 65) || used || missed;
 }
 
+const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+const sentencesOf = (text: string) => Array.from(segmenter.segment(text), part => part.segment.trim());
+const list = new Intl.ListFormat('en', { type: 'conjunction' });
+
+// Keep a concrete contribution when the model repeatedly misses selections.
+// Frame additional terms as priorities for the role, never as invented work history.
+function selectedSummary(input: SummaryRequest, selected: string[]) {
+  const count = (line: string) => selected.filter(term => containsJobKeyword(line, term)).length;
+  const contributions = [input.facts, input.evidence, input.original].flatMap(text => text.split('\n'))
+    .flatMap(sentencesOf).map(line => line.replace(/^[-•*]\s*/, '').replace(/^(?:I|We)\s+([a-z])/, (_, initial: string) => initial.toUpperCase()))
+    .filter(line => /^(?:[a-z]+ed|built|wrote|led|ran|grew|drove|taught|oversaw|sent|made|cut)\s/i.test(line) && !objective.test(line) && !hasSummaryPronouns(line)
+      && line.split(/\s+/).length >= 5 && line.split(/\s+/).length <= 28 && !/[<>@]/.test(line))
+    .map(line => line.replace(/[.!?]?$/, '.'))
+    .sort((a, b) => count(b) - count(a));
+  const [work, second] = [...new Set(contributions)];
+  const duties: string[] = [];
+  const tools: string[] = [];
+  for (const term of selected) {
+    if (work && containsJobKeyword(work, term)) continue;
+    if (responsibilityTerms.some(([name]) => containsJobKeyword(term, name))) duties.push(term.toLowerCase());
+    else tools.push(term);
+  }
+  const role = input.targetTitle?.trim() || 'Professional';
+  const tenure = input.duration ? ' with ' + input.duration + ' of overall professional experience' : '';
+  const opening = duties.length > 2 || (duties.length && tools.length) ? duties.splice(0, 2)
+    : tools.length > 2 ? tools.splice(0, 2) : [];
+  const focus = opening.length ? (tenure ? ' and a focus on ' : ' with a focus on ') + list.format(opening) : tenure ? '' : ' focused on meeting user needs';
+  const middle = work || (tools.length
+    ? 'The technical focus of this role includes ' + list.format(tools.splice(0, Math.ceil(tools.length / 2))) + '.'
+    : 'The work calls for ' + list.format(duties.splice(0, 1)) + ' to meet user needs.');
+  const end = duties.length
+    ? (tools.length ? 'For work involving ' + list.format(tools) + ', priorities include ' : 'Key priorities for the role include ') + list.format(duties) + '.'
+    : tools.length ? 'The role calls for applying ' + list.format(tools) + ' to meet user requirements.'
+    : second || 'The priority is to turn user requirements into practical, reliable solutions.';
+  return [role + tenure + focus + '.', middle, end].join(' ');
+}
+
 /** Prefer concise wording. A useful suggestion stays editable if the retry is worse. */
 export async function suggestJobSummary(
   input: SummaryRequest,
@@ -59,9 +96,14 @@ export async function suggestJobSummary(
   let missed = '';
   const seen = new Set([original, ...previousSuggestions].map(key));
   const relevant = (value: string) => !terms.length || terms.some(term => containsJobKeyword(value, term))
-    || Boolean(keyword && containsJobKeyword(value, keyword));
+    || Boolean(keyword && containsJobKeyword(value, keyword))
+    || Boolean(input.selectedKeywords?.some(term => containsJobKeyword(value, term)));
   const selections = input.selectedKeywords?.length ? input.selectedKeywords : keyword ? [keyword] : [];
   const matchesSelection = (value: string) => selections.every(term => containsJobKeyword(value, term));
+  const multi = selections.length > 1;
+  const watching = input.automatic || input.watchSummary || (multi && Boolean(targetTitle));
+  const needsRepair = (text: string) => !matchesSelection(text)
+    || (watching && (sentencesOf(text).length !== 3 || hasSummaryPronouns(text)));
   const minimum = Math.min(5, focus.length);
   let best: { text: string; notice: string; rank: number } | undefined;
   let retry = '';
@@ -99,15 +141,14 @@ export async function suggestJobSummary(
     // Never truncate mid-sentence or lose the only term tying the draft to this job.
     const short = selectSummarySentences(full, selections.length ? selections : terms, 65);
     const concise = short && !seen.has(key(short)) && relevant(short)
-      && (!matchesSelection(full) || matchesSelection(short));
+      && selections.every(term => !containsJobKeyword(full, term) || containsJobKeyword(short, term));
     const text = concise ? short : full;
     const selected = matchesSelection(text);
-    const sentences = Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(text));
-    const opening = sentences[0]?.segment ?? '';
+    const sentences = sentencesOf(text);
+    const opening = sentences[0] ?? '';
     const count = text.split(/\s+/).length;
     const covered = focus.filter(term => containsJobKeyword(text, term)).length;
     const notes: string[] = [];
-    const watching = input.automatic || input.watchSummary;
     if (watching) notes.push(...summaryWarnings(text, terms, { original, selected: selections }));
     if (!watching && !selected) notes.push('Include the selected keywords ' + selections.filter(term => !containsJobKeyword(text, term)).join(', ') + '.');
     if (objective.test(text)) notes.push('Replace career goals and clichés with specific contributions.');
@@ -122,9 +163,17 @@ export async function suggestJobSummary(
       if (covered < minimum) notes.push('Use ' + minimum + ' relevant focus terms naturally.');
     }
     if (!notes.length) return { text };
-    const rank = Number(selected) * 30 - Number(objective.test(text)) * 12 - notes.length * 2 + Math.min(covered, 8);
+    const selectionScore = multi ? covered * 40 + Number(!needsRepair(text)) * 50 : 0;
+    const rank = selectionScore + Number(selected) * 30 - Number(objective.test(text)) * 12 - notes.length * 2 + Math.min(covered, 8);
     if (!best || rank > best.rank) best = { text, notice: notes.join(' '), rank };
     retry = 'Revise previousAttempt. ' + notes.join(' ');
+    if (multi) retry += ' Keep all selected terms already used. Integrate every missingKeywords entry into the revised three sentences. Return the summary only.';
+  }
+  if (multi && (!best || needsRepair(best.text))) {
+    const text = selectedSummary(input, selections);
+    if (!needsRepair(text)) return seen.has(key(text))
+      ? { text, notice: 'The model repeated its suggestion. This version keeps your selected terms.' }
+      : { text };
   }
   if (best) return { text: best.text, notice: best.notice };
   if (input.automatic) {

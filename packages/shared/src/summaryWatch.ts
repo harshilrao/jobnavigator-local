@@ -5,6 +5,7 @@ export type SummaryContext = { original?: string | null; selected?: string[] };
 const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
 const id = (term: string) => jobKeywordSpellings(term)[0].toLowerCase();
 const pronouns = /\b(?:I|[Mm]y|[Mm]yself|[Mm]e|[Ww]e|[Oo]ur|[Oo]urs|us)\b/;
+export const hasSummaryPronouns = (text: string) => pronouns.test(text);
 const duration = /\b(?:\d+(?:\.\d+)?\+?|one|two|three|four|five|six|seven|eight|nine|ten|several)\s+(?:years?|months?)['’]?\s+(?:of\s+)?(?:professional\s+)?(?:experience\s+)?(?:in|with|using|working with|focused on|specializing in)\s+([^.;]+)/i;
 
 // These are editing prompts, never proof that a candidate lacks a skill.
@@ -21,7 +22,7 @@ export function summaryWarnings(text: string, terms: string[], context: SummaryC
 
   const lines = Array.from(sentences.segment(text), part => part.segment.trim());
   if (lines.length !== 3) messages.push('Aim for three sentences covering the role, a contribution and its effect.');
-  if (pronouns.test(text)) messages.push('Remove personal pronouns. Lead with the role or action.');
+  if (hasSummaryPronouns(text)) messages.push('Remove personal pronouns. Lead with the role or action.');
   if (/\b(?:(?:strong|solid|extensive) (?:background|track record)|proven track record|highly (?:motivated|skilled)|results[- ]driven|dynamic professional|strong team player|passion for|committed to leveraging)\b/i.test(text))
     messages.push('Replace generic praise with a specific action and its result.');
   const all = [...new Set([...selected, ...terms])];
@@ -36,7 +37,7 @@ export function summaryWarnings(text: string, terms: string[], context: SummaryC
   }
   const repeated = lines.flatMap(line => {
     const seen = new Set<string>();
-    return (line.toLowerCase().match(/\p{L}{6,}/gu) ?? []).filter(word => {
+    return (line.toLowerCase().match(/[\p{L}\p{N}]{6,}/gu) ?? []).filter(word => {
       if (seen.has(word)) return true;
       seen.add(word);
       return false;
