@@ -10,7 +10,14 @@ const label = (group: Group) => group.names.join(' or ');
 
 // Count explicit alternatives once, unless the posting separately requires a member.
 function requirements(description: string, hints: string[]) {
-  const terms = findJobKeywords(description, hints);
+  // A nested name counts separately only when the posting also uses it independently.
+  const detected = findJobKeywords(description, hints);
+  const terms = detected.filter(term => {
+    const longer = detected.filter(other => other.length > term.length && other.toLowerCase().startsWith(term.toLowerCase() + ' '));
+    if (!longer.length) return true;
+    const outside = longer.reduce((text, name) => text.replaceAll(name.toLowerCase(), ' '), description.toLowerCase());
+    return containsJobKeyword(outside, term);
+  });
   const priorities = classifyJobKeywords(description, terms);
   const choices = /\(any (?:language|one|of)\b[^)]*\)|\b(?:one of|either|any of)\s*:?\s*[^;\n.!?]+/gi;
   const outside = description.replace(choices, '');
@@ -38,7 +45,7 @@ export function resumeMatch(draft: WatchResume, description: string, hints: stri
   const parts: Part[] = [];
   const work = [...draft.experience, ...draft.projects];
   const applied = work.flatMap(item => [item.description, ...item.highlights, ...item.technologies]).join('\n');
-  const skills = [...draft.skills.map(skill => skill.name), applied].join('\n');
+  const skills = [...draft.skills.map(skill => skill.name), ...draft.experience.map(role => role.title), applied].join('\n');
   const summary = draft.basics.summary ?? '';
   function coverage(labelText: string, weight: number, list: Group[], text: string, limit = list.length) {
     if (!list.length) return;

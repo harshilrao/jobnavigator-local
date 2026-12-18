@@ -53,7 +53,7 @@ export async function suggestSkillPlan(ownerId: string, names: string[], context
   if (!skills.length && !discover) return { skills: [], terms: [] };
   const config = await getLLMConfig(ownerId, 'cv_tailor');
   const description = context?.description.slice(0, 8000) ?? '';
-  const discovery = discover ? ' Also return postingSkills, a separate array of exact skill names copied from the posting, including unfamiliar tools. Never include these in groups unless requested.' : '';
+  const discovery = discover ? ' Aim for four to six short categories when the list is long. Group related tools by use for this role. Also return postingSkills, a separate array of exact skill names copied from the posting, including unfamiliar tools. Never include these in groups unless requested.' : '';
   return callLLMWithJson([
     { role: 'system', content: skillCategoryInstructions + ' Return JSON with groups { category: [skill] }.' + discovery },
     { role: 'user', content: JSON.stringify({ skills, existing: context?.existing, description }) },

@@ -28,7 +28,7 @@ export interface JobKeywordCoverage {
 export type JobKeywordPriority = 'Critical' | 'High' | 'Medium' | 'Low';
 
 const skillNames = [
-  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
+  'CSS', 'HTML', 'WordPress', 'SQL Server', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
   'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
   'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
   'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
@@ -46,7 +46,7 @@ const skillNames = [
 export const responsibilityTerms = [
   ['Web development', 'web developer', 'front-end developer', 'front-end development', 'develop websites', 'developed websites', 'web programming'],
   ['Website maintenance', 'maintain websites', 'maintain and modify websites', 'maintained websites', 'maintaining websites'],
-  ['Troubleshooting', 'troubleshoot', 'troubleshot', 'debugging'],
+  ['Troubleshooting', 'troubleshoot', 'troubleshot', 'debugging', 'debugged'],
   ['Performance optimization', 'website performance', 'site performance', 'technical performance', 'performance tuning'],
   ['Technical documentation', 'technical instructions', 'web programming documentation', 'run book documentation'],
   ['Relational databases', 'relational database', 'relational database systems'],
@@ -62,6 +62,7 @@ export const responsibilityTerms = [
 
 const equivalents = [
   ...responsibilityTerms,
+  ['Testing', 'tested', 'tests'],
   ['Microsoft Access', 'Microsoft Access Database'],
   ['AWS', 'Amazon Web Services'],
   ['ETL', 'extract transform load'],
@@ -186,7 +187,10 @@ export function classifyJobKeywords(description: string, terms: string[], requir
   const passages = description.replace(/\s+(?=(?:nice to have\s*:|required skills\s*\/\s*experience\b))/gi, '\n').split(/\r?\n/).flatMap(line => {
     const [heading, content] = line.trim().split(/:(.*)/s);
     const headingPriority = priorityCues.findIndex(cue => cue.test(heading));
-    if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
+    if (/^required skills\s*\/\s*experience$/i.test(heading.trim())) {
+      section = headingPriority;
+      line = content ?? '';
+    } else if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
       /^(?:required skills|required qualifications|requirements|minimum qualifications|preferred skills|preferred qualifications|nice to have|responsibilities|duties)$/i.test(heading))) {
       section = headingPriority;
       line = content ?? '';

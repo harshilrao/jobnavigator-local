@@ -69,7 +69,8 @@ const sampleResume = {
 describe('Resume templates', () => {
   it('keeps the reviewed voice, headline and experience in Technical HTML and Word exports', async () => {
     const summary = 'I built dashboards for the support team. I worked with TypeScript.';
-    const resume = { ...sampleResume, basics: { ...sampleResume.basics, headline: 'Software Developer', summary } };
+    const resume = { ...sampleResume, basics: { ...sampleResume.basics, headline: 'Software Developer', summary },
+      awards: [{ name: 'Design Challenge', issuer: 'College', description: 'Selected for the regional final.' }] };
     const html = buildHtml(TECHNICAL_RESUME_TEMPLATE, resume);
     expect(html).toContain('#00675e');
     expect(html).toContain('class="headline">Software Developer');
@@ -77,6 +78,7 @@ describe('Resume templates', () => {
     const { value } = await mammoth.extractRawText({ buffer });
     for (const text of [html, value]) {
       expect(text).toContain(summary);
+      expect(text).toContain('Selected for the regional final.');
       expect(text.indexOf('Technical Skills')).toBeGreaterThan(text.indexOf(summary));
       expect(text.indexOf('Work Experience')).toBeGreaterThan(text.indexOf('Technical Skills'));
       expect(text).toContain('Built dashboards for the support team.');
@@ -621,6 +623,28 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     expect(stored?.sourceFacts).toEqual(originalCanonicalResume);
     expect((await request('/api/resumes/tailor/result/' + id, undefined, otherToken)).status).toBe(403);
   });
+  it('keeps successful lines across retries and uses the posted title without changing the base', async () => {
+    const role = { ...sampleResume.experience[0], highlights: ['Built TypeScript dashboards for support.', 'Updated 3 internal tools.'] };
+    const jsonData = { ...sampleResume, projects: [], education: [], experience: [role] };
+    const base = await Resume.create({ ownerId, name: 'Partial edits', isBase: true, template: 'Technical', jsonData });
+    const first = 'Developed TypeScript dashboards to support internal teams.';
+    const second = 'Improved 3 tools for internal users.';
+    replies.push(
+      { groups: { Development: ['TypeScript', 'PostgreSQL'] } },
+      { lines: [first, 'Improved 78 internal tools.'] },
+      { lines: ['Changed dashboards.', second] },
+      { text: 'Software Engineer who builds dashboards in TypeScript for support teams. Developed internal reporting tools. Helped the team review service data.' },
+    );
+    const response = await request('/api/resumes/tailor/async', {
+      baseResumeId: base.id, jdText: 'Software Engineer\nRequired: TypeScript', autoTailor: true,
+    });
+    const finished = await poll((await response.json()).runId);
+    expect(finished.error).toBeUndefined();
+    expect(finished.result.canonicalResume.basics.headline).toBe('Software Engineer');
+    expect(finished.result.canonicalResume.experience[0].highlights).toEqual([first, second]);
+    expect(finished.result.originalCanonicalResume.experience[0].highlights).toEqual(role.highlights);
+  });
+
   it('preserves original text after malformed entry replies and invented summary metrics', async () => {
     const jsonData = { ...sampleResume, projects: [], education: [] };
     const base = await Resume.create({ ownerId, name: 'Fallback', isBase: true, template: 'Standard', jsonData });

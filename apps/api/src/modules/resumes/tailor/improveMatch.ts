@@ -11,6 +11,7 @@ export const matchEdits = z.object({
 type Edits = z.infer<typeof matchEdits>;
 type Request = {
   attempt: number;
+  priorities: string[];
   missing: string[];
   summaryTerms: string[];
   fields: { id: string; text: string; context: string }[];
@@ -43,7 +44,10 @@ export async function improveMatch(draft: CanonicalResume, description: string, 
     const fields = editable(candidate);
     if (!match.summaryTerms.length && (!match.missing.length || fields.size === 1)) break;
     const { edits } = await generate({
-      attempt, missing: match.missing.slice(0, 12), summaryTerms: match.summaryTerms.slice(0, 5),
+      attempt,
+      priorities: match.parts.filter(part => part.fraction < 1 && ['Core skills and duties', 'Experience and projects', 'Summary relevance'].includes(part.label))
+        .sort((a, b) => b.weight * (1 - b.fraction) - a.weight * (1 - a.fraction)).map(part => part.label),
+      missing: match.missing.slice(0, 12), summaryTerms: match.summaryTerms.slice(0, 5),
       fields: [...fields].slice(0, 32).map(([id, field]) => ({ id, text: field.text.slice(0, 800), context: field.context.slice(0, 250) })),
     }, match.score).catch(() => ({ edits: [] }));
     if (!edits.length) break;
@@ -55,13 +59,19 @@ export async function improveMatch(draft: CanonicalResume, description: string, 
         || /[\r\n<>]/.test(text) || (id === 'summary' && text.split(/\s+/).length > 65)
         || !preservesResumeClaims(field.text, '', text)
         || terms.some(term => containsJobKeyword(field.text, term) && !containsJobKeyword(text, term))) continue;
+      // A weak suggestion must not cost the other entries their improvements.
+      const before = scanAutoResume(candidate, terms);
       field.set(text);
+      const after = scanAutoResume(candidate, terms);
+      if (after.length > before.length || after.filter(item => item.level === 'error').length > before.filter(item => item.level === 'error').length) {
+        field.set(field.text);
+        continue;
+      }
       seen.add(resumeContributionKey(text));
       changed.add(id);
     }
     const next = resumeMatch(candidate, description, terms);
-    if (next.score !== null && next.score > match.score &&
-        scanAutoResume(candidate, terms).length <= scanAutoResume(best, terms).length) {
+    if (next.score !== null && next.score > match.score) {
       best = candidate;
       match = next;
     }

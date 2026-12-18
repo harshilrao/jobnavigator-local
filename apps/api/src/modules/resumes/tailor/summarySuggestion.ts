@@ -17,7 +17,7 @@ interface SummaryRequest {
   previousSuggestions?: string[];
 }
 
-const objective = /\b(?:interested in|interests? in|seeking|looking for (?:a|an)|i (?:aim|want|hope) to|eager to learn|explor(?:e|ing) .{0,30}opportunities|passionate about|dynamic professional|results[- ]driven|proven track record|highly motivated)\b/i;
+const objective = /\b(?:interested in|interests? in|seeking|looking for (?:a|an)|i (?:aim|want|hope) to|eager to learn|explor(?:e|ing) .{0,30}opportunities|passionate about|dynamic professional|strong team player|passion for|committed to leveraging|focused on [^.!?]{1,35}, [^.!?]{1,35},? and [^.!?]{1,25}(?=[.!?]|$)|results[- ]driven|proven track record|highly motivated)\b/i;
 const key = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[.!?,;:\s]+/g, ' ').trim();
 
 // When the model ignores the posting, reuse complete, relevant lines from the
@@ -31,6 +31,13 @@ function recoverSummary(input: SummaryRequest, missed: string) {
       && line.split(/\s+/).length >= 5 && count(line) && !objective.test(line))
     .sort((a, b) => count(b) - count(a)).slice(0, 2)
     .map(line => /[.!?]$/.test(line) ? line : line + '.');
+  if (input.automatic && input.facts.trim()) {
+    const intro = targetTitle && duration ? targetTitle + ' with ' + duration + ' of overall professional experience.' : '';
+    const work = [...new Set(input.facts.split(/\n|(?<=[.!?])\s+/).map(line => line.trim().replace(/^[-•]\s*/, '')))]
+      .filter(line => line.split(/\s+/).length >= 5 && !objective.test(line) && !/\b(?:i|my|me|myself)\b/i.test(line))
+      .sort((a, b) => count(b) - count(a)).map(line => /[.!?]$/.test(line) ? line : line + '.');
+    if (work.length) return selectSummarySentences([intro, ...work].filter(Boolean).join(' '), focus, 65) ?? '';
+  }
   const used = lines.join(' ');
   const extra = focus.filter(term => !containsJobKeyword(used, term)
     && (term === keyword || containsJobKeyword(context, term))).slice(0, 3);
@@ -120,7 +127,7 @@ export async function suggestJobSummary(
     retry = 'Revise previousAttempt. ' + notes.join(' ');
   }
   if (best) return { text: best.text, notice: best.notice };
-  if (missed && input.automatic) {
+  if (input.automatic) {
     const text = recoverSummary({ ...input, original: '' }, '');
     if (!text || text.split(/\s+/).length < 8) return { error: 'Review the summary for this job.' };
     return { text, notice: 'The AI missed relevant work. This version uses lines from your resume. Review it before approval.' };
