@@ -43,7 +43,8 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
     ? summaryFocus(input.jdText!, input.jobTerms, input.keyword, automatic ? facts : input.evidence)
     : { terms: [], focus: [] };
   const preferred = input.selectedKeywords?.length ? input.selectedKeywords : input.keyword ? [input.keyword] : [];
-  const focus = [...new Set([...preferred, ...ranked])].slice(0, 12);
+  const multi = targetedSummary && preferred.length > 1;
+  const focus = multi ? preferred : [...new Set([...preferred, ...ranked])].slice(0, 12);
   const months = targetedSummary && input.experienceMonths;
   const duration = months ? (months < 12 ? months + (months === 1 ? ' month' : ' months')
     : (months % 12 ? 'over ' : '') + Math.floor(months / 12) + (months < 24 ? ' year' : ' years')) : undefined;
@@ -60,7 +61,8 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
         'Open with the targetTitle or the role in the posting. Connect it to the latest draft headline and transferable experience. Past employers and titles are history. Do not claim prior tenure in a new role.',
         'Use duration for total professional experience only. Without it, omit tenure. Never use the posting’s minimum as the applicant’s experience.',
         'Next, describe a concrete contribution using relevant tools. Close with the practical effect on users, quality, reliability or another priority of this role.',
-        'Use 5–8 distinct relevant terms from focus naturally when available, including every term in selectedKeywords. Connect skills to responsibilities. Avoid keyword lists.',
+        multi ? 'The selectedKeywords are required. Use each exact phrase at least once. Spread them across the opening, contribution and effect. Use action verbs instead of I or we. Check all selections before returning one paragraph. Never claim years using a particular tool.' :
+          'Use 5–8 distinct relevant terms from focus naturally when available, including every term in selectedKeywords. Connect skills to responsibilities. Avoid keyword lists.',
         automatic || input.watchSummary ? 'Improve the original summary. Preserve relevant job terms already present and integrate selected terms into concrete tasks. Keep overall tenure separate from years using any tool. Avoid repeated wording and generic self-praise.' : '',
         automatic ? 'Write from facts (ranked work and project lines) first. Use the original only for context. Open with the kind of work and products, never a list of tools. Use posting terminology to explain related work. The target title is a goal. Never turn posting requirements into past work. Include specific tools and a concrete example from the most relevant entry.' : '',
         'Use the current draft and notes. Do not invent employers, qualifications, accomplishments or metrics. Never describe listed skills as things the applicant hopes to learn. If mentioning location, use the current location only. Omit contact details.',
@@ -82,7 +84,9 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
       ]).join(' '),
     },
     { role: 'user', content: JSON.stringify({
-      ...input, duration, previousAttempt, jobTerms: undefined, focus: targetedSummary ? focus : undefined,
+      ...input, duration, previousAttempt,
+      missingKeywords: multi && previousAttempt ? preferred.filter(term => !containsJobKeyword(previousAttempt, term)) : undefined,
+      jobTerms: undefined, focus: targetedSummary ? focus : undefined,
       evidence: input.facts && !targetedSummary ? '' : input.evidence,
     }) },
   ], config, { schema: z.object({ text: text(5000).min(1).nullable() }), temperature: previous.size ? 0.5 : 0.2, maxTokens: input.kind === 'section' ? 1500 : 500 });
