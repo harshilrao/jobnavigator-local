@@ -847,7 +847,7 @@ export interface CanonicalResume {
     technologies: string[];
     url?: string;
   }>;
-  awards?: CanonicalResume['certifications'];
+  awards?: Array<CanonicalResume['certifications'][number] & { description?: string | null }>;
   certifications: Array<{
     name: string;
     issuer: string;

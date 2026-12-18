@@ -40,7 +40,7 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
     return { error: 'Select a keyword, enter wording or provide a job description.' };
   }
   const { terms, focus: ranked } = targetedSummary
-    ? summaryFocus(input.jdText!, input.jobTerms, input.keyword, input.evidence)
+    ? summaryFocus(input.jdText!, input.jobTerms, input.keyword, automatic ? facts : input.evidence)
     : { terms: [], focus: [] };
   const preferred = input.selectedKeywords?.length ? input.selectedKeywords : input.keyword ? [input.keyword] : [];
   const focus = [...new Set([...preferred, ...ranked])].slice(0, 12);
@@ -62,7 +62,7 @@ export async function suggestResumeSectionEdit(ownerId: string, input: z.infer<t
         'Next, describe a concrete contribution using relevant tools. Close with the practical effect on users, quality, reliability or another priority of this role.',
         'Use 5–8 distinct relevant terms from focus naturally when available, including every term in selectedKeywords. Connect skills to responsibilities. Avoid keyword lists.',
         automatic || input.watchSummary ? 'Improve the original summary. Preserve relevant job terms already present and integrate selected terms into concrete tasks. Keep overall tenure separate from years using any tool. Avoid repeated wording and generic self-praise.' : '',
-        automatic ? 'Use new job terminology to describe related work, even when the original wording differs. The target title is a goal. Never turn posting requirements into past work. Include specific tools and a concrete example from the most relevant entry.' : '',
+        automatic ? 'Write from facts (ranked work and project lines) first. Use the original only for context. Open with the kind of work and products, never a list of tools. Use posting terminology to explain related work. The target title is a goal. Never turn posting requirements into past work. Include specific tools and a concrete example from the most relevant entry.' : '',
         'Use the current draft and notes. Do not invent employers, qualifications, accomplishments or metrics. Never describe listed skills as things the applicant hopes to learn. If mentioning location, use the current location only. Omit contact details.',
         'Avoid first person, career objectives, aspirations and clichés such as interested in, seeking, eager to learn, passionate about, dynamic professional, proven track record, results-driven and highly motivated.',
         input.experienceAction === 'humanize' ? 'Rewrite the original in natural, direct language. Keep its meaning, numbers and technologies. Do not introduce new claims.' : '',

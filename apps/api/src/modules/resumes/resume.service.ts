@@ -486,7 +486,7 @@ Schema:
   "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
   "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
   "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
-  "awards": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "awards": [{ "name": "string", "description": "string?", "issuer": "string", "date": "string?", "url": "string?" }],
   "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
 }`;
 
@@ -844,6 +844,7 @@ export async function exportCanonicalResumeToDocx(canonical: CanonicalResume, op
     addHeading('Achievements and Recognition', HeadingLevel.HEADING_2);
     for (const award of canonical.awards) {
       addParagraph([award.name, award.issuer, award.date].filter(Boolean).join(' | '));
+      if (award.description) addParagraph(award.description);
     }
   }
 

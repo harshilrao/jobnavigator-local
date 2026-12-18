@@ -19,7 +19,7 @@ export const unfinishedWording = /\[(?:insert|add|name|company|role|skill|metric
 
 // Compare the earliest possible start to the latest possible end for partial dates.
 function dateBound(value: Text, end = false) {
-  const parts = /^(\d{4})(?:-(0[1-9]|1[0-2])(?:-(\d{2}))?)?$/.exec(value?.trim() ?? '');
+  const parts = /^(\d{4})(?:-(0[1-9]|1[0-2])(?:-(\d{2}))?)?$/.exec(value?.trim().replace(/^(\d{2})[/-](\d{4})$/, '$2-$1') ?? '');
   if (!parts) return undefined;
   const year = Number(parts[1]);
   const month = Number(parts[2] ?? (end ? 12 : 1));
@@ -91,7 +91,7 @@ export function scanAutoResume(draft: WatchResume, terms: string[], only?: Watch
       if (item.highlights.length > 7) add(section, label + ' has more than seven bullets. Keep the most relevant contributions.');
       if (new Set(lines.map(resumeContributionKey)).size < lines.length) add(section, label + ' repeats a contribution. Keep the clearest version.');
       wording(section, lines.join('\n'), label);
-      const weak = item.highlights.findIndex(line => /^(?:responsible for|duties included|tasked with)\b/i.test(line.trim()));
+      const weak = item.highlights.findIndex(line => /^(?:responsible for|duties included|tasked with|hired as|worked extensively|hands-on experience with)\b/i.test(line.trim()));
       if (weak >= 0) add(section, label + ', bullet ' + (weak + 1) + ' lists a duty. Start with an action and describe the result.');
     }
   }
@@ -109,7 +109,7 @@ export function scanAutoResume(draft: WatchResume, terms: string[], only?: Watch
       if (relevant.length - missing.length < Math.min(3, relevant.length))
         add('summary', 'Connect a contribution to relevant terms such as ' + missing.slice(0, 3).join(', ') + '.');
       const unsupported = terms.filter(term => containsJobKeyword(text, term, true) && !relevant.includes(term));
-      if (unsupported.length) add('summary', 'Verify terms mentioned only in the summary against your work or training — ' + unsupported.join(', ') + '.');
+      if (unsupported.length) add('summary', 'Terms used only in the summary — ' + unsupported.join(', ') + '.');
     }
   }
   return findings.sort((a, b) => Number(b.level === 'error') - Number(a.level === 'error'));

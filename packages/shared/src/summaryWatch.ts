@@ -22,7 +22,7 @@ export function summaryWarnings(text: string, terms: string[], context: SummaryC
   const lines = Array.from(sentences.segment(text), part => part.segment.trim());
   if (lines.length !== 3) messages.push('Aim for three sentences covering the role, a contribution and its effect.');
   if (pronouns.test(text)) messages.push('Remove personal pronouns. Lead with the role or action.');
-  if (/\b(?:(?:strong|solid|extensive) (?:background|track record)|proven track record|highly (?:motivated|skilled)|results[- ]driven|dynamic professional)\b/i.test(text))
+  if (/\b(?:(?:strong|solid|extensive) (?:background|track record)|proven track record|highly (?:motivated|skilled)|results[- ]driven|dynamic professional|strong team player|passion for|committed to leveraging)\b/i.test(text))
     messages.push('Replace generic praise with a specific action and its result.');
   const all = [...new Set([...selected, ...terms])];
   for (const line of lines) {

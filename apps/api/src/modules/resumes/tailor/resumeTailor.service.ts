@@ -114,7 +114,7 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string, autom
       throw new Error('Resume text is unavailable. Upload a PDF or DOCX with selectable text.');
     }
     // Cache the source only. A job-specific rewrite or a user's edits must never become the next base.
-    const sourceHash = createHash('sha256').update(originalText).digest('hex');
+    const sourceHash = createHash('sha256').update('sections-v2\0').update(originalText).digest('hex');
     const cached = document.parsedResume?.sourceHash === sourceHash
       ? CanonicalResumeSchema.safeParse(document.parsedResume.content).data : undefined;
     return { originalText, sourceHash, cached, originalDocumentId: document._id, name: document.originalFilename };
@@ -328,7 +328,7 @@ Schema:
   "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
   "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
   "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
-  "awards": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
+  "awards": [{ "name": "string", "description": "string?", "issuer": "string", "date": "string?", "url": "string?" }],
   "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
 }`;
 

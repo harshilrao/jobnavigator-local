@@ -52,3 +52,19 @@ it('leaves the draft intact on provider failure or insufficient job information'
   expect(await improveMatch(draft, '', [], generate)).toBe(draft);
   expect(generate).toHaveBeenCalledTimes(1);
 });
+
+it('retains a useful edit when another edit introduces a generic summary', async () => {
+  const generate = vi.fn().mockResolvedValue({ edits: [
+    rewrite, { id: 'summary', text: 'Highly motivated HTML developer. A strong team player. Passionate about quality assurance.' },
+  ] });
+  const result = await improveMatch(draft, jd, [], generate);
+  expect(result.experience[0].highlights).toEqual([improved]);
+  expect(result.basics.summary).toBe(draft.basics.summary);
+});
+
+it('scores a named product once and recognizes action verbs for the work performed', () => {
+  const work = { ...draft, experience: [{ ...draft.experience[0], highlights: ['Tested and debugged storefront updates.'] }] };
+  const jd = 'Required: SQL Server, Testing, Troubleshooting';
+  expect(resumeMatch(work, jd, []).missing).toEqual(['SQL Server']);
+  expect(resumeMatch(work, jd + ', SQL', []).missing).toEqual(['SQL', 'SQL Server']);
+});

@@ -4,15 +4,15 @@ const skillsHeading = /^(?:(?:technical |technology |professional |core )?skills
 const groupLabel = /^(?:operating systems|(?:programming|query) languages|scripting(?: & web technologies)?|web technologies|back[ -]?end(?: & databases)?|front[ -]?end|databases|tools(?: & platforms)?|cloud(?: & devops)?|devops|frameworks(?: & libraries)?|libraries|tech(?:nology)? stack)$/i;
 const educationHeading = /^(?:education|academic background|academic qualifications)$/i;
 const certificationHeading = /^(?:certificates|certifications|activities|achievements|awards|honou?rs|recognition)$/i;
-const recognitionHeading = /^(?:achievements|awards|honou?rs|recognition)$/i;
-const summaryHeading = /^(?:(?:professional |career )?summary|(?:professional )?profile)(?:\s*:\s*(.*))?$/i;
+const recognitionHeading = /^(?:activities|achievements|awards|honou?rs|recognition)$/i;
+const summaryHeading = /^(?:(?:professional |career )?(?:summary|objective)|(?:professional )?profile)(?:\s*:\s*(.*))?$/i;
 const projectsHeading = /^(?:(?:academic|personal|selected|technical|professional|relevant|key|university)\s+)?projects?$/i;
 const workHeading = /^(?:(?:(?:professional|work|relevant|employment|career|additional) )?experience|(?:work|employment) history|employment)$/i;
 const nextSection = /^(?:(?:spoken )?languages|language proficiency|volunteer(?:ing| experience)?|references|interests|publications|professional development|training|courses|contact(?: information)?|links)$/i;
 
 export const resumeSkillExtractionInstructions = 'Copy individual skills explicitly listed in the resume’s skills section. Keep the original names and qualifiers, including basics, fundamentals and stated proficiency. Keep role and project technologies under their own entries. Omit headings, standalone proficiency labels, planned learning, and technologies the candidate says they have not used.';
 
-export const resumeSectionInstructions = 'Transcribe responsibilities, bullets, and languages in their original order and wording. Copy the job title into title and the employer into company, even when they share a source line. Copy the professional headline when explicitly shown. Copy the full hyperlink destinations, including URLs appended to PDF lines by annotation extraction. Copy each named project with its documented functionality, implementation, tools and URL. Preserve every institution, including entries without a named degree. Keep institution, degree, field of study, location and dates separate. Put credentials in certifications and awards or recognition in awards. Keep job achievements under the role where they are documented. Copy entry names and any stated issuer and date.';
+export const resumeSectionInstructions = 'Transcribe responsibilities, bullets, and languages in their original order and wording. Copy the job title into title and the employer into company, even when they share a source line. Use only a short explicit role as headline. Put objectives in summary. Never copy a global skills list into projects. Include the result of each award in its description. Copy the full hyperlink destinations, including URLs appended to PDF lines by annotation extraction. Copy each named project with its documented functionality, implementation, tools and URL. Preserve every institution, including entries without a named degree. Keep institution, degree, field of study, location and dates separate. Put credentials in certifications and awards or recognition in awards. Keep job achievements under the role where they are documented. Copy entry names and any stated issuer and date.';
 const technologyHints = [
   'Apex', 'Apex test classes', 'Bash', 'Batch Apex', 'CSS', 'Dart', 'Debugging', 'FastAPI', 'Flutter', 'HTML',
   'Lightning Web Components', 'LWC', 'macOS', 'PowerShell', 'Pull requests', 'React Native', 'Salesforce deployments',
@@ -38,6 +38,8 @@ const unique = (names: string[]) => [...new Map(names.map(name =>
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function retainDatePrecision<T extends string | null | undefined>(date: T, source?: string): T | string {
+  const monthFirst = /^(0[1-9]|1[0-2])[/-](\d{4})$/.exec(date ?? '');
+  if (monthFirst && source) return monthFirst[2] + '-' + monthFirst[1];
   const parsed = /^(\d{4})-(\d{2})-01$/.exec(date ?? '');
   if (!source || !parsed || !months[Number(parsed[2]) - 1] || source.includes(parsed[0])) return date;
   const year = parsed[1];
@@ -52,7 +54,7 @@ function sectionOf(line: string) {
   if (projectsHeading.test(heading)) return 'projects';
   if (educationHeading.test(heading)) return 'education';
   const labels = heading.split(/\s*(?:,\s*(?:and\b)?|&|\band\b)\s*/i);
-  if (labels.every(label => recognitionHeading.test(label))) return 'awards';
+  if (labels.every(label => recognitionHeading.test(label)) && !/^activities$/i.test(heading)) return 'awards';
   if (labels.every(label => certificationHeading.test(label))) return 'certifications';
   const label = heading.split(':', 1)[0].trim();
   if (workHeading.test(label) || nextSection.test(label) || skillsHeading.test(label)) return 'other';
@@ -68,7 +70,7 @@ function resumeSections(resume: CanonicalResume, source: string) {
       const inlineSummary = summaryHeading.exec(line.trim())?.[1];
       if (inlineSummary) sections.summary.push(inlineSummary);
     }
-    else if (section && section !== 'other') sections[section].push(line);
+    else if (section && section !== 'other' && line.trim()) sections[section].push(line.trim());
   }
   const academicText = sections.education.join('\n');
   const awardText = sections.awards.join('\n');
@@ -105,11 +107,36 @@ function resumeSections(resume: CanonicalResume, source: string) {
     }
   }
   for (const [index, line] of sections.awards.entries()) {
-    const name = line.trim();
+    const [name, organization, year] = line.split(/\s*\|\s*/);
+    if (name && organization && year && /\b(?:19|20)\d{2}\b/.test(year)) {
+      const next = sections.awards[index + 1] ?? '';
+      const description = !next.includes('|') && /[.!?]$/.test(next) ? next : undefined;
+      const repeated = honors.filter(item => (!item.date || item.date.includes(year))
+        && (appearsIn(name, item.name) || appearsIn(item.name, name) || (description && appearsIn(item.name, description))));
+      for (const item of repeated) honors.splice(honors.indexOf(item), 1);
+      honors.push({ ...repeated[0], name, issuer: organization, date: year, description: description || repeated[0]?.description });
+      continue;
+    }
+    if (honors.some(item => item.description === line)) continue;
     if (!/\b(?:hackathon|award|winner|finalist|honou?rs|prize|dean)\b/i.test(name) ||
       honors.some(honor => appearsIn(honor.name, name) || appearsIn(name, honor.name))) continue;
     const [issuer, date] = (sections.awards[index + 1] ?? '').split(/\s+\/\s+/);
     honors.push({ name, issuer: date ? issuer.trim() : '', date: date?.trim() });
+  }
+  // DOCX table rows sometimes arrive joined immediately after the preceding date.
+  const rows = sections.education.join('\n').split(/\n|(?<=\d{2}\/\d{4})(?=[A-Z])/);
+  for (const row of rows) {
+    const [credential, school, dates] = row.split(/\s*\|\s*/);
+    const period = /^(\d{2}\/\d{4})\s+(?:to|[-–—])\s+(\d{2}\/\d{4}|present)$/i.exec(dates ?? '');
+    if (!credential || !school || !period) continue;
+    const [institution, ...location] = school.split(/,\s*/);
+    const [degree, fieldOfStudy] = credential.split(/\s+in\s+|,\s+/i, 2);
+    const matches = education.filter(item => (appearsIn(institution, item.institution) || appearsIn(credential, item.institution))
+      && (!item.fieldOfStudy || appearsIn(item.fieldOfStudy, credential))
+      && (!item.degree || appearsIn(degree, item.degree) || appearsIn(item.degree, credential)));
+    const record = { institution, degree, fieldOfStudy, location: location.join(', '), startDate: period[1], endDate: period[2] };
+    if (matches.length === 1) Object.assign(matches[0], record);
+    else if (!matches.length) education.push({ ...record, highlights: [] });
   }
   const institutions = sections.education.flatMap((line, index) => {
     const schoolPattern = /^\s*(?:[-•]\s*)?((?:[\p{L}\p{N}.'’&-]+\s+){0,8}(?:college|university|polytechnic|institute)(?:\s+of\s+[\p{L}][\p{L} &'’.-]{1,60})?)(?=\s*[,|–—]|\s*$)/iu;
@@ -152,14 +179,18 @@ function resumeSections(resume: CanonicalResume, source: string) {
   const projectLinks = projects.map(project => {
     const url = documentedUrl(project.url);
     const index = sections.projects.findIndex(line => sourcePhrasePattern(project.name).test(line));
-    if (url || index === -1) return { ...project, url };
+    if (index === -1) return { ...project, url };
     const nextProject = sections.projects.findIndex((line, lineIndex) => lineIndex > index &&
       projects.some(other => other !== project && sourcePhrasePattern(other.name).test(line)));
-    const nearby = sections.projects.slice(index, Math.min(index + 3, nextProject === -1 ? sections.projects.length : nextProject));
-    const urls = nearby.join(' ').match(/https?:\/\/[^\s<>]+/gi) ?? [];
-    return { ...project, url: urls.length === 1 ? urls[0] : null };
+    const block = sections.projects.slice(index, nextProject === -1 ? undefined : nextProject).join('\n');
+    const urls = block.match(/(?:https?:\/\/|\b(?:www\.)?github\.com\/)[^\s<>]+/gi) ?? [];
+    const link = urls.length === 1 ? urls[0].replace(/^(?!https?:\/\/)/i, 'https://') : null;
+    const technologies = project.technologies.filter(term => containsJobKeyword(block, term, true));
+    return { ...project, technologies, url: url || link };
   });
   const contactLines = source.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 12);
+  const firstHeading = contactLines.findIndex(line => sectionOf(line));
+  if (firstHeading >= 0) contactLines.splice(firstHeading);
   const contact = contactLines.join('\n');
   const emails = [...new Set(contact.match(/[\w.+%-]+@[\w.-]+\.[a-z]{2,}/gi) ?? [])];
   const nameLine = contactLines.findIndex(line => line.toLowerCase() === resume.basics.name.trim().toLowerCase());
@@ -171,7 +202,9 @@ function resumeSections(resume: CanonicalResume, source: string) {
     basics: {
       ...resume.basics,
       email: emails.length === 1 ? emails[0] : resume.basics.email,
-      headline: resume.basics.headline && (!source || appearsIn(resume.basics.headline, contact)) ? resume.basics.headline : headline,
+      headline: resume.basics.headline && resume.basics.headline.length <= 80
+        && !/[.!?]$|[\r\n@]/.test(resume.basics.headline) && resume.basics.headline !== resume.basics.summary
+        && (!source || appearsIn(resume.basics.headline, contact)) ? resume.basics.headline : headline,
       linkedin: documentedUrl(resume.basics.linkedin) || contact.match(/https?:\/\/(?:www\.)?linkedin\.com\/in\/[^\s<>]+/i)?.[0] || null,
       github: documentedUrl(resume.basics.github) || contact.match(/https?:\/\/(?:www\.)?github\.com\/[\w-]+(?=\s|$)/i)?.[0] || null,
       website: documentedUrl(resume.basics.website),
