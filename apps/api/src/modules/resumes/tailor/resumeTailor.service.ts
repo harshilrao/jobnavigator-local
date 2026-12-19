@@ -1,6 +1,7 @@
 import { jobOnlyDraft } from './jobOnlyDraft';
 import { autoTailor } from './autoTailor';
 import { ollamaConfig, startAutopilot } from '../autopilot/service';
+import { event } from '../autopilot/activity';
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { z } from 'zod';
@@ -375,6 +376,7 @@ const keywordInstructions = `Use job posting terminology only when equivalent to
 
 async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
+  const setup = input.autopilot ? [event('started', 'Reading the source resume and job description.')] : [];
   const [source, job, template, config] = await Promise.all([
     getBaseResumeContent(ownerId, baseResumeId, input.autoTailor || input.autopilot),
     getJobDescription(ownerId, input.jobId, input.jdText),
@@ -411,6 +413,11 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   let parsedResume: CanonicalResume | undefined;
   if (source.originalText) {
     parsedResume = source.cached;
+    if (input.autopilot) {
+      const message = parsedResume ? 'Reused the previous resume extraction.' : 'Extracting the uploaded resume with Ollama…';
+      setup.push(event('scan', message));
+      progress(message);
+    }
     if (!parsedResume) {
       const parser = input.autopilot ? await ollamaConfig(ownerId) : config ?? await getLLMConfig(ownerId, 'cv_tailor');
       parsedResume = await extractCanonicalResume(parser, source.originalText);
@@ -476,9 +483,12 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   if (!config) {
     stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText);
     for (const item of stages.keywordCoverage.keywords) item.priority = priorities.get(item.keyword);
-    if (input.autopilot) workingResume.education = normalizeResumeEducation(workingResume.education);
+    if (input.autopilot) {
+      workingResume.education = normalizeResumeEducation(workingResume.education);
+      progress('Saving the starting draft and checking job terms…');
+    }
     const response = await saveDraft(workingResume, []);
-    if (input.autopilot) await startAutopilot(ownerId, response.generatedDocumentId, undefined, jobKeywords);
+    if (input.autopilot) await startAutopilot(ownerId, response.generatedDocumentId, undefined, jobKeywords, setup);
     return response;
   }
 

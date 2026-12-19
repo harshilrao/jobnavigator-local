@@ -25,6 +25,15 @@ it('edits only the selected field, rescans it, and stops as soon as the shared t
   expect(start.experience[0].highlights).not.toEqual([edit.text]);
   expect(applyRound(run, best, request, { edits: [edit] })).toBe(best);
   expect(run.progress.history).toHaveLength(1);
+  const log = run.progress.activity!;
+  expect(log.find(item => item.kind === 'accepted')).toMatchObject({
+    round: 1, message: expect.stringMatching(/Role 1, bullet 1.*58% → 91%.*Quality assurance/),
+  });
+  expect(log.at(-2)?.message).toMatch(/Final checks.*review suggestions/);
+  expect(log.at(-1)).toMatchObject({ kind: 'finished', message: expect.stringContaining('Target met') });
+  expect(log.every(entry => Number.isFinite(Date.parse(entry.at)))).toBe(true);
+  expect(JSON.stringify(log)).not.toContain(edit.text);
+  expect(JSON.stringify(log)).not.toContain(draft.basics.email);
 });
 
 it('rejects out-of-scope edits, unsupported tools and metrics and stops after three unsuccessful strategies', () => {
@@ -41,6 +50,12 @@ it('rejects out-of-scope edits, unsupported tools and metrics and stops after th
   expect(strategies.size).toBe(3);
   expect(run.progress.status).toBe('stalled');
   expect(run.progress.score).toBe(run.progress.initialScore);
+  const log = run.progress.activity!.map(entry => entry.message).join('\n');
+  expect(log).toContain('numbers could not be verified');
+  expect(log).toContain('did not support “AWS”');
+  expect(log).toContain('remove the existing term “HTML”');
+  expect(log).toContain('3 consecutive rounds');
+  expect(log).not.toContain('Jane');
 });
 
 it('rotates between useful sections, retains a previous gain and enforces the round limit', () => {
@@ -60,9 +75,23 @@ it('skips unscorable and on-target drafts and does not add unsupported skills to
   const done = prepareRun('run', draft, 'Required: HTML', []);
   expect(done.run.progress.status).toBe('target');
   expect(done.run.progress.history).toEqual([]);
+  expect(done.run.progress.activity?.at(-1)?.message).toContain('No rewrite needed');
   const missing = prepareRun('run', draft, 'Required: HTML, AWS, Kubernetes', []);
   expect(missing.run.progress.status).toBe('stalled');
+  expect(missing.run.progress.activity?.at(-1)?.message).toContain('No more supported edits');
   expect(missing.draft.skills).toEqual(draft.skills);
+});
+
+it('explains rejected edits even when the wording changed and the score stayed flat', () => {
+  const { run, draft: start } = prepareRun('run', draft, jd, []);
+  const request = editRequest(run, start);
+  const best = applyRound(run, start, request, { edits: [{ id: edit.id, text: 'Tested checkout changes and built HTML storefronts.' }] });
+  expect(best).toEqual(start);
+  expect(run.progress.activity).toContainEqual(expect.objectContaining({
+    kind: 'skipped', message: expect.stringContaining('match stayed at 58%'),
+  }));
+  applyRound(run, best, editRequest(run, best), { edits: [] });
+  expect(run.progress.activity?.at(-1)?.message).toContain('Ollama proposed no changes');
 });
 
 it('prioritizes tools used on projects without moving experience between employers', () => {

@@ -489,14 +489,23 @@ it('starts Autopilot from the current editor, follows the saved result and resto
     jobId: 'pilot', generatedDocumentId: 'pilot-doc', templateId: 'layout',
     canonicalResume: starting, originalCanonicalResume: original,
     progress: { id: 'run', status: 'running', score: 65, initialScore: 65, terms: ['SQL'], focus: ['SQL'],
-      section: 'summary', history: [], message: 'Optimizing your summary…' },
+      section: 'summary', history: [], message: 'Optimizing your summary…',
+      activity: [{ at: new Date().toISOString(), kind: 'queued', message: 'Queued a rewrite.' }] },
   };
+  const activity = [...snapshot.progress.activity!,
+    { at: new Date().toISOString(), kind: 'request' as const, round: 1, message: 'Looking for SQL in the summary.' }];
   const finished: api.AutopilotSnapshot = {
     ...snapshot, canonicalResume: { ...starting, basics: { ...starting.basics, summary: 'Built SQL sales dashboards.' } },
     progress: { ...snapshot.progress, status: 'target', score: 82, message: 'Best draft saved.',
+      activity: [...activity,
+        { at: new Date().toISOString(), kind: 'accepted', round: 1, message: 'Summary · 65% → 82%.' },
+        { at: new Date().toISOString(), kind: 'scan', message: 'Final checks · 0 errors · 1 review suggestion.' },
+        { at: new Date().toISOString(), kind: 'finished', message: 'Final match 82% · Target met.' }],
       history: [{ section: 'summary', score: 82, edits: 1 }] },
   };
+  let polls = 0;
   const pilot = vi.spyOn(api, 'resumeAutopilot').mockImplementation(async (_id, command) => {
+    if (!command && !polls++) return { ...snapshot, progress: { ...snapshot.progress, activity } };
     if (!command) return finished;
     if (command.action === 'pause') return { ...snapshot, progress: { ...snapshot.progress, status: 'paused' } };
     return snapshot;
@@ -518,7 +527,15 @@ it('starts Autopilot from the current editor, follows the saved result and resto
   expect(screen.getByRole('button', { name: 'Review & finish' }).hasAttribute('disabled')).toBe(true);
   await click('Pause');
   await click('Resume Autopilot');
+  await screen.findByText(/Waiting for Ollama/, {}, { timeout: 2500 });
+  expect(screen.getByText('Looking for SQL in the summary.')).toBeTruthy();
   await screen.findByText('Best draft saved.', {}, { timeout: 3500 });
+  expect(screen.queryByText(/Waiting for Ollama/)).toBeNull();
+  expect(screen.getByText(/No automatic edits are running/)).toBeTruthy();
+  expect(screen.getByText('Summary · 65% → 82%.')).toBeTruthy();
+  await click('Show all (5)');
+  expect(screen.getByText('Queued a rewrite.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Download log' })).toBeTruthy();
   expect(screen.getByTitle('Live resume preview').getAttribute('srcdoc')).toContain('SQL');
   expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('82');
   fireEvent.change(screen.getByLabelText('Professional summary'), { target: { value: 'Temporary manual change.' } });
@@ -529,9 +546,10 @@ it('starts Autopilot from the current editor, follows the saved result and resto
   render(view);
   await click('Reopen Autopilot draft');
   expect(await screen.findByDisplayValue('Built SQL sales dashboards.')).toBeTruthy();
+  expect(screen.getByText('Final match 82% · Target met.')).toBeTruthy();
   expect(api.tailorResumeAsync).toHaveBeenCalledTimes(1);
   localStorage.removeItem(['resume-autopilot', api.getCurrentUser()?.id, 'pilot'].join(':'));
-});
+}, 10000);
 
 it('starts with no uploads and lets the applicant confirm skills and add the first role', async () => {
   const draft: api.CanonicalResume = {

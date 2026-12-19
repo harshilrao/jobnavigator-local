@@ -1,4 +1,4 @@
-import type { AutopilotAction, AutopilotProgress, ResumeWatch } from '@jobnavigator/shared';
+import type { AutopilotAction, AutopilotEvent, AutopilotProgress, ResumeWatch } from '@jobnavigator/shared';
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
@@ -960,6 +960,7 @@ export type GeneratedDocumentType = 'resume' | 'cover-letter';
 export type GeneratedDocumentStatus = 'draft' | 'approved' | 'exported';
 
 export interface GeneratedDocumentView {
+  autopilotLog?: AutopilotEvent[];
   hasAutopilot?: boolean;
   id: string;
   ownerId: string;

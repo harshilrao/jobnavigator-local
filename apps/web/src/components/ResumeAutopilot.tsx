@@ -1,4 +1,5 @@
 import { autopilotLimit, matchTarget, type AutopilotAction, type AutopilotProgress } from '@jobnavigator/shared';
+import { AutopilotLog } from './AutopilotLog';
 
 interface Props {
   progress?: AutopilotProgress;
@@ -59,14 +60,16 @@ export function ResumeAutopilot({ progress: p, busy, edited, onCommand }: Props)
         {p.focus.map(term => <span key={term} className="rounded-md bg-indigo-50 px-2 py-1 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-100">{term}</span>)}
       </div>}
       <div className="flex flex-wrap justify-between gap-2 text-sm text-slate-600 dark:text-slate-300">
-        <span>JobNavigator estimate · {active ? 'Edits save automatically. You can leave this tab.' : 'Review before approval.'}</span>
-        {!!p.history.length && <details>
+        <span>JobNavigator estimate · {active ? 'Edits save automatically. You can leave this tab.'
+          : 'No automatic edits are running. The resume watcher lists any remaining issues for your review.'}</span>
+        {!p.activity?.length && !!p.history.length && <details>
           <summary className="cursor-pointer">Round history</summary>
           <ol className="mt-2 space-y-1">{p.history.map((step, index) => <li key={index}>
             {index + 1}. <span className="capitalize">{step.section}</span> · {step.edits ? 'Updated' : 'Kept previous draft'} · {step.score}%
           </li>)}</ol>
         </details>}
       </div>
+      {p.activity && <AutopilotLog key={p.id} events={p.activity} running={p.status === 'running'} />}
     </>}
   </section>;
 }

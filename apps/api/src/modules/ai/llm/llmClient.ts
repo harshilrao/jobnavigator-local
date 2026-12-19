@@ -531,13 +531,14 @@ export async function callLLMWithJson<T>(
   config: LLMConfig,
   options?: {
     signal?: AbortSignal;
+    onRetry?: () => Promise<void>;
     temperature?: number;
     maxTokens?: number;
     cachedPrefix?: string;
     schema?: ZodType<T, ZodTypeDef, unknown>;
   },
 ): Promise<T> {
-  const { schema, ...requestOptions } = options ?? {};
+  const { schema, onRetry, ...requestOptions } = options ?? {};
   const parse = (reply: string): T => {
     const json = requireModelJson<T>(reply);
     if (!schema) return json;
@@ -549,6 +550,8 @@ export async function callLLMWithJson<T>(
   try {
     return parse(response.content);
   } catch {
+    options?.signal?.throwIfAborted();
+    await onRetry?.();
     const retryResponse = await callLLM([
       ...messages,
       { role: 'user', content: `${JSON_ONLY_NUDGE} Include the fields and types specified above.` },

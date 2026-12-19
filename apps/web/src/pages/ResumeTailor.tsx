@@ -2,6 +2,7 @@ import { useTabReturn } from '@/layout/WorkspaceTabs';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { LiveResumeWatcher, AutoResumeWatcher } from '../components/AutoResumeWatcher';
 import { ResumeAutopilot } from '../components/ResumeAutopilot';
+import { AutopilotLog } from '../components/AutopilotLog';
 import { matchTarget, type AutopilotAction } from '@jobnavigator/shared';
 import { type ResumeWatch, type SummaryContext, reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -277,6 +278,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
           const current = previous.pilot?.progress;
           const next = snapshot.progress;
           if (!previous.error && next.id === current?.id && next.status === current.status
+            && next.activity?.length === current.activity?.length
             && next.history.length === current.history.length && next.message === current.message) return previous;
           return showAutopilot(previous, snapshot);
         });
@@ -800,6 +802,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
           {exporting && <span role="status">Preparing download…</span>}
           <Link className="text-sm font-semibold underline sm:ml-auto" to={`/applications/${jobId}?resume=${state.generatedDocId}`}>Continue to application</Link>
         </div>
+        {state.pilot?.progress.activity && <AutopilotLog events={state.pilot.progress.activity} />}
         <div className="mx-auto max-w-4xl"><DocumentPreview title="Approved resume" html={renderedHtml} /></div>
         {history && <details className={panel}><summary className="cursor-pointer">Revision history</summary>{history}</details>}
         <details className={panel + ' space-y-3'} open={state.selectedRevision ? true : undefined}>

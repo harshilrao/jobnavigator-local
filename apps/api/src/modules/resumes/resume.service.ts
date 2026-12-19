@@ -42,6 +42,7 @@ export interface CoverLetterTemplateView {
 
 export interface GeneratedDocumentView {
   hasAutopilot?: boolean;
+  autopilotLog?: GeneratedDocumentDoc['autopilotLog'];
   id: string;
   ownerId: string;
   jobId: string;
@@ -1089,8 +1090,10 @@ export async function approveGeneratedDocument(
   ownerId: string, documentId: string, canonicalResume?: CanonicalResume, confirmedCorrections: ResumeFactCorrection[] = [],
 ): Promise<GeneratedDocumentView | null> {
   let sourceFacts: CanonicalResume | undefined;
+  let autopilotLog: GeneratedDocumentDoc['autopilotLog'];
   if (canonicalResume) {
-    const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts');
+    const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts +autopilot');
+    autopilotLog = draft?.autopilot?.progress.activity;
     canonicalResume = { ...canonicalResume, education: normalizeResumeEducation(canonicalResume.education) };
     if (draft?.sourceFacts) {
       sourceFacts = { ...draft.sourceFacts, education: normalizeResumeEducation(draft.sourceFacts.education) };
@@ -1103,6 +1106,7 @@ export async function approveGeneratedDocument(
     { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter',
       'autopilot.progress.status': { $nin: ['running', 'paused'] } },
     { $unset: { autopilot: 1 }, $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}),
+      ...(autopilotLog ? { autopilotLog } : {}),
       ...(sourceFacts ? { sourceFacts } : {}) } },
     { new: true },
   );
@@ -1210,7 +1214,7 @@ export async function listGeneratedDocuments(ownerId: string, jobId?: string): P
 
 /** Get a single generated document */
 export async function getGeneratedDocument(ownerId: string, documentId: string): Promise<GeneratedDocumentView | null> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+autopilotLog');
   return doc ? mapGeneratedDocument(doc) : null;
 }
 
@@ -1224,6 +1228,7 @@ export async function deleteGeneratedDocument(ownerId: string, documentId: strin
 function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView {
   return {
     ...(doc.autopilot ? { hasAutopilot: true } : {}),
+    ...(doc.autopilotLog ? { autopilotLog: doc.autopilotLog } : {}),
     id: doc._id.toString(),
     ownerId: doc.ownerId.toString(),
     jobId: doc.jobId.toString(),

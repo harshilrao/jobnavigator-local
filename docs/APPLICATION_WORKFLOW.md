@@ -32,6 +32,8 @@ Ollama suggests changes to the summary, experience and projects. JobNavigator or
 
 The run stops at the target, when there are no supported edits left, after three consecutive rounds without improvement, or after 15 rounds. Use **Pause** and **Resume Autopilot** to suspend and continue, or **Stop Autopilot** to keep the best saved draft and edit it yourself. **Restore best version** replaces subsequent manual edits with the saved result.
 
+**Activity log** shows the latest events first. Choose **Show all** to see which terms Ollama worked on, each accepted or skipped change, score changes and the stopping reason. The resume watcher can still flag issues after editing stops. Choose **Auto detect errors** to see those details. **Download log** saves a chronological text file with UTC timestamps. Each new run replaces the previous log, so download it before rerunning if you want to compare runs. After approval, find the saved log under **Tailored documents → Expand**.
+
 Keep the API, database and Ollama running. You can close Chrome and return through **Tailored documents → Open Autopilot**. After an API restart, resume from the saved draft. Autopilot uses the configured Ollama model for resume tailoring, or `OLLAMA_MODEL` if the normal document provider is different. It never submits an application. Check the final facts and formatting, then choose **Review & finish → Approve resume** to enable downloads.
 
 ## Gmail reply checks

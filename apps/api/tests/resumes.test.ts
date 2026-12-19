@@ -303,6 +303,9 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       const get = async () => (await request(pilot)).json();
       const { progress } = await get();
       expect(progress.status).toBe('running');
+      await vi.waitFor(async () => expect((await get()).progress.activity.at(-1)).toMatchObject({
+        kind: 'request', message: expect.stringContaining('Quality assurance'),
+      }));
       expect((await request(pilot, undefined, otherToken)).status).toBe(404);
       const command = { runId: progress.id, action: 'pause' };
       expect((await request(pilot, command, otherToken)).status).toBe(404);
@@ -313,9 +316,12 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       expect((await request(pilot, { ...command, action: 'resume' })).status).toBe(200);
       expect((await request(pilot, { ...command, action: 'stop' })).status).toBe(200);
       expect((await get()).progress.status).toBe('stopped');
+      const stopped = (await get()).progress.activity;
+      expect(stopped.map((entry: { kind: string }) => entry.kind)).toEqual(expect.arrayContaining(['paused', 'resumed']));
+      expect(stopped.at(-1).kind).toBe('stopped');
       holdModel = undefined;
       release();
-      replies.push({ edits: [{ id: 'experience0.0', text: replacement }] });
+      replies.push({ bad: 'Do not include this raw response' }, { edits: [{ id: 'experience0.0', text: replacement }] });
       const current = { ...source, basics: { ...source.basics, location: 'Hamilton, ON' } };
       const started = await request(pilot, { action: 'start', draft: current });
       expect(started.status).toBe(200);
@@ -323,6 +329,9 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       await vi.waitFor(async () => expect((await get()).progress.status).not.toBe('running'), { timeout: 4000 });
       const final = await get();
       expect(final.progress.status).toBe('target');
+      expect(final.progress.activity.at(-1).kind).toBe('finished');
+      expect(final.progress.activity).toContainEqual(expect.objectContaining({ kind: 'retry' }));
+      expect(JSON.stringify(final.progress.activity)).not.toContain('Do not include this raw response');
       expect(final.progress.score).toBeGreaterThanOrEqual(80);
       expect(final.originalCanonicalResume.experience[0].highlights).toEqual([bullet]);
       expect(final.canonicalResume.basics.location).toBe('Hamilton, ON');
@@ -340,6 +349,8 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
       expect((await request(path + '/approve', { canonicalResume: final.canonicalResume,
         confirmedCorrections: [{ field: 'basics.location', before: source.basics.location, after: 'Hamilton, ON' }] })).status).toBe(200);
       expect((await request(pilot, { action: 'start', draft: current })).status).toBe(404);
+      expect((await (await request(path)).json()).autopilotLog).toEqual(final.progress.activity);
+      expect((await request(path, undefined, otherToken)).status).toBe(404);
     } finally {
       holdModel = undefined;
       release();
