@@ -17,7 +17,7 @@ type Request = {
   fields: { id: string; text: string; context: string }[];
 };
 
-function editable(draft: CanonicalResume) {
+export function editable(draft: CanonicalResume) {
   const fields = new Map<string, { text: string; context: string; set: (text: string) => void }>();
   fields.set('summary', { text: draft.basics.summary ?? '', context: draft.basics.headline ?? '',
     set: text => { draft.basics.summary = text; } });

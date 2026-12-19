@@ -1,6 +1,6 @@
 import { useTabActive } from '@/layout/WorkspaceTabs';
 import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   listGeneratedDocuments,
   getGeneratedDocument,
@@ -280,6 +280,10 @@ export function GeneratedDocuments() {
                               >
                                 Preview
                               </button>
+                              {doc.hasAutopilot && doc.status === 'draft' && (
+                                <Link className="rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                                  to={'/jobs/' + doc.jobId + '/tailor?autopilot=' + doc.id}>Open Autopilot</Link>
+                              )}
                               {doc.status === 'draft' && doc.type === 'cover-letter' && (
                                 <button
                                   onClick={() => handleApprove(doc.id)}

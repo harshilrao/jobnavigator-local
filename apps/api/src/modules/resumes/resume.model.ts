@@ -1,4 +1,5 @@
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
+import type { AutopilotRun } from './autopilot/optimizer';
 import mongoose, { type Document, type Model } from 'mongoose';
 
 /** Resume template document */
@@ -164,6 +165,7 @@ export interface GeneratedDocumentDoc extends Document {
   status: GeneratedDocumentStatus;
   canonicalContent: CanonicalResume | CanonicalCoverLetter;
   sourceFacts?: CanonicalResume;
+  autopilot?: AutopilotRun & { ticket: string };
   confirmedCorrections?: ResumeFactCorrection[];
   templateId?: mongoose.Types.ObjectId;
   templateName?: string;
@@ -238,6 +240,7 @@ const GeneratedDocumentSchema = new mongoose.Schema<GeneratedDocumentDoc>({
   status: { type: String, enum: ['draft', 'approved', 'exported'], default: 'draft' },
   canonicalContent: { type: mongoose.Schema.Types.Mixed, required: true },
   sourceFacts: { type: mongoose.Schema.Types.Mixed, select: false },
+  autopilot: { type: mongoose.Schema.Types.Mixed, select: false },
   confirmedCorrections: { type: mongoose.Schema.Types.Mixed, select: false },
   templateId: { type: mongoose.Schema.Types.ObjectId, ref: 'ResumeTemplate' },
   templateName: { type: String },

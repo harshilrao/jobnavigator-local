@@ -142,3 +142,4 @@ export { experienceMonths } from './experienceMonths';
 export * from './resumeWatcher';
 export * from './summaryWatch';
 export * from './resumeMatch';
+export * from './resumeAutopilot';

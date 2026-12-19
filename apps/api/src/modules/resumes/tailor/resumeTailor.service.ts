@@ -1,5 +1,6 @@
 import { jobOnlyDraft } from './jobOnlyDraft';
 import { autoTailor } from './autoTailor';
+import { ollamaConfig, startAutopilot } from '../autopilot/service';
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { z } from 'zod';
@@ -21,7 +22,7 @@ import { isGroundedRewrite, summaryInstructions } from './resumeRewritePolicy';
 import { resumeChanges } from './resumeChanges';
 import { validateResume } from '../resumeValidation';
 import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, selectSummarySentences, suggestSourceSummary } from './sourceResumeFacts';
-import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
+import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, savedResumeContent, type TailoredResumeResponse } from '../resume.service';
 
 const texts = z.array(z.string().trim().min(1));
 const rewriteSchema = z.object({
@@ -79,6 +80,7 @@ const correctionSchema = z.object({
 });
 
 interface TailorResumeInput {
+  autopilot?: boolean;
   editorOnly?: boolean;
   autoTailor?: boolean;
   baseResumeId: string;
@@ -122,9 +124,8 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string, autom
 
   const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
   if (!resume) throw new Error('Base resume not found');
-  const approved = await GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
-    .select('canonicalContent').sort({ updatedAt: -1 }).lean();
-  return { resume: approved?.canonicalContent ?? resume.jsonData, originalDocumentId: resume.originalDocumentId, parentId: resume._id, name: resume.name };
+  const saved = await savedResumeContent(ownerId, baseResumeId);
+  return { resume: saved ?? resume.jsonData, originalDocumentId: resume.originalDocumentId, parentId: resume._id, name: resume.name };
 }
 
 /**
@@ -375,10 +376,10 @@ const keywordInstructions = `Use job posting terminology only when equivalent to
 async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
   const [source, job, template, config] = await Promise.all([
-    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor),
+    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor || input.autopilot),
     getJobDescription(ownerId, input.jobId, input.jdText),
     input.templateId ? getResumeTemplate(ownerId, input.templateId) : getDefaultResumeTemplate(ownerId),
-    input.editorOnly ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
+    input.editorOnly || input.autopilot ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
   ]);
   if (!template) throw new Error('Resume template not found');
   const selectedTemplate = template;
@@ -411,7 +412,8 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   if (source.originalText) {
     parsedResume = source.cached;
     if (!parsedResume) {
-      parsedResume = await extractCanonicalResume(config ?? await getLLMConfig(ownerId, 'cv_tailor'), source.originalText);
+      const parser = input.autopilot ? await ollamaConfig(ownerId) : config ?? await getLLMConfig(ownerId, 'cv_tailor');
+      parsedResume = await extractCanonicalResume(parser, source.originalText);
       await OriginalDocument.updateOne(
         { _id: source.originalDocumentId, ownerId, extractedText: source.originalText, deletedAt: { $exists: false } },
         { $set: { parsedResume: { sourceHash: source.sourceHash, content: parsedResume } } },
@@ -423,6 +425,10 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     if (parsed.success) parsedResume = sourceResumeFacts(parsed.data);
   }
   const profile = input.autoTailor && (baseResumeId === 'job-description' || baseResumeId === 'persona');
+  if (input.autopilot && baseResumeId === 'persona' && (!parsedResume?.basics.name.trim()
+    || !(parsedResume.skills.length || parsedResume.experience.length || parsedResume.projects.length))) {
+    throw new Error('Add your name and skills or experience to your profile, or choose an uploaded resume for Autopilot.');
+  }
   if (!parsedResume || (!profile && !parsedResume.basics.name.trim())) throw new Error('Could not identify the name on the base resume.');
   const workingResume = {
     ...parsedResume,
@@ -470,7 +476,10 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   if (!config) {
     stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText);
     for (const item of stages.keywordCoverage.keywords) item.priority = priorities.get(item.keyword);
-    return saveDraft(workingResume, []);
+    if (input.autopilot) workingResume.education = normalizeResumeEducation(workingResume.education);
+    const response = await saveDraft(workingResume, []);
+    if (input.autopilot) await startAutopilot(ownerId, response.generatedDocumentId, undefined, jobKeywords);
+    return response;
   }
 
   if (profile && !workingResume.basics.summary?.trim() && !workingResume.experience.length &&

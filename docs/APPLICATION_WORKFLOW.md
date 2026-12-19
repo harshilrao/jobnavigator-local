@@ -24,6 +24,16 @@ For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER
 4. In **Create cover letter**, choose the approved resume for this job. The letter uses the selected posting for the hiring company and the resume for past employers.
 5. In **Applications**, save the approved document versions, questions, and notes for the job. Mark the draft **Ready for review**. For compatible hosted forms, choose the contact details to fill and review them in the assisted browser before continuing. Enter screening answers, attach files, and submit yourself on the employer form. Record **Applied** after you confirm submission.
 
+## Resume Autopilot
+
+Open **Jobs → Tailor resume**, choose an uploaded resume or a completed profile, and select **Start Autopilot**. You can also start from a draft in the editor. Apply any pending bullet edits first. Autopilot uses the draft shown in the preview.
+
+Ollama suggests changes to the summary, experience and projects. JobNavigator organizes relevant skills, checks the wording against your starting draft, and scores each proposed replacement. Changes appear in the same tab without asking for proof or individual approvals. The 80% target is JobNavigator’s internal match estimate. Employer scoring can differ.
+
+The run stops at the target, when there are no supported edits left, after three consecutive rounds without improvement, or after 15 rounds. Use **Pause** and **Resume Autopilot** to suspend and continue, or **Stop Autopilot** to keep the best saved draft and edit it yourself. **Restore best version** replaces subsequent manual edits with the saved result.
+
+Keep the API, database and Ollama running. You can close Chrome and return through **Tailored documents → Open Autopilot**. After an API restart, resume from the saved draft. Autopilot uses the configured Ollama model for resume tailoring, or `OLLAMA_MODEL` if the normal document provider is different. It never submits an application. Check the final facts and formatting, then choose **Review & finish → Approve resume** to enable downloads.
+
 ## Gmail reply checks
 
 1. In Google Cloud, enable the Gmail API and create an OAuth **Web application** client. Register `http://localhost:3000/api/applications/gmail/callback` as an authorized redirect URI, using the API port if yours differs. Add your Gmail address as an OAuth test user if the consent screen is in Testing.

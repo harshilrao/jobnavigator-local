@@ -1,4 +1,4 @@
-import type { ResumeWatch } from '@jobnavigator/shared';
+import type { AutopilotAction, AutopilotProgress, ResumeWatch } from '@jobnavigator/shared';
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
@@ -960,6 +960,7 @@ export type GeneratedDocumentType = 'resume' | 'cover-letter';
 export type GeneratedDocumentStatus = 'draft' | 'approved' | 'exported';
 
 export interface GeneratedDocumentView {
+  hasAutopilot?: boolean;
   id: string;
   ownerId: string;
   jobId: string;
@@ -1012,6 +1013,7 @@ export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetai
 // ===== Async / Background Job API (Phase 6R.2) =====
 
 export interface TailorResumeAsyncInput {
+  autopilot?: boolean;
   editorOnly?: boolean;
   autoTailor?: boolean;
   baseResumeId: string; // Resume ID, "persona" or "job-description"
@@ -1025,6 +1027,24 @@ export interface TailorResumeAsyncInput {
 export interface TailorResumeAsyncResponse {
   runId: string;
   deduplicated: boolean;
+}
+
+export interface AutopilotSnapshot {
+  generatedDocumentId: string;
+  jobId: string;
+  templateId: string;
+  resumeId?: string;
+  progress: AutopilotProgress;
+  canonicalResume: CanonicalResume;
+  originalCanonicalResume: CanonicalResume;
+}
+
+type AutopilotCommand = { action: 'start'; draft: CanonicalResume; terms: string[] }
+  | { action: AutopilotAction; runId: string };
+
+export function resumeAutopilot(id: string, command?: AutopilotCommand) {
+  return fetchJson<AutopilotSnapshot>('/api/resumes/generated/' + encodeURIComponent(id) + '/autopilot',
+    command ? { method: 'POST', body: JSON.stringify(command) } : undefined, getAuthToken());
 }
 
 export interface CoverLetterAsyncInput {

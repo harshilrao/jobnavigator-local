@@ -38,12 +38,49 @@ import { resumeSectionEditSchema, suggestResumeSectionEdit } from './tailor/resu
 import { resumeSkillCategoryInput, suggestResumeSkillCategories } from './tailor/resumeSkillCategories';
 import { LLMError, ModelReplyError } from '../ai/llm/llmClient';
 import { ResumeIntegrityError } from './resumeValidation';
+import { AutopilotError, controlAutopilot, getAutopilot, startAutopilot } from './autopilot/service';
 
 const router = Router();
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid ID');
 
 // All routes require authentication
 router.use(requireAuth);
+
+const autopilotCommand = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('start'), draft: CanonicalResumeSchema, terms: z.array(z.string().max(80)).max(500).default([]) }),
+  z.object({ action: z.enum(['pause', 'resume', 'stop']), runId: z.string().uuid() }),
+]);
+
+const handleAutopilot: RequestHandler = async (_req, res) => {
+  const req = _req as AuthenticatedRequest;
+  const ownerId = req.user!.id;
+  const id = req.params.id;
+  res.setHeader('Cache-Control', 'no-store');
+  if (!objectId.safeParse(id).success) {
+    res.status(400).json({ error: 'Invalid draft ID.' });
+    return;
+  }
+  try {
+    if (req.method === 'GET') {
+      res.json(await getAutopilot(ownerId, id));
+      return;
+    }
+    const parsed = autopilotCommand.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Check the draft and Autopilot command.' });
+      return;
+    }
+    const command = parsed.data;
+    const snapshot = command.action === 'start'
+      ? await startAutopilot(ownerId, id, command.draft, command.terms)
+      : await controlAutopilot(ownerId, id, command.runId, command.action);
+    res.json(snapshot);
+  } catch (error) {
+    if (error instanceof AutopilotError) res.status(error.status).json({ error: error.message });
+    else res.status(500).json({ error: 'Could not update Autopilot. Check the database and try again.' });
+  }
+};
+router.route('/generated/:id/autopilot').get(handleAutopilot).post(handleAutopilot);
 
 router.post('/generated/:id/skill-categories', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
@@ -398,6 +435,7 @@ router.post('/generated/:id/approve', (async (_req, res) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to approve document';
     const status = error instanceof ResumeIntegrityError ? 422
+      : message.startsWith('Stop Autopilot') ? 409
       : message.startsWith('Only a draft') || message.startsWith('Review the tailored resume') ? 409 : 500;
     res.status(status).json({ error: message });
   }
@@ -517,6 +555,7 @@ router.get('/revisions/:resumeId', (async (_req, res) => {
  * Launch background resume tailoring (returns runId immediately, 202)
  */
 const tailorAsyncSchema = z.object({
+  autopilot: z.boolean().optional(),
   editorOnly: z.boolean().optional(),
   autoTailor: z.boolean().optional(),
   baseResumeId: z.union([objectId, z.literal('persona'), z.literal('job-description')]).default('job-description'),
@@ -526,6 +565,8 @@ const tailorAsyncSchema = z.object({
   matchReportId: objectId.optional(),
   instructions: z.string().trim().max(4000).optional(),
 }).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' })
+  .refine(data => !data.autopilot || (data.jobId && !data.jdText && !data.autoTailor && !data.editorOnly),
+    { message: 'Autopilot requires a saved job and a base resume or profile.' })
   .refine(data => data.baseResumeId !== 'job-description' || data.autoTailor, { message: 'Choose a resume or use AI Auto Tailor.' })
   .refine(data => !(data.editorOnly && data.autoTailor), { message: 'Choose manual or automatic tailoring.' });
 

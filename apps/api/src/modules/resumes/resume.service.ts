@@ -41,6 +41,7 @@ export interface CoverLetterTemplateView {
 }
 
 export interface GeneratedDocumentView {
+  hasAutopilot?: boolean;
   id: string;
   ownerId: string;
   jobId: string;
@@ -1099,14 +1100,18 @@ export async function approveGeneratedDocument(
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const doc = await GeneratedDocument.findOneAndUpdate(
-    { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
-    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}),
+    { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter',
+      'autopilot.progress.status': { $nin: ['running', 'paused'] } },
+    { $unset: { autopilot: 1 }, $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}),
       ...(sourceFacts ? { sourceFacts } : {}) } },
     { new: true },
   );
   if (doc) return mapGeneratedDocument(doc);
 
-  const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+autopilot');
+  if (existing?.autopilot && ['running', 'paused'].includes(existing.autopilot.progress.status)) {
+    throw new Error('Stop Autopilot before approving this draft.');
+  }
   if (existing?.status === 'draft' && existing.type === 'resume') {
     throw new Error('Review the tailored resume and submit the approved content before saving.');
   }
@@ -1199,7 +1204,7 @@ export async function exportGeneratedDocument(
 export async function listGeneratedDocuments(ownerId: string, jobId?: string): Promise<GeneratedDocumentView[]> {
   const query: Record<string, unknown> = { ownerId };
   if (jobId) query.jobId = jobId;
-  const docs = await GeneratedDocument.find(query).sort({ createdAt: -1 });
+  const docs = await GeneratedDocument.find(query).select('+autopilot').sort({ createdAt: -1 });
   return docs.map(mapGeneratedDocument);
 }
 
@@ -1218,6 +1223,7 @@ export async function deleteGeneratedDocument(ownerId: string, documentId: strin
 /** Map DB document to view */
 function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView {
   return {
+    ...(doc.autopilot ? { hasAutopilot: true } : {}),
     id: doc._id.toString(),
     ownerId: doc.ownerId.toString(),
     jobId: doc.jobId.toString(),
@@ -1251,6 +1257,14 @@ export interface ResumeRevisionView {
   canonicalResume?: CanonicalResume;
 }
 
+// A manual draft starts with the original. Autopilot persists its best version in the generated document.
+export async function savedResumeContent(ownerId: string, resumeId: string) {
+  const doc = await GeneratedDocument.findOne({ ownerId, resumeId, type: 'resume',
+    $or: [{ status: { $in: ['approved', 'exported'] } }, { 'autopilot.progress.id': { $exists: true } }] })
+    .select('canonicalContent').sort({ updatedAt: -1 }).lean();
+  return doc?.canonicalContent as CanonicalResume | undefined;
+}
+
 /** Get revision history for a tailored resume (follows parentId chain) */
 export async function getResumeRevisions(ownerId: string, resumeId: string): Promise<ResumeRevisionView[]> {
   const revisions: ResumeRevisionView[] = [];
@@ -1263,10 +1277,9 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
     const resume = await Resume.findOne({ _id: currentId, ownerId }).lean() as ResumeDoc | null;
     if (!resume) break;
 
-    const [job, approved] = await Promise.all([
+    const [job, saved] = await Promise.all([
       resume.jobId ? Job.findOne({ _id: resume.jobId, ownerId }).select('title').lean() : null,
-      GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
-        .select('canonicalContent').sort({ updatedAt: -1 }).lean(),
+      savedResumeContent(ownerId, currentId),
     ]);
 
     revisions.push({
@@ -1278,7 +1291,7 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
       createdAt: resume.createdAt.toISOString(),
       isCurrent,
       changesCount: resume.suggestedBullets?.length,
-      canonicalResume: approved?.canonicalContent as CanonicalResume | undefined ?? resume.jsonData,
+      canonicalResume: saved ?? resume.jsonData,
     });
 
     currentId = resume.parentId?.toString();
