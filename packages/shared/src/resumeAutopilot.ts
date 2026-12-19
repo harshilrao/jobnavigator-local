@@ -18,10 +18,11 @@ export interface AutopilotProgress {
   status: AutopilotStatus;
   section: AutopilotSection;
   fieldId?: string;
+  review?: boolean;
   focus: string[];
   terms: string[];
   initialScore: number | null;
   score: number | null;
-  history: Array<{ section: AutopilotSection; score: number; edits: number }>;
+  history: Array<{ section: AutopilotSection; score: number; edits: number; review?: boolean }>;
   message: string;
 }

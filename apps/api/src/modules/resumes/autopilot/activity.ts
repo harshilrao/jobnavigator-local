@@ -24,12 +24,18 @@ export function finishLog(p: AutopilotProgress, draft: CanonicalResume, descript
   const sections = [...new Set(findings.map(item => item.section))];
   const areas = sections.length ? ' in ' + sections.join(', ') : '';
   const { missing } = resumeMatch(draft, description, p.terms);
-  const gaps = missing.length ? ' Still missing from experience and projects — ' + missing.slice(0, 6).join(', ')
-    + (missing.length > 6 ? ' and ' + (missing.length - 6) + ' more.' : '.') : '';
+  for (const section of sections) {
+    // Do not copy repeated words from the resume into the downloadable log.
+    const messages = findings.filter(item => item.section === section).map(item =>
+      item.message.startsWith('Repeated wording in one sentence') ? 'Repeated wording in one sentence.' : item.message);
+    record(p, event('scan', 'Remaining in ' + section + ' · ' + messages.join(' ')));
+  }
+  if (missing.length) record(p, event('scan', 'Still missing from experience and projects (' + missing.length + ') — '
+    + missing.join(', ') + '.'));
   const result = p.score === null ? 'Match unavailable.' : 'Final match ' + p.score + '%'
     + (p.score < matchTarget ? ' · ' + (matchTarget - p.score) + ' points below target.' : ' · Target met.');
   record(p,
     event('scan', 'Final checks · ' + errors + (errors === 1 ? ' error' : ' errors') + ' · '
-      + reviews + (reviews === 1 ? ' review suggestion' : ' review suggestions') + areas + '.' + gaps),
+      + reviews + (reviews === 1 ? ' review suggestion' : ' review suggestions') + areas + '.'),
     event('finished', result + ' ' + p.message));
 }
