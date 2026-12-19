@@ -29,6 +29,9 @@ import { MatchReport } from '../ai/ai.model';
 import { GeneratedDocument } from '../resumes/resume.model';
 import { fetchLinkedInDescription } from '../scraping/jobspy-bridge';
 import { extractDerivedFields } from './job-description';
+import { ScrapeEvent } from '../scraping/scrape.model';
+import { jobRankingBase } from '../resumes/tailor/resumeTailor.service';
+import { rankJobPage } from './jobRanking';
 
 /** Minimal CSV parser (handles quoted fields with embedded commas). No extra dependency. */
 function parseCsvLine(line: string): string[] {
@@ -110,6 +113,7 @@ export interface JobView {
   isClosed: boolean;
   savedState: SavedState;
   aiScore?: number;
+  atsScore?: number | null;
 
   // Phase 6A: JobSpy-specific fields
   jobType?: 'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary';
@@ -178,6 +182,8 @@ export interface JobListResult {
   page: number;
   limit: number;
   totalPages: number;
+  matchCount?: number;
+  matchUnavailable?: string;
 }
 
 /** Convert a public JobFilter into a MongoDB query for a given owner. */
@@ -228,9 +234,32 @@ export function buildJobQuery(
 export async function listJobs(
   ownerId: string,
   rawFilter: unknown,
+  ranking?: { resumeId?: string; onlyMatches?: boolean; sessionId?: string },
 ): Promise<JobListResult> {
   const parsed = JobFilterSchema.parse(rawFilter);
   const query = buildJobQuery(ownerId, parsed);
+  if (ranking?.sessionId) {
+    const ids = await ScrapeEvent.distinct('jobId', { ownerId, sessionId: ranking.sessionId, type: 'job_saved' });
+    query._id = { $in: ids };
+  }
+  let matchUnavailable: string | undefined;
+  if (ranking?.resumeId && await Job.exists(query)) {
+    const base = await jobRankingBase(ownerId, ranking.resumeId).catch(() => undefined);
+    if (base) {
+      const { page, total, matchCount } = await rankJobPage(ownerId, query, parsed, base, !!ranking.onlyMatches);
+      const documents = await Job.find({ ...query, _id: { $in: page.map(item => item.id) } })
+        .populate('companyId', 'name normalizedName');
+      const byId = new Map(documents.map(doc => [doc.id, doc]));
+      const jobs = page.flatMap(({ id, score }) => {
+        const doc = byId.get(id);
+        return doc ? [{ ...jobToView(doc), atsScore: score ?? null }] : [];
+      });
+      return { jobs, total, matchCount, page: parsed.page, limit: parsed.limit, totalPages: Math.ceil(total / parsed.limit) };
+    }
+    matchUnavailable = ranking.resumeId === 'persona'
+      ? 'Add your name and skills or experience in Profile, or upload a resume to see matches.'
+      : 'Could not read this resume. Check Ollama or choose another upload to see matches.';
+  }
 
   const sort: Record<string, SortOrder> = {};
   sort[parsed.sort] = parsed.order;
@@ -247,6 +276,7 @@ export async function listJobs(
 
   return {
     jobs: jobs.map(jobToView),
+    matchUnavailable,
     total,
     page: parsed.page,
     limit: parsed.limit,

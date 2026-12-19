@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import locationCatalog from '@/lib/locationChoices.json';
+import { JobPages, MatchBadge, RankingControls, useJobRanking } from '@/components/JobRanking';
 import {
   getAdapters,
   createScrapeSession,
@@ -9,13 +10,12 @@ import {
   getScrapeSession,
   runScrapeSession,
   scrapeEventStream,
-  getJob,
+  getCurrentUser,
   type AdapterDescriptor,
   type ScrapeSession,
   type ScrapeSessionStatus,
   type ScrapeEvent,
   type StreamController,
-  type JobView,
 } from '@/lib/api';
 
 const POLL_INTERVAL_MS = 3000;
@@ -61,15 +61,14 @@ const COUNTRIES = [
 
 const fieldClass = 'workspace-touch-target w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100';
 
-const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
-
 export function Scrape() {
+  const activeSessionKey = 'jn_active_scrape_session:' + getCurrentUser()?.id;
   const [adapters, setAdapters] = useState<AdapterDescriptor[]>([]);
   const [adaptersError, setAdaptersError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<ScrapeSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
     if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(ACTIVE_SESSION_KEY);
+      return localStorage.getItem(activeSessionKey);
     }
     return null;
   });
@@ -102,20 +101,14 @@ export function Scrape() {
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const navigate = useNavigate();
 
-  // Live job postings state (persisted across navigation via localStorage)
-  const [liveJobs, setLiveJobs] = useState<JobView[]>(() => {
-    if (typeof localStorage !== 'undefined') {
-      const stored = localStorage.getItem('jn_live_jobs');
-      if (stored) {
-        try {
-          return JSON.parse(stored);
-        } catch {
-          return [];
-        }
-      }
-    }
-    return [];
-  });
+  const live = useJobRanking(50, activeSessionId);
+  const liveJobs = live.jobs;
+  const refreshTimer = useRef<ReturnType<typeof setTimeout>>();
+  const refreshResults = live.refresh;
+  useEffect(() => {
+    if (activeSessionId && activeSession) refreshResults();
+  }, [activeSessionId, activeSession?.totalSaved, activeSession?.status, refreshResults]);
+  useEffect(() => () => clearTimeout(refreshTimer.current), []);
 
   const clearStream = useCallback(() => {
     streamRef.current?.close();
@@ -125,13 +118,6 @@ export function Scrape() {
       pollRef.current = null;
     }
   }, []);
-
-  // Persist live jobs to localStorage
-  useEffect(() => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('jn_live_jobs', JSON.stringify(liveJobs));
-    }
-  }, [liveJobs]);
 
   const loadAdapters = async () => {
     try {
@@ -172,9 +158,9 @@ export function Scrape() {
   useEffect(() => {
     if (typeof localStorage !== 'undefined') {
       if (activeSessionId) {
-        localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
+        localStorage.setItem(activeSessionKey, activeSessionId);
       } else {
-        localStorage.removeItem(ACTIVE_SESSION_KEY);
+        localStorage.removeItem(activeSessionKey);
       }
     }
   }, [activeSessionId]);
@@ -187,7 +173,7 @@ export function Scrape() {
         .then((session) => {
           if (session) {
             setActiveSession(session);
-            openStream(activeSessionId);
+            if (session.status === 'running' || session.status === 'queued') openStream(activeSessionId);
           }
         })
         .catch(() => {
@@ -241,6 +227,7 @@ export function Scrape() {
         locations: searchLocation ? [searchLocation] : [],
       });
 
+      live.setFilter(previous => ({ ...previous, page: 1 }));
       setActiveSessionId(created.id);
       setActiveSession({
         ...created,
@@ -289,19 +276,11 @@ export function Scrape() {
           }
         }
 
-        // Handle job_saved - fetch full job and add to live jobs
-        if (event.type === 'job_saved' && event.jobId) {
-          getJob(event.jobId)
-            .then((fullJob) => {
-              setLiveJobs((prev) => {
-                // Avoid duplicates
-                if (prev.some((j) => j.id === fullJob.id)) return prev;
-                return [fullJob, ...prev];
-              });
-            })
-            .catch(() => {
-              // Ignore fetch errors
-            });
+        if (event.type === 'job_saved' && !refreshTimer.current) {
+          refreshTimer.current = setTimeout(() => {
+            refreshTimer.current = undefined;
+            refreshResults();
+          }, 400);
         }
 
         if (event.counts) {
@@ -391,6 +370,7 @@ export function Scrape() {
           </p>
         </header>
 
+        <RankingControls list={live} />
         <form className="space-y-5" onSubmit={(event) => { event.preventDefault(); void startScrape(); }}>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr]">
             <label className="grid gap-1 text-sm font-medium">
@@ -705,13 +685,15 @@ export function Scrape() {
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Live Job Postings</h3>
             {liveJobs.length > 0 && (
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {liveJobs.length} job{liveJobs.length !== 1 ? 's' : ''} discovered this session
+                {live.total} job{live.total !== 1 ? 's' : ''} shown for this session
               </span>
             )}
           </div>
+          {live.error && <p role="alert" className="text-sm text-red-700">{live.error}</p>}
           {liveJobs.length === 0 ? (
             <div className="text-sm text-slate-500 dark:text-slate-400 text-center py-4">
-              Waiting for jobs to be discovered…
+              {live.loading ? 'Checking jobs…' : live.onlyMatches ? 'No jobs meet the ATS target yet. Choose Best ATS match first to see all scores.'
+                : terminal ? 'No new postings saved in this session.' : 'Waiting for jobs to be discovered…'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -737,6 +719,7 @@ export function Scrape() {
                     >
                       <td role="cell" className="workspace-record-title py-2">
                         <div className="font-medium text-slate-700 dark:text-slate-200">{job.title}</div>
+                        <MatchBadge score={job.atsScore} />
                       </td>
                       <td role="cell" data-label="Employer" className="py-2 text-slate-600 dark:text-slate-400">{job.companyName ?? '—'}</td>
                       <td role="cell" data-label="Location" className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">
@@ -796,6 +779,7 @@ export function Scrape() {
               </table>
             </div>
           )}
+          <JobPages list={live} />
         </div>
       )}
 

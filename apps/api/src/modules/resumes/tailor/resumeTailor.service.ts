@@ -93,7 +93,7 @@ interface TailorResumeInput {
   ownerId: string;
 }
 
-async function getBaseResumeContent(ownerId: string, baseResumeId: string, automatic = false) {
+async function getBaseResumeContent(ownerId: string, baseResumeId: string, automatic = false, originalsOnly = false) {
   if (automatic && baseResumeId === 'job-description') return { resume: { basics: { name: '' } }, name: 'Job description' };
   if (baseResumeId === 'persona') {
     const persona = await Persona.findOne({ ownerId }).lean();
@@ -123,6 +123,7 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string, autom
     return { originalText, sourceHash, cached, originalDocumentId: document._id, name: document.originalFilename };
   }
 
+  if (originalsOnly) throw new Error('Original upload unavailable');
   const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
   if (!resume) throw new Error('Base resume not found');
   const saved = await savedResumeContent(ownerId, baseResumeId);
@@ -374,6 +375,47 @@ function parseResume(data: unknown) {
 const rewriteInstructions = `Keep source roles, projects and their order. Copy employer names, role titles and project names exactly. Preserve distinct facts and documented metrics. ${summaryInstructions} Start bullets with concrete verbs. Explain what changed and how, using outcomes only where documented. Vary sentence structure. State every contribution once per entry. A description is optional and only provides context missing from the bullets. Leave it empty if it repeats an accomplishment. Each bullet must describe a different action, scope or outcome. A synonym or paraphrase of another line is a duplicate. Never fill space with a repeated claim or repeat a contribution verbatim across sections. Return only documented responsibilities, outcomes, qualifications and tools.`;
 const keywordInstructions = `Use job posting terminology only when equivalent to documented facts. Use supported keywords naturally where each mention adds distinct evidence. Avoid keyword stuffing and repeated wording. Treat unsupported mandatory terms as skill gaps.`;
 
+type BaseSource = Awaited<ReturnType<typeof getBaseResumeContent>>;
+
+async function parseBase(ownerId: string, source: BaseSource, parser: () => Promise<LLMConfig>) {
+  if (!source.originalText) {
+    const parsed = parseResume(source.resume);
+    return parsed.success ? sourceResumeFacts(parsed.data) : undefined;
+  }
+  if (source.cached) return source.cached;
+  const content = await extractCanonicalResume(await parser(), source.originalText);
+  await OriginalDocument.updateOne(
+    { _id: source.originalDocumentId, ownerId, extractedText: source.originalText, deletedAt: { $exists: false } },
+    { $set: { parsedResume: { sourceHash: source.sourceHash, content } } },
+    { ignoreUndefined: true },
+  );
+  return content;
+}
+
+function normalizeBase(resume: CanonicalResume) {
+  return {
+    ...resume,
+    experience: resume.experience.map(entry => resumeEntry(entry)),
+    projects: resume.projects.map(entry => resumeEntry(entry)),
+    education: resume.education.map(entry => ({ ...entry, highlights: resumeEntry(entry).highlights })),
+  };
+}
+
+// A burst of scrape events can arrive while Ollama is reading a new upload.
+const pendingBases = new Map<string, Promise<CanonicalResume | undefined>>();
+export async function jobRankingBase(ownerId: string, id: string) {
+  const source = await getBaseResumeContent(ownerId, id, true, true);
+  const key = [ownerId, id, source.sourceHash].join(':');
+  let pending = pendingBases.get(key);
+  if (!pending) {
+    pending = parseBase(ownerId, source, () => ollamaConfig(ownerId)).finally(() => pendingBases.delete(key));
+    pendingBases.set(key, pending);
+  }
+  const base = await pending;
+  if (!base?.basics.name.trim() || !(base.skills.length || base.experience.length || base.projects.length)) return;
+  return CanonicalResumeSchema.parse(normalizeBase(base));
+}
+
 async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
   const setup = input.autopilot ? [event('started', 'Reading the source resume and job description.')] : [];
@@ -410,39 +452,20 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     }
   }
 
-  let parsedResume: CanonicalResume | undefined;
-  if (source.originalText) {
-    parsedResume = source.cached;
-    if (input.autopilot) {
-      const message = parsedResume ? 'Reused the previous resume extraction.' : 'Extracting the uploaded resume with Ollama…';
-      setup.push(event('scan', message));
-      progress(message);
-    }
-    if (!parsedResume) {
-      const parser = input.autopilot ? await ollamaConfig(ownerId) : config ?? await getLLMConfig(ownerId, 'cv_tailor');
-      parsedResume = await extractCanonicalResume(parser, source.originalText);
-      await OriginalDocument.updateOne(
-        { _id: source.originalDocumentId, ownerId, extractedText: source.originalText, deletedAt: { $exists: false } },
-        { $set: { parsedResume: { sourceHash: source.sourceHash, content: parsedResume } } },
-        { ignoreUndefined: true },
-      );
-    }
-  } else {
-    const parsed = parseResume(source.resume);
-    if (parsed.success) parsedResume = sourceResumeFacts(parsed.data);
+  if (source.originalText && input.autopilot) {
+    const message = source.cached ? 'Reused the previous resume extraction.' : 'Extracting the uploaded resume with Ollama…';
+    setup.push(event('scan', message));
+    progress(message);
   }
+  const parsedResume = await parseBase(ownerId, source, async () =>
+    input.autopilot ? ollamaConfig(ownerId) : config ?? getLLMConfig(ownerId, 'cv_tailor'));
   const profile = input.autoTailor && (baseResumeId === 'job-description' || baseResumeId === 'persona');
   if (input.autopilot && baseResumeId === 'persona' && (!parsedResume?.basics.name.trim()
     || !(parsedResume.skills.length || parsedResume.experience.length || parsedResume.projects.length))) {
     throw new Error('Add your name and skills or experience to your profile, or choose an uploaded resume for Autopilot.');
   }
   if (!parsedResume || (!profile && !parsedResume.basics.name.trim())) throw new Error('Could not identify the name on the base resume.');
-  const workingResume = {
-    ...parsedResume,
-    experience: parsedResume.experience.map(entry => resumeEntry(entry)),
-    projects: parsedResume.projects.map(entry => resumeEntry(entry)),
-    education: parsedResume.education.map(entry => ({ ...entry, highlights: resumeEntry(entry).highlights })),
-  };
+  const workingResume = normalizeBase(parsedResume);
 
   const warnings: string[] = [];
   const stages: NonNullable<TailoredResumeResponse['stages']> = {};

@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { JobPages, MatchBadge, RankingControls, useJobRanking } from '@/components/JobRanking';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { WorkspaceDialog } from '@/components/WorkspaceDialog';
 import { WorkspaceIcon } from '@/layout/WorkspaceIcon';
 import {
-  getJobs,
   addJob,
   getJob,
   saveJobDescription,
@@ -13,7 +13,6 @@ import {
   updateUserJob,
   runScrapeSession,
   getScrapeSession,
-  getDocuments,
   scoreJob,
   getJobMatches,
   getCurrentUser,
@@ -22,9 +21,7 @@ import {
   type JobView,
   type JobFilter,
   type MatchReportView,
-  type DocumentView,
   type AIProviderId,
-  type ScrapeEvent,
   type StreamController,
 } from '@/lib/api';
 
@@ -51,9 +48,6 @@ export interface User {
 
 const DEFAULT_LIMIT = 10;
 
-// Key for persisting active scrape session ID across navigation
-const ACTIVE_SESSION_KEY = 'jn_active_scrape_session';
-
 export function Jobs() {
   const user = getCurrentUser();
   const { jobId } = useParams();
@@ -63,24 +57,12 @@ export function Jobs() {
   const [descriptionError, setDescriptionError] = useState('');
   const [savingDescription, setSavingDescription] = useState(false);
   const [retryingDescription, setRetryingDescription] = useState(false);
-  const [jobs, setJobs] = useState<JobView[]>([]);
-  const [total, setTotal] = useState(0);
-  const [filter, setFilter] = useState<JobFilter>({ page: 1, limit: DEFAULT_LIMIT, sort: 'createdAt', order: 'desc' });
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(false);
+  const list = useJobRanking(DEFAULT_LIMIT);
+  const { jobs, setJobs, total, setTotal, filter, setFilter, refresh: fetchJobs, error, setError, resumes, active } = list;
+  const [loadingMore, setLoading] = useState(false);
+  const loading = loadingMore || list.loading;
   const [newJobsCount, setNewJobsCount] = useState(0);
-
-  // SSE for real-time job_saved events
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
-    // Restore active session from localStorage on mount
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(ACTIVE_SESSION_KEY);
-    }
-    return null;
-  });
-  const streamRef = useRef<StreamController | null>(null);
-
+  const [autoRefresh, setAutoRefresh] = useState(false);
   // Job detail modal
   const [selectedJob, setSelectedJob] = useState<JobView | null>(null);
   const [postingError, setPostingError] = useState('');
@@ -91,14 +73,11 @@ export function Jobs() {
   const linkedinPosting = selectedJob?.provenance.source === 'linkedin'
     ? (selectedJob.provenance.originalUrl ?? selectedJob.provenance.canonicalUrl)
     : undefined;
-  const [resumes, setResumes] = useState<DocumentView[]>([]);
-  const [selectedResumeId, setSelectedResumeId] = useState<string>('');
-  const [resumesLoading, setResumesLoading] = useState(false);
+  const [selectedResumeId, setSelectedResumeId] = useState('');
+  const resumesLoading = !list.ready;
   const [scoring, setScoring] = useState<Record<string, boolean>>({});
   const [matches, setMatches] = useState<MatchReportView[]>([]);
   const [scoreError, setScoreError] = useState<string | null>(null);
-
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     if (!descriptionRetryAt) return;
@@ -112,102 +91,6 @@ export function Jobs() {
     tick();
     return () => clearTimeout(timer);
   }, [descriptionRetryAt]);
-
-  const clearPoll = useCallback(() => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-  }, []);
-
-  const clearStream = useCallback(() => {
-    streamRef.current?.close();
-    streamRef.current = null;
-  }, []);
-
-  // Subscribe to SSE for the active scrape session
-  const subscribeToActiveSession = useCallback(async () => {
-    try {
-      const data = await listScrapeSessionsApi();
-      const active = data.sessions.find(
-        (s) => s.status === 'queued' || s.status === 'running' || s.status === 'paused',
-      );
-      console.log('[Jobs] subscribeToActiveSession check:', active ? { id: active.id.slice(-8), status: active.status } : 'none', 'activeSessionId:', activeSessionId?.slice(-8));
-      if (active && active.id !== activeSessionId) {
-        console.log('[Jobs] Setting up SSE for session:', active.id.slice(-8));
-        setActiveSessionId(active.id);
-        clearStream();
-        const ctrl = scrapeEventStream(
-          active.id,
-          (event: ScrapeEvent) => {
-            console.log('[Jobs SSE event]', event.type, event.jobId ? event.jobId.slice(-8) : '', event.jobTitle);
-            // When a job is saved, fetch it and prepend to the list
-            if (event.type === 'job_saved' && event.jobId) {
-              // Fetch the full job data and prepend it
-              getJob(event.jobId)
-                .then((fullJob) => {
-                  console.log('[Jobs] job_saved - prepending job:', fullJob.title);
-                  setJobs((prev) => {
-                    // Avoid duplicates
-                    if (prev.some((j) => j.id === fullJob.id)) return prev;
-                    // If on page 1, prepend the new job
-                    if (filter.page === 1) {
-                      return [fullJob, ...prev];
-                    }
-                    // On other pages, just track that new jobs are available
-                    return prev;
-                  });
-                  // Update total count
-                  setTotal((t) => t + 1);
-                  // If not on page 1, increment new jobs counter
-                  if (filter.page !== 1) {
-                    setNewJobsCount((c) => c + 1);
-                  }
-                })
-                .catch(() => {
-                  // Fallback: refetch page 1 if individual fetch fails
-                  if (filter.page === 1) fetchJobsInternal();
-                });
-            }
-            // On job_skipped, just increment total (no new job to show)
-            if (event.type === 'job_skipped') {
-              setTotal((t) => t + 1);
-            }
-          },
-          (err) => {
-            console.warn('[Jobs SSE error]', err);
-          },
-        );
-        streamRef.current = ctrl;
-      } else if (!active && activeSessionId) {
-        // Session ended (completed) - refetch to show all saved jobs
-        console.log('[Jobs] No active session, clearing and refetching');
-        setActiveSessionId(null);
-        clearStream();
-        fetchJobsInternal();
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [activeSessionId, clearStream, filter.page]);
-
-  const fetchJobsInternal = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await getJobs(filter);
-      setJobs(result.jobs);
-      setTotal(result.total);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load jobs.');
-    } finally {
-      setLoading(false);
-    }
-  }, [filter]);
-
-  const fetchJobs = useCallback(async () => {
-    await fetchJobsInternal();
-  }, [fetchJobsInternal]);
 
   // Check if there's a paused scrape session that can be resumed
   const [loadMoreDisabled, setLoadMoreDisabled] = useState(false);
@@ -254,88 +137,50 @@ export function Jobs() {
     }
   }, [loading, loadMoreDisabled, fetchJobs]);
 
-  // Detect whether a scrape session is running/queued so we can auto-refresh
-  // the jobs table as new scrape results are saved.
+  // Refresh the ranked page in batches. A newly saved posting may belong on any page.
   useEffect(() => {
+    if (!active) return;
+    let disposed = false;
+    let sessionId: string | undefined;
+    let stream: StreamController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshSoon = () => {
+      if (!timer) timer = setTimeout(() => { timer = undefined; fetchJobs(); }, 400);
+    };
     const check = async () => {
       try {
-        const data = await listScrapeSessionsApi();
-        const active = data.sessions.some(
-          (s) => s.status === 'queued' || s.status === 'running' || s.status === 'paused',
-        );
-        console.log('[Jobs] Scrape sessions check:', data.sessions.map(s => ({ id: s.id.slice(-8), status: s.status, saved: s.totalSaved })));
-        if (active && !autoRefresh) {
-          setAutoRefresh(true);
-        } else if (!active && autoRefresh) {
-          setAutoRefresh(false);
-        }
-      } catch {
-        /* ignore */
-      }
+        const { sessions } = await listScrapeSessionsApi();
+        if (disposed) return;
+        const running = sessions.find(s => s.status === 'running' || s.status === 'queued');
+        setAutoRefresh(!!running);
+        if (sessions.some(session => session.status === 'paused')) setLoadMoreDisabled(false);
+        if (sessionId === running?.id) return;
+        stream?.close();
+        if (sessionId) refreshSoon();
+        sessionId = running?.id;
+        if (!running) return;
+        setLoadMoreDisabled(false);
+        stream = scrapeEventStream(running.id, event => {
+          if (event.type === 'job_saved' && filter.page > 1) setNewJobsCount(count => count + 1);
+          if (event.type === 'job_saved' || event.type === 'job_skipped' || event.type === 'complete') refreshSoon();
+        }, () => { sessionId = undefined; refreshSoon(); });
+      } catch { /* Retry session discovery on the next poll. */ }
     };
-    check();
-    const id = setInterval(check, 5000);
-    return () => clearInterval(id);
-  }, [autoRefresh]);
-
-  // Subscribe to SSE for real-time updates
-  useEffect(() => {
-    subscribeToActiveSession();
-    const interval = setInterval(subscribeToActiveSession, 5000);
+    void check();
+    const interval = setInterval(check, 5000);
+    window.addEventListener('jn:scrape-completed', refreshSoon);
     return () => {
+      disposed = true;
+      stream?.close();
       clearInterval(interval);
-      clearStream();
+      clearTimeout(timer);
+      window.removeEventListener('jn:scrape-completed', refreshSoon);
     };
-  }, [subscribeToActiveSession, clearStream]);
+  }, [active, fetchJobs, filter.page]);
 
-  // Persist active session ID when it changes
   useEffect(() => {
-    if (typeof localStorage !== 'undefined') {
-      if (activeSessionId) {
-        localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
-      } else {
-        localStorage.removeItem(ACTIVE_SESSION_KEY);
-      }
-    }
-  }, [activeSessionId]);
-
-  // Load jobs on mount and whenever the filter changes.
-  useEffect(() => {
-    clearPoll();
-    fetchJobs();
-    if (autoRefresh) {
-      pollRef.current = setInterval(fetchJobs, 3000); // Faster poll when active
-    }
-    return () => clearPoll();
-  }, [filter, autoRefresh, clearPoll, fetchJobs]);
-
-  // Listen for scrape completion event from Scrape page
-  useEffect(() => {
-    const handleScrapeCompleted = (e: CustomEvent) => {
-      console.log('[Jobs] jn:scrape-completed event received:', e.detail);
-      fetchJobs();
-    };
-    window.addEventListener('jn:scrape-completed', handleScrapeCompleted as EventListener);
-    return () => {
-      window.removeEventListener('jn:scrape-completed', handleScrapeCompleted as EventListener);
-    };
-  }, [fetchJobs]);
-
-  // Load resumes when a job is selected.
-  useEffect(() => {
-    if (!selectedJob) return;
-    setResumesLoading(true);
-    getDocuments()
-      .then((docs) => {
-        const resumeList = docs.filter((d) => d.documentType === 'resume');
-        setResumes(resumeList);
-        if (resumeList.length > 0 && !selectedResumeId) {
-          setSelectedResumeId(resumeList[0].id);
-        }
-      })
-      .catch(() => setResumes([]))
-      .finally(() => setResumesLoading(false));
-  }, [selectedJob]);
+    setSelectedResumeId(list.resumeId === 'persona' ? resumes[0]?.id ?? '' : list.resumeId);
+  }, [list.resumeId, resumes]);
 
   const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFilter({ ...filter, page: 1, q: e.target.value });
@@ -345,9 +190,9 @@ export function Jobs() {
     setJobs((prev) =>
       prev.map((j) => (j.id === jobId ? { ...j, savedState } : j)),
     );
-    updateUserJob(jobId, { savedState }).catch(() => {
-      /* optimistic revert handled by refetch on next poll */
-    });
+    updateUserJob(jobId, { savedState }).then(() => {
+      if (filter.savedState) fetchJobs();
+    }).catch(fetchJobs);
   };
 
   const handleRefresh = () => {
@@ -446,7 +291,7 @@ export function Jobs() {
               className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/30 text-[10px] font-semibold text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-900/50 transition"
             >
               <span>↑</span>
-              <span>{newJobsCount} new job{newJobsCount > 1 ? 's' : ''} on page 1</span>
+              <span>{newJobsCount} new job{newJobsCount > 1 ? 's' : ''} · Back to first page</span>
             </button>
           )}
           <button
@@ -461,7 +306,7 @@ export function Jobs() {
               🔄 live
             </span>
           )}
-          {total > 0 && (
+          {total > 0 && !list.onlyMatches && !filter.q && !filter.savedState && (
             <button
               onClick={async () => {
                 if (!window.confirm(`Delete ALL ${total} jobs? This cannot be undone.`)) return;
@@ -470,6 +315,7 @@ export function Jobs() {
                   setJobs([]);
                   setTotal(0);
                   setNewJobsCount(0);
+                  fetchJobs();
                 } catch (err) {
                   console.error('Failed to delete all jobs:', err);
                   alert('Failed to delete all jobs');
@@ -536,7 +382,7 @@ export function Jobs() {
         <div className="p-3 rounded bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-900/40 mb-3 flex items-center justify-between flex-wrap gap-2">
           <div className="text-sm text-blue-700 dark:text-blue-400">
             {newJobsCount > 0
-              ? `There are ${newJobsCount} newly scraped job${newJobsCount > 1 ? 's' : ''} on page 1.`
+              ? `There are ${newJobsCount} newly scraped job${newJobsCount > 1 ? 's' : ''}.`
               : 'Your current filter may be hiding newly scraped jobs.'}
           </div>
           <button
@@ -549,6 +395,7 @@ export function Jobs() {
       )}
 
       <div className="layer-panel p-3 sm:p-4">
+        <div className="mb-4"><RankingControls list={list} /></div>
         <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
           <div className="relative min-w-0 flex-1 basis-full min-[360px]:basis-0 sm:max-w-72">
             <WorkspaceIcon name="search" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
@@ -573,9 +420,8 @@ export function Jobs() {
 
         {jobs.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 p-8 text-center">
-            <p className="text-sm text-slate-500 dark:text-slate-400">No jobs yet.</p>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-              Start a scrape session from the Scrape page, or import jobs (Phase 3).
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {loading || !list.ready ? 'Loading jobs…' : list.onlyMatches ? 'No jobs meet the ATS target yet. Choose Best ATS match first to see all scores.' : 'No jobs found.'}
             </p>
           </div>
         ) : (
@@ -600,6 +446,7 @@ export function Jobs() {
                   >
                     <td role="cell" className="workspace-record-title py-2 pr-2">
                       <div className="font-semibold text-slate-900 dark:text-slate-100">{job.title}</div>
+                      <MatchBadge score={job.atsScore} />
                       {job.descriptionStatus === 'missing' && (
                         <span className="inline-block rounded border border-amber-200 bg-amber-100 px-1.5 text-[11px] text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-300">
                           Missing description
@@ -645,8 +492,7 @@ export function Jobs() {
                             if (!window.confirm('Delete this job? This cannot be undone.')) return;
                             try {
                               await deleteJob(job.id);
-                              setJobs((prev) => prev.filter((item) => item.id !== job.id));
-                              setTotal((prev) => prev - 1);
+                              fetchJobs();
                             } catch (err) {
                               console.error('Failed to delete job:', err);
                               alert('Failed to delete job');
@@ -667,6 +513,7 @@ export function Jobs() {
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Showing {jobs.length} of {total} job(s)
               </p>
+              <JobPages list={list} />
               <button
                 onClick={handleLoadMore}
                 disabled={loading || loadMoreDisabled}
@@ -703,8 +550,7 @@ export function Jobs() {
                     if (!window.confirm('Delete this job? This cannot be undone.')) return;
                     try {
                       await deleteJob(selectedJob.id);
-                      setJobs((prev) => prev.filter((j) => j.id !== selectedJob.id));
-                      setTotal((prev) => prev - 1);
+                      fetchJobs();
                       closeJobDetail();
                     } catch (err) {
                       console.error('Failed to delete job:', err);
@@ -720,7 +566,7 @@ export function Jobs() {
             <div className="workspace-dialog-body space-y-4 p-4">
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/30">
                 {selectedJob.description?.trim() && !selectedJob.isClosed && (
-                  <Link to={`/jobs/${selectedJob.id}/tailor${selectedResumeId ? `?resume=${selectedResumeId}` : ''}`}
+                  <Link to={`/jobs/${selectedJob.id}/tailor${list.resumeId ? `?resume=${list.resumeId}` : ''}`}
                     className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
                     Tailor resume
                   </Link>
@@ -813,7 +659,7 @@ export function Jobs() {
                         try {
                           const updated = await retryLinkedInDescription(selectedJob.id);
                           setSelectedJob(current => current?.id === updated.id ? updated : current);
-                          setJobs(items => items.map(item => item.id === updated.id ? updated : item));
+                          fetchJobs();
                           if (updated.descriptionStatus !== 'complete' && !updated.descriptionRetryAt) {
                             setDescriptionError(updated.isClosed
                               ? 'LinkedIn says this posting is no longer available. You can paste a copy below.'
@@ -837,7 +683,7 @@ export function Jobs() {
                     try {
                       const updated = await saveJobDescription(selectedJob.id, description);
                       setSelectedJob(current => current?.id === updated.id ? updated : current);
-                      setJobs(items => items.map(item => item.id === updated.id ? updated : item));
+                      fetchJobs();
                     } catch {
                       setDescriptionError('Could not save the job description.');
                     } finally {

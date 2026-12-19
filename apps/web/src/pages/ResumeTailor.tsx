@@ -207,7 +207,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         setDocuments(resumes);
         setTemplates(layouts);
         setState(previous => ({
-          ...previous, resumeId: selected?.id ?? (resumes.length ? undefined : 'persona'), templateId: template?.id,
+          ...previous, resumeId: resumeId === 'persona' ? 'persona' : selected?.id ?? (resumes.length ? undefined : 'persona'), templateId: template?.id,
           error: template ? null : 'No resume templates available.',
         }));
         if (pilotId) {

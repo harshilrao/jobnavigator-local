@@ -24,6 +24,14 @@ For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER
 4. In **Create cover letter**, choose the approved resume for this job. The letter uses the selected posting for the hiring company and the resume for past employers.
 5. In **Applications**, save the approved document versions, questions, and notes for the job. Mark the draft **Ready for review**. For compatible hosted forms, choose the contact details to fill and review them in the assisted browser before continuing. Enter screening answers, attach files, and submit yourself on the employer form. Record **Applied** after you confirm submission.
 
+## Find jobs that match your base resume
+
+In **Discover** or **Jobs**, choose a **Base resume**. JobNavigator starts with the newest fully extracted upload, or your profile if you have no ready uploads. It remembers your selection for this account in this browser. **Tailor resume** opens with the same source.
+
+**Best ATS match first** ranks the full result set before pagination. Jobs scoring at least 80% appear first, with the newest posting first for equal scores. **80%+ only** hides lower and unscored postings without deleting them. **Newest first** turns off scoring. Discover shows new postings saved in the current session. Jobs includes previous sessions and manually added postings.
+
+The percentage uses the same calculation as Autopilot before editing. Ollama reads a new upload once and JobNavigator reuses that extraction. Scoring each job needs no model call. Closed jobs, incomplete descriptions and postings without scorable requirements show **Unscored**. Leave **Fetch full descriptions** on, or add missing descriptions in Jobs. This is a JobNavigator estimate and can differ from an employer's assessment.
+
 ## Resume Autopilot
 
 Open **Jobs → Tailor resume**, choose an uploaded resume or a completed profile, and select **Start Autopilot**. You can also start from a draft in the editor. Apply any pending bullet edits first. Autopilot uses the draft shown in the preview.

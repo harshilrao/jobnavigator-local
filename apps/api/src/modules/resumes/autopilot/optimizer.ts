@@ -1,6 +1,6 @@
 import {
   autopilotLimit, autopilotStallLimit, categoryForNewSkill, classifyJobKeywords, containsJobKeyword,
-  findJobKeywords, matchTarget, responsibilityTerms, resumeContributionKey, resumeEntry, resumeMatch,
+  matchTarget, responsibilityTerms, resumeContributionKey, resumeEntry, resumeMatch,
   scanAutoResume, unfinishedWording, uniqueResumeSkills,
   type AutopilotEvent, type AutopilotProgress, type AutopilotSection, type CanonicalResume,
 } from '@jobnavigator/shared';
@@ -8,6 +8,7 @@ import type { z } from 'zod';
 import { editable, type matchEdits } from '../tailor/improveMatch';
 import { isGroundedRewrite, preservesResumeClaims } from '../tailor/resumeRewritePolicy';
 import { validateResume } from '../resumeValidation';
+import { baseMatch } from '../baseMatch';
 import { event, fieldLabel, finishLog, record } from './activity';
 
 export interface AutopilotRun {
@@ -59,11 +60,7 @@ function prioritizeSkills(draft: CanonicalResume, description: string, terms: st
 }
 
 export function prepareRun(id: string, baseline: CanonicalResume, description: string, hints: string[], setup: AutopilotEvent[] = []) {
-  const terms = findJobKeywords(description, [
-    ...hints, ...baseline.skills.map(skill => skill.name),
-    ...[...baseline.experience, ...baseline.projects].flatMap(item => item.technologies),
-  ]);
-  const { score } = resumeMatch(baseline, description, terms);
+  const { terms, score } = baseMatch(baseline, description, hints);
   const progress: AutopilotProgress = {
     id, terms, initialScore: score, score, history: [], status: 'running', section: 'skills', focus: [], message: '',
     activity: setup.length ? [...setup] : [event('started', 'Reading the current draft and job description.')],

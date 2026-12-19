@@ -205,6 +205,7 @@ export interface JobView {
   isClosed: boolean;
   savedState: 'saved' | 'ignored' | 'viewed' | 'none';
   aiScore?: number;
+  atsScore?: number | null;
 
   // Phase 6A: JobSpy-specific fields (may be unavailable for some sources)
   jobType?: 'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary';
@@ -228,6 +229,14 @@ export interface JobListResult {
   page: number;
   limit: number;
   totalPages: number;
+  matchCount?: number;
+  matchUnavailable?: string;
+}
+
+export function rankJobs(filter: JobFilter, options: { resumeId?: string; sessionId?: string; onlyMatches?: boolean }) {
+  return fetchJson<JobListResult>('/api/jobs/rank', {
+    method: 'POST', body: JSON.stringify({ filter, ...options }),
+  });
 }
 
 export async function getJobs(

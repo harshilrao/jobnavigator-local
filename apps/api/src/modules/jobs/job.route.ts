@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
+import { JobFilterSchema } from '@jobnavigator/shared';
 import { requireAuth } from '../auth/auth.middleware';
 import {
   listJobs,
@@ -131,6 +132,23 @@ jobsRouter.get('/', requireAuth, async (req, res, next) => {
     const ownerId = (req as { user?: { id: string } }).user!.id;
     const result = await listJobs(ownerId, req.query);
     res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const objectId = z.string().regex(/^[a-f0-9]{24}$/i);
+// A first-time ranking can extract and cache the selected upload with local Ollama.
+jobsRouter.post('/rank', requireAuth, validateBody(z.object({
+  filter: JobFilterSchema,
+  resumeId: z.union([objectId, z.literal('persona')]).optional(),
+  sessionId: objectId.optional(),
+  onlyMatches: z.boolean().optional(),
+})), async (req, res, next) => {
+  try {
+    const { filter, ...ranking } = req.body;
+    const ownerId = (req as { user?: { id: string } }).user!.id;
+    res.json(await listJobs(ownerId, filter, ranking));
   } catch (err) {
     next(err);
   }
