@@ -106,6 +106,7 @@ export const CanonicalResumeSchema = z.object({
     proficiency: z.enum(['native', 'fluent', 'conversational', 'basic']).nullable().optional(),
   })).default([]),
   awards: z.array(z.object({
+    description: z.string().nullable().optional(),
     name: z.string(),
     issuer: z.string(),
     date: z.string().nullable().optional(),

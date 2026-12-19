@@ -28,7 +28,7 @@ export interface JobKeywordCoverage {
 export type JobKeywordPriority = 'Critical' | 'High' | 'Medium' | 'Low';
 
 const skillNames = [
-  'CSS', 'HTML', 'Testing', 'WordPress', 'SQL Server', 'Microsoft Access', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
+  'CSS', 'HTML', 'WordPress', 'SQL Server', 'Oracle', 'AJAX', 'Apache', 'IIS', 'Unix',
   'Accessibility', 'Accounts payable', 'Accounts receivable', 'Agile', 'Airflow', 'Angular', 'Ansible',
   'Artificial intelligence', 'Azure', 'Blender', 'Bookkeeping', 'Budgeting', 'C#', 'C++', 'Clinical documentation',
   'CNC', 'Compliance', 'Confluence', 'Contract negotiation', 'CPR', 'Customer success', 'Cypress', 'Data analysis',
@@ -43,12 +43,31 @@ const skillNames = [
   'TensorFlow', 'Terraform', 'TypeScript', 'Unit testing', 'User research', 'Visual design', 'Vue', 'WCAG',
 ];
 
+export const responsibilityTerms = [
+  ['Web development', 'web developer', 'front-end developer', 'front-end development', 'develop websites', 'developed websites', 'web programming'],
+  ['Website maintenance', 'maintain websites', 'maintain and modify websites', 'maintained websites', 'maintaining websites'],
+  ['Troubleshooting', 'troubleshoot', 'troubleshot', 'debugging', 'debugged'],
+  ['Performance optimization', 'website performance', 'site performance', 'technical performance', 'performance tuning'],
+  ['Technical documentation', 'technical instructions', 'web programming documentation', 'run book documentation'],
+  ['Relational databases', 'relational database', 'relational database systems'],
+  ['Cross-browser compatibility', 'compatibility against multiple web browsers', 'cross-browser testing'],
+  ['Search engine optimization', 'SEO'],
+  ['Problem solving', 'problem resolution', 'problem-solving'],
+  ['Software development life cycle', 'SDLC', 'development life cycle'],
+  ['Data validation', 'validate data', 'validating data'],
+  ['Process improvement', 'improve processes', 'improving processes'],
+  ['Customer service', 'customer support'],
+  ['Quality assurance', 'QA'],
+];
+
 const equivalents = [
+  ...responsibilityTerms,
+  ['Testing', 'tested', 'tests'],
+  ['Microsoft Access', 'Microsoft Access Database'],
   ['AWS', 'Amazon Web Services'],
   ['ETL', 'extract transform load'],
   ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
   ['CRM', 'customer relationship management'],
-  ['Customer service', 'customer support'],
   ['Electronic health records', 'EHR'],
   ['Google Cloud', 'GCP', 'Google Cloud Platform'],
   ['Go', 'Golang', 'Go programming', 'Go language'],
@@ -58,7 +77,6 @@ const equivalents = [
   ['Microsoft Power BI', 'Power BI'],
   ['.NET', 'dotnet'],
   ['PostgreSQL', 'Postgres'],
-  ['Quality assurance', 'QA'],
   ['REST API', 'REST APIs', 'RESTful API', 'RESTful APIs'],
   ['Security clearance', 'security-cleared'],
   ['UX design', 'user experience design'],
@@ -122,10 +140,28 @@ export function containsJobKeyword(text: string, keyword: string, requireEvidenc
   return hasKeyword(key(text), keyword, requireEvidence);
 }
 
+// Structured posting lists can introduce terminology outside the synonym index.
+export function postingSkillLists(description: string) {
+  const lists: { label: string; names: string[] }[] = [];
+  for (const line of description.split(/[\r\n;]/)) {
+    const match = /^\s*[-•*]?\s*([^:]{1,60}):\s*(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const label = match[1].trim();
+    if (!label || /^(?:job |work |office )?(?:locations?|addresses?|salary|pay|benefits|compensation|responsibilities|contact|hours|schedule|dates?|type|title|company|department|employment type|apply|about us)\b/i.test(label)) continue;
+    const values = match[2].replace(/\.$/, '');
+    if (/https?:|@|[.!?]\s/.test(values)) continue;
+    const names = values.split(/[,|•·]|\s+(?:and|or)\s+/i).map(name => name.trim())
+      .filter(name => name && name.length <= 80 && name.split(/\s+/).length <= 4 && /\p{L}/u.test(name));
+    const generic = /^(?:(?:required|preferred|technical|core|desired|key)\s+)?(?:skills?|tools?|technologies|requirements?|qualifications?|experience|stack)$|^(?:required|preferred|nice to have|must have|optional)$/i.test(label);
+    if (names.length && (generic || names.length >= 2)) lists.push({ label: generic ? '' : label, names });
+  }
+  return lists;
+}
+
 export function findJobKeywords(description: string, hints: string[] = []): string[] {
   const descriptionKey = key(description);
   const detected = keywords.filter(keyword => hasKeyword(descriptionKey, keyword.label)).map(keyword => keyword.label);
-  for (const hint of hints) {
+  for (const hint of [...hints, ...postingSkillLists(description).flatMap(list => list.names)]) {
     const trimmed = hint.trim();
     const hintKey = key(trimmed);
     if (!trimmed || trimmed.length > 80 || ambiguousHints.has(hintKey)) continue;
@@ -151,7 +187,10 @@ export function classifyJobKeywords(description: string, terms: string[], requir
   const passages = description.replace(/\s+(?=(?:nice to have\s*:|required skills\s*\/\s*experience\b))/gi, '\n').split(/\r?\n/).flatMap(line => {
     const [heading, content] = line.trim().split(/:(.*)/s);
     const headingPriority = priorityCues.findIndex(cue => cue.test(heading));
-    if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
+    if (/^required skills\s*\/\s*experience$/i.test(heading.trim())) {
+      section = headingPriority;
+      line = content ?? '';
+    } else if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
       /^(?:required skills|required qualifications|requirements|minimum qualifications|preferred skills|preferred qualifications|nice to have|responsibilities|duties)$/i.test(heading))) {
       section = headingPriority;
       line = content ?? '';

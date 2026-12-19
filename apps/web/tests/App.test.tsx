@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Link } from 'react-router-dom';
 import { WorkspaceTabs } from '@/layout/WorkspaceTabs';
 import { WorkspaceDialog } from '@/components/WorkspaceDialog';
@@ -54,7 +54,10 @@ describe('App', () => {
     expect(menu.open).toBe(false);
   });
 
-  it('keeps one tailoring run across navigation and clears the draft on sign-out', async () => {
+  it.each(['manual', 'auto', 'resume'])('keeps one tailoring run across navigation and clears the draft on sign-out (%s)', async mode => {
+    const automatic = mode !== 'manual';
+    const runKey = 'auto-tailor:1:first:uploaded:template';
+    if (mode === 'resume') sessionStorage.setItem(runKey, 'run');
     const path = '/jobs/first/tailor?resume=uploaded';
     window.history.replaceState(null, '', path);
     api.setSession({ accessToken: 'access', user });
@@ -62,7 +65,6 @@ describe('App', () => {
     vi.spyOn(api, 'getDocuments').mockResolvedValue([{
       id: 'uploaded', documentType: 'resume', textExtractionStatus: 'complete', originalFilename: 'resume.docx',
     } as api.DocumentView]);
-    vi.spyOn(api, 'getJobMatches').mockResolvedValue({ matches: [] });
     const template = { id: 'template', name: 'ATS', htmlTemplate: '<p>{{basics.name}}</p>', cssTemplate: '', ownerId: '1', isDefault: true, isSystem: true, createdAt: '', updatedAt: '' };
     vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
     vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
@@ -86,23 +88,32 @@ describe('App', () => {
     });
     render(<App />);
     const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
-    const generate = await screen.findByRole('button', { name: 'Generate Tailored Resume' });
-    fireEvent.change(screen.getByLabelText('Additional instructions'), { target: { value: 'Keep it short' } });
+    const generate = await screen.findByRole('button', { name: mode === 'resume' ? 'Resume AI Auto Tailor' : automatic ? 'AI Auto Tailor' : 'Open resume editor' });
+    expect(screen.queryByLabelText('Additional instructions')).toBeNull();
     fireEvent.click(generate);
-    await vi.waitFor(() => expect(poll).toHaveBeenCalledWith('run'));
+    await waitFor(() => expect(poll).toHaveBeenCalledWith('run'));
     fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
     expect(screen.queryByRole('heading', { name: 'Tailor resume' })).toBeNull();
     goBack('/jobs/first/tailor');
-    expect(screen.getByRole('heading', { name: 'Starting…' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: automatic ? 'Preparing AI Auto Tailor…' : 'Opening editor…' })).toBeTruthy();
     fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
     await act(async () => { finish(); });
     goBack();
+    if (automatic) {
+      expect(await screen.findByText('AI Auto Tailor · Review your draft')).toBeTruthy();
+      expect(screen.queryByLabelText('Professional summary')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    }
     const summary = await screen.findByDisplayValue('Result from original run');
     fireEvent.change(summary, { target: { value: 'Edited draft' } });
     fireEvent.click(nav.getByRole('link', { name: 'Dashboard' }));
     goBack();
     expect(screen.getByDisplayValue('Edited draft')).toBeTruthy();
-    expect(start).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(runKey)).toBeNull();
+    expect(start).toHaveBeenCalledTimes(mode === 'resume' ? 0 : 1);
+    if (mode !== 'resume') expect(start).toHaveBeenCalledWith({
+      baseResumeId: 'uploaded', jobId: 'first', templateId: 'template', ...(automatic ? { autoTailor: true } : { editorOnly: true }),
+    });
     expect(poll).toHaveBeenCalledTimes(1);
     expect(api.getJob).toHaveBeenCalledTimes(1);
     act(() => api.setSession(null));

@@ -119,7 +119,7 @@ export interface CanonicalResume {
     technologies: string[];
     url?: string | null;
   }>;
-  awards?: CanonicalResume['certifications'];
+  awards?: Array<CanonicalResume['certifications'][number] & { description?: string | null }>;
   certifications: Array<{
     name: string;
     issuer: string;
@@ -391,6 +391,7 @@ export const DEFAULT_RESUME_TEMPLATE = {
       <article>
         <h3>{{#if url}}<a href="{{url}}">{{name}}</a>{{else}}{{name}}{{/if}}</h3>
         {{#if (or issuer date)}}<p class="meta">{{issuer}}{{#if issuer}}{{#if date}} · {{/if}}{{/if}}{{date}}</p>{{/if}}
+        {{#if description}}<p>{{description}}</p>{{/if}}
       </article>
       {{/each}}
     </section>
@@ -446,15 +447,24 @@ export const TECHNICAL_RESUME_TEMPLATE = {
   description: 'Compact single column with a teal headline, grouped skills and action-focused experience.',
   isDefault: false,
   cssTemplate: DEFAULT_RESUME_TEMPLATE.cssTemplate + `
-.resume-header { border: 0; padding-bottom: 0; }
+.resume-header { display: grid; grid-template-columns: auto auto; align-items: baseline; border-color: #00675e; }
+.contact { grid-column: 1 / -1; }
+.headline { text-align: right; }
+section + section { margin-top: 6pt; }
+article + article { margin-top: 4pt; }
+body { font-size: 10pt; line-height: 1.2; }
 h1, h2, .headline { color: #00675e; }
 h1 { font-size: 21pt; }
 .headline { font-size: 13pt; }
-h2 { border: 0; padding: 0; text-transform: uppercase; font-size: 10.5pt; }
+h2 { border-color: #b3ceca; padding-bottom: 1pt; margin-bottom: 3pt; text-transform: uppercase; font-size: 10.5pt; }
 article header h3, article header .meta { display: inline; }
 article header .meta::before { content: " | "; }
 .bullets { padding-left: 12pt; }
-@media print { article { break-inside: auto; } }`,
+@media print {
+  @page { margin: 13mm 15mm; }
+  article { break-inside: auto; }
+  article > header { break-inside: avoid; }
+}`,
 };
 
 export const selectableResumeTemplates = [DEFAULT_RESUME_TEMPLATE, TECHNICAL_RESUME_TEMPLATE];
@@ -607,7 +617,7 @@ export const PROFESSIONAL_RESUME_TEMPLATE = {
       {{#if awards}}
       <section class="main-section">
         <h2>Achievements and Recognition</h2>
-        <ul>{{#each awards}}<li>{{name}}{{#if issuer}}, {{issuer}}{{/if}}{{#if date}}, {{date}}{{/if}}</li>{{/each}}</ul>
+        <ul>{{#each awards}}<li>{{name}}{{#if issuer}}, {{issuer}}{{/if}}{{#if date}}, {{date}}{{/if}}{{#if description}} — {{description}}{{/if}}</li>{{/each}}</ul>
       </section>
       {{/if}}
     </main>

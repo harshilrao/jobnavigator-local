@@ -107,7 +107,7 @@ export type {
 } from './resumes';
 
 export { renderDocumentTemplate, roleTitle, experienceHeading } from './documentTemplate';
-export { resumeText, resumeSummary, resumeEntry, resumeExperienceEntry, resumeContributionKey, parseResumeSectionWording, removeResumeHighlight, resumeSkillCategory, uniqueResumeSkills, groupResumeSkills } from './resumePresentation';
+export { resumeText, resumeSummary, resumeEntry, resumeExperienceEntry, resumeContributionKey, parseResumeSectionWording, removeResumeHighlight, resumeSkillCategory, categoryForNewSkill, uniqueResumeSkills, groupResumeSkills } from './resumePresentation';
 export { normalizeResumeEducation } from './resumeEducation';
 export {
   ApplicationStatusSchema,
@@ -129,6 +129,7 @@ export {
 export {
   auditJobKeywordCoverage,
   classifyJobKeywords,
+  responsibilityTerms,
   containsJobKeyword,
   jobKeywordSpellings,
   findJobKeywords,
@@ -137,3 +138,7 @@ export {
 } from './resumeKeywords';
 export { reviewResumeFacts, type ResumeFactCorrection } from './resumeFactReview';
 export { summaryContext, summaryFocus } from './resumeSummaryFocus';
+export { experienceMonths } from './experienceMonths';
+export * from './resumeWatcher';
+export * from './summaryWatch';
+export * from './resumeMatch';

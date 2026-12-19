@@ -22,6 +22,7 @@ import {
   getResumeRevisions,
 } from './resume.service';
 import {
+  getResumeWatch,
   launchTailorResume,
   isTailoringInFlight,
   generateCoverLetterDraft,
@@ -58,7 +59,7 @@ router.post('/generated/:id/skill-categories', (async (_req, res) => {
       res.status(404).json({ error: 'Resume draft not found.' });
       return;
     }
-    res.json({ skills: await suggestResumeSkillCategories(ownerId, input.data.skills) });
+    res.json({ skills: await suggestResumeSkillCategories(ownerId, input.data.skills, input.data.context) });
   } catch (error) {
     const status = error instanceof ModelReplyError ? 422 : error instanceof LLMError ? 503 : 502;
     res.status(status).json({ error: 'Could not categorize skills. Try again or review your current categories.' });
@@ -516,13 +517,17 @@ router.get('/revisions/:resumeId', (async (_req, res) => {
  * Launch background resume tailoring (returns runId immediately, 202)
  */
 const tailorAsyncSchema = z.object({
-  baseResumeId: z.union([objectId, z.literal('persona')]),
+  editorOnly: z.boolean().optional(),
+  autoTailor: z.boolean().optional(),
+  baseResumeId: z.union([objectId, z.literal('persona'), z.literal('job-description')]).default('job-description'),
   jobId: objectId.optional(),
   jdText: z.string().trim().min(1).optional(),
   templateId: objectId.optional(),
   matchReportId: objectId.optional(),
   instructions: z.string().trim().max(4000).optional(),
-}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' });
+}).refine(data => data.jobId || data.jdText, { message: 'Provide a job ID or description' })
+  .refine(data => data.baseResumeId !== 'job-description' || data.autoTailor, { message: 'Choose a resume or use AI Auto Tailor.' })
+  .refine(data => !(data.editorOnly && data.autoTailor), { message: 'Choose manual or automatic tailoring.' });
 
 router.post('/tailor/async', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
@@ -608,7 +613,7 @@ router.get('/tailor/result/:runId', (async (_req, res) => {
   }
 
   res.set('Cache-Control', 'no-store');
-  res.json({ status: job.status, runId, result: job.result, error: job.error });
+  res.json({ status: job.status, runId, progress: job.meta?.progress, watch: getResumeWatch(job.meta), result: job.result, error: job.error });
 }) as RequestHandler);
 
 /**

@@ -19,8 +19,9 @@ export function isWritingSection(section: ResumeReviewSection | null): section i
   return section === 'summary' || section === 'experience' || section === 'projects' || section === 'education';
 }
 
-export function getResumeReviewSections(resume?: CanonicalResume) {
+export function getResumeReviewSections(resume?: CanonicalResume, allowNewRole = false) {
   return resumeReviewSections.filter(({ id }) => {
+    if (id === 'experience' && allowNewRole) return true;
     if (id === 'experience' || id === 'certifications' || id === 'awards' || id === 'languages') {
       return Boolean(resume?.[id]?.length);
     }

@@ -14,7 +14,7 @@ function claimWords(text: string): string[] {
     });
 }
 
-function numericClaims(text: string): string[] {
+export function numericClaims(text: string): string[] {
   const claims = [...text.normalize('NFKC').matchAll(
     /(?<![\p{L}\p{N}])([$€£])?\s*([+-]?\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(%|percent\b|per cent\b|[kmbx]\b|(?:years?|months?|weeks?|days?|hours?|minutes?|users?|customers?|people|clients?)\b))?/giu,
   )];
@@ -87,15 +87,10 @@ export function isGroundedRewrite(
   return claimWords(proposed).every(word => vocabulary.has(word));
 }
 
-/** User-reviewed prose may change vocabulary, while concrete claims still need supplied evidence. */
-export function isFaithfulResumeEdit(original: string, facts: string, proposed: string, keyword?: string, terms: string[] = []): boolean {
-  const evidence = original + '\n' + facts;
+/** Allow new wording and job terms while preserving quantities and negations. */
+export function preservesResumeClaims(original: string, facts: string, proposed: string): boolean {
   const claims = numericClaims(proposed);
-  const allowed = numericClaims(evidence);
+  const allowed = numericClaims(original + '\n' + facts);
   if (claims.some(claim => !allowed.includes(claim)) || numericClaims(original).some(claim => !claims.includes(claim))) return false;
-  if (negation.test(original || facts) && !negation.test(proposed)) return false;
-  if (keyword && containsJobKeyword(evidence, keyword, true) && !containsJobKeyword(proposed, keyword, true)) return false;
-  return findJobKeywords(proposed, keyword ? [keyword, ...terms] : terms).every(term =>
-    !containsJobKeyword(proposed, term, true) || containsJobKeyword(evidence, term, true),
-  );
+  return !negation.test(original || facts) || negation.test(proposed);
 }

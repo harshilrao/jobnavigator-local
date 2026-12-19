@@ -1,3 +1,4 @@
+import type { ResumeWatch } from '@jobnavigator/shared';
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
 
@@ -846,7 +847,7 @@ export interface CanonicalResume {
     technologies: string[];
     url?: string;
   }>;
-  awards?: CanonicalResume['certifications'];
+  awards?: Array<CanonicalResume['certifications'][number] & { description?: string | null }>;
   certifications: Array<{
     name: string;
     issuer: string;
@@ -880,6 +881,7 @@ export interface CanonicalCoverLetter {
 }
 
 export interface TailoredResumeResponse {
+  suggestedJobSkills?: Array<{ name: string; category?: string }>;
   canonicalResume: CanonicalResume;
   originalCanonicalResume: CanonicalResume;
   originalText?: string;
@@ -1010,7 +1012,9 @@ export async function getResumeTemplate(id: string): Promise<ResumeTemplateDetai
 // ===== Async / Background Job API (Phase 6R.2) =====
 
 export interface TailorResumeAsyncInput {
-  baseResumeId: string; // Resume ID or "persona"
+  editorOnly?: boolean;
+  autoTailor?: boolean;
+  baseResumeId: string; // Resume ID, "persona" or "job-description"
   jobId?: string;
   jdText?: string;
   templateId?: string;
@@ -1043,6 +1047,8 @@ export interface CoverLetterAsyncResponse {
 }
 
 export interface JobResultResponse<T> {
+  watch?: ResumeWatch;
+  progress?: string;
   status: 'pending' | 'running' | 'completed' | 'failed';
   runId: string;
   result?: T;
@@ -1079,7 +1085,7 @@ export async function getCoverLetterResult(runId: string): Promise<JobResultResp
 export async function pollJobResult<T>(
   getResult: (runId: string) => Promise<JobResultResponse<T>>,
   runId: string,
-  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string) => void }
+  options?: { intervalMs?: number; timeoutMs?: number; onProgress?: (status: string, progress?: string, watch?: ResumeWatch) => void }
 ): Promise<JobResultResponse<T>> {
   const intervalMs = options?.intervalMs ?? 2000;
   const timeoutMs = options?.timeoutMs ?? 600000; // 10 minutes default (Ollama multi-stage pipeline can take longer)
@@ -1087,7 +1093,7 @@ export async function pollJobResult<T>(
 
   while (Date.now() <= deadline) {
     const response = await getResult(runId);
-    options?.onProgress?.(response.status);
+    options?.onProgress?.(response.status, response.progress, response.watch);
     if (response.status === 'completed' || response.status === 'failed') return response;
 
     await new Promise(resolve => setTimeout(resolve, intervalMs));
@@ -1110,6 +1116,13 @@ export class ResumeSectionSuggestionError extends Error {
 
 export async function suggestResumeSectionEdit(id: string, input: {
   kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
+  targetTitle?: string;
+  experienceMonths?: number;
+  experienceAction?: 'generate' | 'humanize';
+  selectedKeywords?: string[];
+  watchSummary?: boolean;
+  writingSection?: 'summary' | 'skills' | 'projects' | 'education';
+  role?: string;
   previousSuggestions?: string[];
   jdText?: string;
   jobTerms?: string[];
@@ -1127,10 +1140,16 @@ export async function suggestResumeSectionEdit(id: string, input: {
   return { text: data.text, notice: typeof data.notice === 'string' ? data.notice : undefined };
 }
 
-export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal) {
+export function suggestResumeSkillCategories(id: string, skills: string[], signal?: AbortSignal,
+  draftSkills: CanonicalResume['skills'] = [], jdText?: string | null) {
+  const context = {
+    description: jdText?.slice(0, 8000) ?? '',
+    existing: draftSkills.flatMap(({ name, category }) => category && name.length <= 160 && category.length <= 80
+      ? [{ name, category }] : []).slice(0, 160),
+  };
   return fetchJson<{ skills: Array<{ name: string; category?: string | null }> }>(
     `/api/resumes/generated/${encodeURIComponent(id)}/skill-categories`,
-    { method: 'POST', body: JSON.stringify({ skills }), signal }, getAuthToken(),
+    { method: 'POST', body: JSON.stringify({ skills, context }), signal }, getAuthToken(),
   );
 }
 

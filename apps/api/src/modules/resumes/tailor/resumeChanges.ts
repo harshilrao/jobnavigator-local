@@ -22,6 +22,9 @@ export function resumeChanges(original: CanonicalResume, proposed: CanonicalResu
       );
     });
   }
+  original.education.forEach((entry, index) => entry.highlights.forEach((line, position) =>
+    compare('education', `education[${index}].highlights[${position}]`, line, proposed.education[index]?.highlights[position]),
+  ));
   const skillsText = (skills: CanonicalResume['skills']) => uniqueResumeSkills(skills)
     .map(({ name, category }) => category ? `${category} — ${name}` : name).join('\n');
   compare('skills', 'skills', skillsText(original.skills), skillsText(proposed.skills));

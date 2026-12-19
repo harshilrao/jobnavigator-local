@@ -1,4 +1,5 @@
-import { auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, resumeEntry, resumeKeywordEvidence } from '@jobnavigator/shared';
+import { suggestJobSummary } from '../src/modules/resumes/tailor/summarySuggestion';
+import { experienceMonths, auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, resumeEntry, resumeKeywordEvidence } from '@jobnavigator/shared';
 import { describe, expect, it } from 'vitest';
 import { isGroundedRewrite } from '../src/modules/resumes/tailor/resumeRewritePolicy';
 import { sourceResumeFacts, selectSummarySentences, suggestSourceSummary } from '../src/modules/resumes/tailor/sourceResumeFacts';
@@ -129,8 +130,8 @@ it('copies the explicit skills list and keeps tool usage under its original entr
     { name: 'Kubernetes fundamentals', category: 'Cloud' },
     { name: 'AWS (EC2, S3)', category: 'Cloud' },
     { name: 'Git', category: 'Tools' },
-    { name: 'Swift (Beginner)', category: 'Programming Languages' },
-    { name: 'Rust (Intermediate)', category: 'Programming Languages' },
+    { name: 'Swift (Beginner)', category: undefined },
+    { name: 'Rust (Intermediate)', category: undefined },
   ]);
   expect(resume.experience[0].technologies).toEqual(['Docker']);
   expect(sourceResumeFacts(parsed, 'Work Experience\nNorthline | Developer\nTechnologies: Docker').skills).toEqual([]);
@@ -325,4 +326,49 @@ it('allows old durations to be omitted from summaries but not fabricated or drop
   expect(isGroundedRewrite(original, 'Developer.', [], [], undefined, 'summary')).toBe(true);
   expect(isGroundedRewrite(original, 'Developer for 3 years.', [], [], undefined, 'summary')).toBe(false);
   expect(isGroundedRewrite(original, 'Developer.', [], [])).toBe(false);
+});
+
+it('keeps an objective out of the headline and separates joined DOCX rows, projects and awards', () => {
+  const objective = 'A strong team player with a passion for solving problems.';
+  const source = [
+    'Sample Candidate', 'OBJECTIVE', objective, 'CORE SKILLS', 'Tools: ArborFlow, PineDB', 'EDUCATION',
+    'Certificate in Art | First College, Toronto | 01/2025 to 09/2025Diploma in Music | Second College, Ottawa | 01/2023 to 05/2024',
+    'PROJECTS', 'MapKit', 'Built maps with ArborFlow.', 'GitHub: github.com/example/maps',
+    'ACTIVITIES AND HONORS', 'Design Award | First College | 2025', 'Selected for the regional final.',
+  ].join('\n');
+  const result = sourceResumeFacts(CanonicalResumeSchema.parse({
+    basics: { name: 'Sample Candidate', headline: objective },
+    education: [{ degree: 'Certificate', fieldOfStudy: 'Art', institution: 'Certificate in Art | First College' }],
+    projects: [{ name: 'MapKit', description: 'Built maps with ArborFlow.', technologies: ['ArborFlow', 'PineDB'] }],
+    awards: [{ name: 'Design Award', issuer: 'Design Award | First College' }],
+  }), source);
+  expect(result.basics.headline).toBeUndefined();
+  expect(result.basics.summary).toBe(objective);
+  expect(result.education).toMatchObject([
+    { institution: 'First College', degree: 'Certificate', fieldOfStudy: 'Art', endDate: '2025-09' },
+    { institution: 'Second College', degree: 'Diploma', fieldOfStudy: 'Music', startDate: '2023-01' },
+  ]);
+  expect(result.projects).toMatchObject([{ technologies: ['ArborFlow'], url: 'https://github.com/example/maps' }]);
+  expect(result.awards).toMatchObject([{ name: 'Design Award', issuer: 'First College', date: '2025', description: 'Selected for the regional final.' }]);
+});
+
+it('resets optional priority at a separate required skills/experience heading', () => {
+  const jd = 'Nice to have:\nLinux\nRequired Skills/Experience\nCustomer service\nTesting\nNice to have:\nUnix';
+  expect(Object.fromEntries(classifyJobKeywords(jd, findJobKeywords(jd)))).toMatchObject({
+    Linux: 'Low', 'Customer service': 'Critical', Testing: 'Critical', Unix: 'Low',
+  });
+});
+
+it('uses contributions and total months when automatic suggestions repeat a tool list', async () => {
+  const months = experienceMonths([
+    { startDate: '02/2021', endDate: '07/2021', current: false },
+    { startDate: '08/2021', endDate: '12/2023', current: false },
+  ]);
+  expect(months).toBe(35);
+  const result = await suggestJobSummary({
+    automatic: true, original: 'A strong team player with a passion for testing.', terms: ['Testing', 'HTML'],
+    focus: ['Testing', 'HTML'], targetTitle: 'Web Developer', duration: 'over 2 years', experienceMonths: months,
+    facts: 'Built HTML storefronts for retail clients.\nPerformed testing before each shop launch.', evidence: 'HTML\nCSS',
+  }, async () => ({ text: 'Web Developer focused on HTML, CSS, and testing.' }));
+  expect(result.text).toBe('Web Developer with over 2 years of overall professional experience. Built HTML storefronts for retail clients. Performed testing before each shop launch.');
 });

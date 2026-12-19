@@ -1,4 +1,4 @@
-import { containsJobKeyword, jobKeywordSpellings } from './resumeKeywords';
+import { containsJobKeyword, jobKeywordSpellings, postingSkillLists } from './resumeKeywords';
 
 export function resumeText(value?: string | null): string {
   return (value ?? '').replace(/(?:&amp;|&)#(?:x20|32);|&nbsp;|\u00a0/gi, ' ').replace(/[ \t]+/g, ' ').trim();
@@ -96,21 +96,22 @@ export function resumeSkillCategory(value?: string | null): string {
   const category = resumeText(value);
   return /^(?:general|other(?: skills)?|skills|technical skills|imported skills|uncategorized)$/i.test(category) ? '' : category;
 }
-const skillCategories = [
-  { label: 'Salesforce Development', matches: /^(?:lwc|lightning web components(?: \(lwc\))?|apex|batch apex|apex test classes|soql|salesforce|visualforce)$/i },
-  { label: 'Salesforce Security and Administration', matches: /^salesforce (?:profiles?|permission sets?|record types?|multi[- ]currency|sharing rules?|field.level security|administration)$/i },
-  { label: 'Cloud and Infrastructure', matches: /^(?:aws|amazon web services|aws (?:iam|s3|lambda|vpc|dynamodb)|azure|google cloud(?: platform)?|gcp|docker|kubernetes|k8s)$/i },
-  { label: 'Identity and Access Management', matches: /^(?:iam|identity and access management|permission sets?)$/i },
-  { label: 'Programming Languages', matches: /^(?:javascript|typescript|java|python|go|golang|c(?:\+\+|#)?|ruby|rust|swift|kotlin|php|dart)$/i },
-  { label: 'Databases and Query Languages', matches: /^(?:sql|postgres(?:ql)?|mysql|mongodb|redis|sqlite|dynamodb)$/i },
-  { label: 'Frontend Technologies', matches: /^(?:html5?|css3?|react(?:\.js|js)?|angular|vue(?:\.js|js)?|tailwind(?: css)?|bootstrap)$/i },
-  { label: 'Backend Frameworks and Runtimes', matches: /^(?:node(?:\.js|js)|express(?:\.js|js)?|spring(?: boot)?|django|flask|fastapi)$/i },
-  { label: 'APIs and Web Technology', matches: /^(?:salesforce apis?|web services?|rest(?:ful)? apis?|soap apis?|graphql|webhooks?|http[s]?|json|xml)$/i },
-  { label: 'Version Control and Collaboration', matches: /^(?:git|github|gitlab|jira|pull requests?)$/i },
-  { label: 'Development Practices', matches: /^(?:agile|scrum|kanban|ci\/cd|salesforce deployments?)$/i },
-  { label: 'Testing and debugging', matches: /^(?:debugging|unit testing|regression testing)$/i },
-];
-const categoryOrder = new Map(skillCategories.map(({ label }, index) => [label.toLowerCase(), index]));
+// Infer a heading from this posting only when the list gives a clear grouping.
+export function categoryForNewSkill(name: string, skills: ResumeSkill[], description = '') {
+  const key = (term: string) => comparison(jobKeywordSpellings(term)[0]);
+  for (const { label, names } of postingSkillLists(description)) {
+    if (!names.some(term => key(term) === key(name))) continue;
+    const headings = skills.map(skill => resumeSkillCategory(skill.category)).filter(Boolean);
+    const exact = headings.find(heading => comparison(heading) === comparison(label));
+    if (exact) return exact;
+    if (!label) continue;
+    const peers = new Set(skills.filter(skill => names.some(term => key(term) === key(skill.name)))
+      .map(skill => resumeSkillCategory(skill.category)).filter(Boolean));
+    if (peers.size === 1) return [...peers][0];
+    if (!peers.size) return resumeSkillCategory(label) || undefined;
+  }
+  return undefined;
+}
 
 export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
   const seen = new Set<string>();
@@ -119,8 +120,7 @@ export function uniqueResumeSkills<T extends ResumeSkill>(skills: T[]): T[] {
     const key = comparison(jobKeywordSpellings(name)[0]);
     if (!key || seen.has(key)) return [];
     seen.add(key);
-    const technology = name.replace(/\s+(?:basics|fundamentals)$|\s*\((?:beginner|intermediate|advanced|expert)\)$/i, '');
-    const category = resumeSkillCategory(skill.category) || skillCategories.find(({ matches }) => matches.test(technology))?.label;
+    const category = resumeSkillCategory(skill.category) || undefined;
     return [{ ...skill, name, category }];
   });
 }
@@ -134,6 +134,6 @@ export function groupResumeSkills(skills: ResumeSkill[]) {
     group.names.push(skill.name);
     groups.set(key, group);
   }
-  const rank = (category: string) => category ? categoryOrder.get(category.toLowerCase()) ?? skillCategories.length : skillCategories.length + 1;
-  return [...groups.values()].sort((a, b) => rank(a.category) - rank(b.category));
+  // Preserve the editor's order, including the relevance ordering chosen by Auto Tailor.
+  return [...groups.values()];
 }
