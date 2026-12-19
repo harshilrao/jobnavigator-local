@@ -15,6 +15,7 @@ import { callLLMWithJson, getLLMConfig } from '../../ai/llm/llmClient';
 import { extractCanonicalResume } from './resumeTailor.service';
 import { fence } from './promptUtils';
 import { sourcePhrasePattern } from './sourceResumeFacts';
+import { ollamaConfig } from '../autopilot/service';
 
 export type LetterLength = 'concise' | 'standard' | 'detailed';
 
@@ -122,7 +123,7 @@ async function getLetterSource(ownerId: string, resumeId: string, jobId?: string
   };
 }
 
-export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInput): Promise<GeneratedCoverLetterResponse & { coverLetterId: string }> {
+async function composeLetter(input: GenerateCoverLetterJobInput, frozen?: LetterSource) {
   const { ownerId, resumeId, jobId, templateId, matchReportId, length } = input;
   const job = jobId ? await getJob(ownerId, jobId) : null;
   if (jobId && !job) throw new Error('Job not found');
@@ -131,11 +132,11 @@ export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInpu
   if (!description) throw new Error('Job description is missing');
 
   const [source, template, voice, customPrompt, config] = await Promise.all([
-    getLetterSource(ownerId, resumeId, jobId),
+    frozen ?? getLetterSource(ownerId, resumeId, jobId),
     templateId ? getCoverLetterTemplate(ownerId, templateId) : getDefaultCoverLetterTemplate(ownerId),
     resolveVoiceInstruction(ownerId, input.voiceId ?? null),
     getSetting(ownerId, SETTING_KEYS.COVER_LETTER_PROMPT),
-    getLLMConfig(ownerId, 'cover_letter'),
+    frozen ? ollamaConfig(ownerId) : getLLMConfig(ownerId, 'cover_letter'),
   ]);
   if (!template) throw new Error('Cover letter template not found');
 
@@ -147,6 +148,7 @@ export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInpu
   if (matchReportId) {
     if (!jobId || !source.originalDocumentId) throw new Error('Match report requires a saved job and an uploaded resume');
     const report = await MatchReport.findOne({
+      archivedAt: { $exists: false },
       _id: matchReportId, ownerId, jobId, resumeId: source.originalDocumentId, status: 'complete',
     }).lean();
     if (!report) throw new Error('Match report not found for this resume and job');
@@ -234,6 +236,18 @@ export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInpu
 
   // Validate the template before persisting either document.
   const htmlPreview = buildHtml(template, canonicalCoverLetter);
+  return { source, job, template, voice, canonicalCoverLetter, htmlPreview };
+}
+
+// The worker supplies its own validated snapshot. No public endpoint accepts a draft as a source.
+export function composeApplicationLetter(ownerId: string, jobId: string, sourceId: string, resume: CanonicalResume) {
+  return composeLetter({ ownerId, jobId, resumeId: sourceId, length: 'standard' },
+    { sourceId: new mongoose.Types.ObjectId(sourceId), resume, name: resume.basics.name });
+}
+
+export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInput): Promise<GeneratedCoverLetterResponse & { coverLetterId: string }> {
+  const { ownerId, jobId, matchReportId, length } = input;
+  const { source, job, template, voice, canonicalCoverLetter, htmlPreview } = await composeLetter(input);
   const letter = await CoverLetter.create({
     ownerId,
     name: `Cover letter: ${source.name} for ${job?.title || 'custom job'}`.slice(0, 200),

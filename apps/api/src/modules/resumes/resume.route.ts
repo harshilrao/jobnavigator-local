@@ -12,7 +12,6 @@ import {
   deleteCoverLetterTemplate,
   getResumeTemplate,
   getCoverLetterTemplate,
-  tailorResume,
   approveGeneratedDocument,
   exportGeneratedDocument,
   listGeneratedDocuments,
@@ -23,6 +22,7 @@ import {
 } from './resume.service';
 import {
   getResumeWatch,
+  tailorUploadedResume,
   launchTailorResume,
   isTailoringInFlight,
   generateCoverLetterDraft,
@@ -107,7 +107,7 @@ router.post('/generated/:id/section-suggestion', (async (_req, res) => {
   const req = _req as AuthenticatedRequest;
   const parsed = resumeSectionEditSchema.safeParse(req.body);
   if (!objectId.safeParse(req.params.id).success || !parsed.success) {
-    res.status(400).json({ error: 'Choose a section and enter the facts you want included.' });
+      res.status(400).json({ error: 'Choose a section and check your selected keywords or wording.' });
     return;
   }
   const ownerId = req.user!.id;
@@ -339,14 +339,14 @@ router.delete('/templates/cover-letter/:id', (async (_req, res) => {
 
 /**
  * POST /api/resumes/tailor
- * Tailor a resume for a specific job
+ * Compatibility endpoint. The web app uses /tailor/async.
  */
 const tailorResumeSchema = z.object({
-  originalResumeId: z.string().min(1),
-  jobId: z.string().min(1),
-  matchReportId: z.string().optional(),
-  templateId: z.string().optional(),
-  instructions: z.string().optional(),
+  originalResumeId: objectId,
+  jobId: objectId,
+  matchReportId: objectId.optional(),
+  templateId: objectId.optional(),
+  instructions: z.string().trim().max(4000).optional(),
 });
 
 router.post('/tailor', (async (_req, res) => {
@@ -357,7 +357,7 @@ router.post('/tailor', (async (_req, res) => {
     return;
   }
   try {
-    const result = await tailorResume(req.user!.id, parsed.data);
+    const result = await tailorUploadedResume(req.user!.id, parsed.data);
     res.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to tailor resume';

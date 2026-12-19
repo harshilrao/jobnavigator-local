@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { CanonicalResumeSchema, type AutopilotAction, type AutopilotEvent, type CanonicalResume } from '@jobnavigator/shared';
 import { callLLMWithJson, getLLMConfig, LLMError, ModelReplyError, type LLMConfig } from '../../ai/llm/llmClient';
 import { Job } from '../../jobs/job.model';
+import { currentDerivedFields } from '../../jobs/job-description';
 import { launchBackgroundJob } from '../../jobs/monitor';
 import { GeneratedDocument, type GeneratedDocumentDoc } from '../resume.model';
 import { matchEdits } from '../tailor/improveMatch';
 import { applyRound, editRequest, prepareRun } from './optimizer';
 import { event, record } from './activity';
+import { postingMatch } from '../baseMatch';
 
 type SavedRun = NonNullable<GeneratedDocumentDoc['autopilot']>;
 const workers = new Map<string, AbortController>();
@@ -44,18 +46,19 @@ export async function getAutopilot(ownerId: string, id: string) {
 }
 
 export async function startAutopilot(ownerId: string, id: string, current?: CanonicalResume, hints: string[] = [],
-  setup?: AutopilotEvent[]) {
+  setup?: AutopilotEvent[], originalText?: string) {
   const filter = scope(ownerId, id);
   const doc = await GeneratedDocument.findOne(filter).select(includeRun);
   if (!doc) throw new AutopilotError('Resume draft unavailable.', 404);
   if (doc.autopilot && active.includes(doc.autopilot.progress.status)) {
     throw new AutopilotError('Autopilot is already active on this draft.');
   }
-  const job = await Job.findOne({ _id: doc.jobId, ownerId }).select('description derivedSkills').lean();
+  const job = await Job.findOne({ _id: doc.jobId, ownerId }).select('description descriptionStatus isClosed derivedSkills keywordExtractionVersion').lean();
   if (!job?.description?.trim()) throw new AutopilotError('A saved job description is required.', 422);
   const parsed = CanonicalResumeSchema.safeParse(current ?? doc.canonicalContent);
   if (!parsed.success || !parsed.data.basics.name.trim()) throw new AutopilotError('Check the name and contact details in your draft.', 422);
-  const { run, draft } = prepareRun(randomUUID(), parsed.data, job.description, [...(job.derivedSkills ?? []), ...hints], setup);
+  const { run, draft } = prepareRun(randomUUID(), parsed.data, job.description, [...currentDerivedFields(job).derivedSkills, ...hints], setup);
+  if (originalText) run.progress.originalScore = postingMatch({ resume: parsed.data, originalText }, job)?.score ?? null;
   const saved = await GeneratedDocument.findOneAndUpdate({
     ...filter, updatedAt: doc.updatedAt, 'autopilot.progress.status': { $nin: active },
   }, { $set: { canonicalContent: draft, autopilot: { ...run, ticket: randomUUID() } } }, { new: true }).select(includeRun);

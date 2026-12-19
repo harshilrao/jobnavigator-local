@@ -94,7 +94,7 @@ export function useJobRanking(limit: number, sessionId?: string | null) {
     setOrder(mode);
     setFilter(previous => ({ ...previous, page: 1 }));
   }
-  return { jobs, setJobs, total, setTotal, loading, error, setError, refresh, filter, setFilter, resumes, resumeId,
+  return { jobs, setJobs, total, loading, error, refresh, filter, setFilter, resumes, resumeId,
     order, matches, notice, select, ready, active, onlyMatches: order === 'matches' && !notice && !!resumeId };
 }
 
@@ -123,17 +123,22 @@ export function RankingControls({ list }: { list: Ranking }) {
         ? <>{list.notice || 'Cannot load your resumes.'} Showing newest jobs. <Link className="underline" to="/documents">Documents</Link></>
         : list.loading && list.matches === undefined ? 'Checking your base resume. A new upload may take a moment to read with Ollama…'
         : <>{list.matches !== undefined && <strong>{list.matches} at {matchTarget}% or higher · </strong>}
-          JobNavigator estimate before editing. Full descriptions give the best results.</>}
+          JobNavigator estimates job fit before editing. Resume quality is scored separately.</>}
     </div>}
   </div>;
 }
 
-export function MatchBadge({ score }: { score: JobView['atsScore'] }) {
+export function MatchBadge({ score, onOpen }: { score: JobView['atsScore']; onOpen: () => void }) {
   if (score === undefined) return null;
   if (score === null) return <span className="text-xs text-slate-500" title="Needs an open posting with a full description and scorable requirements">Unscored</span>;
-  return <span className={'workspace-status tabular-nums ' + (score >= matchTarget ? 'workspace-status-teal' : 'workspace-status-neutral')}>
-    {score}% ATS
-  </span>;
+  return <button type="button" onClick={event => { event.stopPropagation(); onOpen(); }}
+    aria-label={score + '% ATS, view keywords and score breakdown'}
+    className="inline-flex flex-wrap items-center gap-1.5 text-xs text-indigo-700 hover:underline dark:text-indigo-300">
+    <span className={'workspace-status tabular-nums ' + (score >= matchTarget ? 'workspace-status-teal' : 'workspace-status-neutral')}>
+      {score}% ATS
+    </span>
+    Keywords
+  </button>;
 }
 
 export function JobPages({ list }: { list: Ranking }) {

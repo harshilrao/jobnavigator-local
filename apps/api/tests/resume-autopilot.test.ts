@@ -27,7 +27,7 @@ it('edits only the selected field, rescans it, and stops as soon as the shared t
   expect(run.progress.history).toHaveLength(1);
   const log = run.progress.activity!;
   expect(log.find(item => item.kind === 'accepted')).toMatchObject({
-    round: 1, message: expect.stringMatching(/Role 1, bullet 1.*58% → 91%.*Quality assurance/),
+    round: 1, message: expect.stringMatching(/Role 1, bullet 1.*50% → 89%.*Quality assurance/),
   });
   expect(log.at(-2)?.message).toMatch(/Final checks.*review suggestions/);
   expect(log.at(-1)).toMatchObject({ kind: 'finished', message: expect.stringContaining('Target met') });
@@ -90,7 +90,7 @@ it('skips unscorable and on-target drafts and does not add unsupported skills to
   expect(best).toEqual(draft);
 });
 
-it('reviews the flagged experience and summary on a 42% draft even without a direct keyword edit', () => {
+it('reviews the flagged experience and summary even without a direct keyword edit', () => {
   const covered = ['HTML', 'CSS', 'SQL', 'Excel', 'JavaScript', 'PHP', 'Python', 'Jira', 'Agile', 'Linux', 'React', 'Git', 'WordPress'];
   const absent = ['Customer service', 'Microsoft Access', 'MySQL', 'Oracle', 'Problem solving', 'Quality assurance',
     'Redis', 'Salesforce', 'SAP', 'Selenium', 'Tableau', 'Technical documentation', 'Testing', 'Unit testing'];
@@ -105,7 +105,7 @@ it('reviews the flagged experience and summary on a 42% draft even without a dir
     ] }],
   };
   const { run, draft: start } = prepareRun('run', base, description, []);
-  expect(run.progress).toMatchObject({ status: 'running', initialScore: 42, section: 'experience', review: true });
+  expect(run.progress).toMatchObject({ status: 'running', initialScore: 31, section: 'experience', review: true });
   expect(run.progress.terms).toHaveLength(29);
   expect(run.progress.history).toEqual([]);
   expect(scanAutoResume(start, run.progress.terms)).toHaveLength(5);
@@ -121,14 +121,14 @@ it('reviews the flagged experience and summary on a 42% draft even without a dir
   expect(run.progress.activity).toContainEqual(expect.objectContaining({
     kind: 'accepted', message: expect.stringContaining('Wording only'),
   }));
-  expect(run.progress).toMatchObject({ score: 42, section: 'summary', review: true });
+  expect(run.progress).toMatchObject({ score: 31, section: 'summary', review: true });
   expect(scanAutoResume(best, run.progress.terms)).toHaveLength(3);
   expect(run.progress.activity?.filter(entry => entry.message.includes('Cleared 1 watcher issue'))).toHaveLength(2);
   const summary = editRequest(run, best);
   expect(summary.review?.checks).toHaveLength(3);
   expect(applyRound(run, best, summary, { edits: [] })).toBe(best);
   expect(run.progress.status).toBe('stalled');
-  expect(run.progress.activity?.at(-1)?.message).toContain('Final match 42%');
+  expect(run.progress.activity?.at(-1)?.message).toContain('Final match 31%');
   const log = run.progress.activity!.map(entry => entry.message).join('\n');
   expect(log).toMatch(/Remaining in summary.*three sentences/);
   expect(log).toMatch(/Still missing.*\(16\).*Customer service.*Website maintenance/);
@@ -167,7 +167,7 @@ it('explains rejected edits even when the wording changed and the score stayed f
   const best = applyRound(run, start, request, { edits: [{ id: edit.id, text: 'Tested checkout changes and built HTML storefronts.' }] });
   expect(best).toEqual(start);
   expect(run.progress.activity).toContainEqual(expect.objectContaining({
-    kind: 'skipped', message: expect.stringContaining('match stayed at 58%'),
+    kind: 'skipped', message: expect.stringContaining('match stayed at 50%'),
   }));
   applyRound(run, best, editRequest(run, best), { edits: [] });
   expect(run.progress.activity?.at(-2)?.message).toContain('Ollama proposed no changes');

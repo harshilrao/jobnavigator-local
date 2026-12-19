@@ -51,6 +51,8 @@ aiRouter.post(
       const report = await scoreJob(ownerId, jobId, resumeId, provider);
       res.status(200).json({
         id: report.id,
+        jobId: report.jobId,
+        resumeId: report.resumeId,
         status: report.status,
         matchScore: report.matchScore,
         matchReport: report.matchReport,
@@ -77,6 +79,7 @@ aiRouter.get(
       res.status(200).json({
         matches: matches.map((m) => ({
           id: m.id,
+          jobId: m.jobId,
           status: m.status,
           matchScore: m.matchScore,
           matchReport: m.matchReport,

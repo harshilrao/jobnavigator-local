@@ -1,0 +1,176 @@
+<div id="jn-ap-map">
+  <style>
+    #jn-ap-map{--edge:color-mix(in srgb,var(--foreground) 46%,var(--background));--line:color-mix(in srgb,var(--foreground) 24%,var(--background));--side:color-mix(in srgb,var(--foreground) 7%,var(--background));color:var(--foreground);container-type:inline-size;line-height:1.4}
+    #jn-ap-map .ap-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px 22px;margin:0 0 18px;padding-right:68px}
+    #jn-ap-map .ap-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+    #jn-ap-map .ap-lane{--lane:var(--viz-series-1);min-width:0}
+    #jn-ap-map .ap-lane+.ap-lane{--lane:var(--viz-series-2)}
+    #jn-ap-map h3{margin:0 0 13px;font-size:1.06em;font-weight:500;display:flex;align-items:center;gap:8px}
+    #jn-ap-map h3:before{content:'';width:15px;height:3px;background:var(--lane)}
+    #jn-ap-map .ap-list{display:grid;gap:0;margin:0;padding:0;list-style:none}
+    #jn-ap-map .ap-step{display:grid;grid-template-columns:74px minmax(0,1fr);align-items:center;gap:12px;min-height:82px;position:relative}
+    #jn-ap-map .ap-step:last-child{min-height:66px}
+    #jn-ap-map .ap-object{width:74px;height:52px;overflow:visible;color:var(--lane);display:block}
+    #jn-ap-map .ap-arrow{width:18px;position:absolute;left:28px;top:calc(50% + 29px);height:calc(50% - 17px);color:color-mix(in srgb,var(--lane) 68%,var(--foreground))}
+    #jn-ap-map .ap-step:last-child .ap-arrow{display:none}
+    #jn-ap-map .ap-name{font-weight:500;overflow-wrap:anywhere}
+    #jn-ap-map .ap-hint{font-size:.9em;color:var(--muted-foreground);margin-top:2px;overflow-wrap:anywhere}
+    #jn-ap-map .ap-owner{display:block;font-size:.82em;font-weight:500;color:color-mix(in srgb,var(--lane) 52%,var(--foreground));margin-bottom:1px}
+    #jn-ap-map .ap-keys{height:0;width:0;display:block;position:absolute;overflow:hidden}
+    #jn-ap-map .ap-foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:5px}
+    #jn-ap-map .ap-foot strong{font-weight:500}
+    #jn-ap-map .ap-foot div{font-size:.92em}
+    @container(max-width:590px){
+      #jn-ap-map .ap-columns{grid-template-columns:1fr;gap:24px}
+      #jn-ap-map .ap-step{min-height:80px;grid-template-columns:84px minmax(0,1fr);gap:16px}
+      #jn-ap-map .ap-controls{padding-right:0}
+    }
+  </style>
+  <svg class="ap-keys" aria-hidden="true">
+    <defs>
+      <marker id="jn-arrow" orient="auto" markerUnits="userSpaceOnUse" refX="8" refY="5" markerWidth="10" markerHeight="10">
+        <path d="M1 1L8 5 1 9" stroke="var(--edge)" stroke-width="1.4" fill="none" stroke-linejoin="round"/>
+      </marker>
+      <g id="jn-sheet" fill="var(--background)" stroke="var(--edge)" stroke-width="1">
+        <path d="M0 0H42V38H0Z"/>
+        <path d="M0 38L2 41H44V3L42 0V38Z" fill="var(--side)"/>
+        <path d="M6 8H26" stroke="currentColor" stroke-width="3"/>
+        <path d="M6 15H36M6 21H36M6 27H21M6 32H28" stroke="var(--line)" stroke-width="1.5"/>
+      </g>
+      <g id="jn-papers" transform="matrix(1 .25 -.55 .68 22 6)">
+        <use href="#jn-sheet" x="6" y="2"/><use href="#jn-sheet" x="-4" y="-3"/>
+        <path d="M27 26L31 30L40 20" stroke="currentColor" stroke-width="3" fill="none"/>
+      </g>
+      <g id="jn-window" transform="matrix(1 .25 -.55 .68 21 6)">
+        <path d="M0 0H50V38H0Z" fill="var(--background)" stroke="var(--edge)"/>
+        <path d="M0 38L2 41H52V3L50 0V38Z" fill="var(--side)" stroke="var(--edge)"/>
+        <path d="M0 8H50M19 8V38M4 14H15M4 27H15M4 32H12M24 16H45M24 21H40" fill="none" stroke="var(--line)" stroke-width="1.6"/>
+        <circle cx="5" cy="4" r="1.7" fill="currentColor"/><circle cx="11" cy="4" r="1.7" fill="var(--edge)"/>
+        <path d="M3 18H16V23H3ZM24 27H44V33H24Z" fill="currentColor"/>
+      </g>
+      <g id="jn-worker" transform="matrix(1 .25 -.55 .68 21 9)" stroke="var(--edge)" stroke-width="1">
+        <path d="M0 0H48V36H0Z" fill="var(--background)"/>
+        <path d="M0 36L4 42H52V6L48 0V36Z" fill="var(--side)"/>
+        <path d="M12 8H33V26H12ZM18 8V0M25 8V0M18 26V36M25 26V36M12 14H0M12 20H0M33 14H48M33 20H48" fill="none"/>
+        <path d="M16 12H29V22H16Z" fill="currentColor" stroke="none"/>
+        <path d="M5 39H15M18 39H22" stroke="currentColor" stroke-width="2"/>
+      </g>
+      <g id="jn-db" transform="translate(11 0)" fill="var(--background)" stroke="var(--edge)">
+        <path d="M4 14V36C4 50 48 50 48 36V14Z" fill="var(--side)"/>
+        <path d="M4 20C4 34 48 34 48 20M4 28C4 42 48 42 48 28" fill="none"/>
+        <ellipse cx="26" cy="14" rx="22" ry="9" />
+        <ellipse cx="26" cy="14" rx="13" ry="4.5" fill="var(--side)" stroke="var(--line)"/>
+        <path d="M11 30L16 31.5M11 38L16 39.5" stroke="currentColor" stroke-width="2.5"/>
+      </g>
+      <g id="jn-form" transform="matrix(1 .25 -.55 .68 24 5)">
+        <path d="M0 0H43V43H0Z" fill="var(--background)" stroke="var(--edge)"/>
+        <path d="M0 43L2 46H45V3L43 0V43Z" fill="var(--side)" stroke="var(--edge)"/>
+        <path d="M5 7H11V13H5ZM5 18H11V24H5ZM5 29H11V35H5ZM16 10H37M16 21H37M16 32H32" stroke="var(--edge)" fill="none"/>
+        <path d="M5 9L8 12L14 5M5 20L8 23L14 16" fill="none" stroke="currentColor" stroke-width="2.5"/>
+      </g>
+      <g id="jn-outcome" transform="matrix(1 .25 -.55 .68 20 10)">
+        <path d="M0 0H50V32H0Z" fill="var(--background)" stroke="var(--edge)"/>
+        <path d="M0 32L2 35H52V3L50 0V32Z" fill="var(--side)" stroke="var(--edge)"/>
+        <path d="M0 32L24 11L50 32M0 0L24 21L50 0Z" fill="var(--background)" stroke="var(--edge)"/>
+        <circle cx="43" cy="27" r="9" fill="var(--background)" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M38 27L42 31L49 23" fill="none" stroke="currentColor" stroke-width="2.4"/>
+      </g>
+    </defs>
+  </svg>
+  <div class="ap-controls">
+    <label class="form-label">Application route
+      <select id="jn-route" class="form-select">
+        <option value="indeed">Indeed link only</option>
+        <option value="hosted">Supported Greenhouse / Lever</option>
+        <option value="partner">Authorized API · future option</option>
+      </select>
+    </label>
+    <label class="form-check form-switch"><input class="form-check-input" id="jn-tech" type="checkbox"><span class="form-check-label">Show system components</span></label>
+  </div>
+  <div class="ap-columns" aria-live="polite">
+    <section class="ap-lane"><h3>Today · Resume Autopilot</h3><ol class="ap-list" id="jn-now"></ol></section>
+    <section class="ap-lane"><h3>Proposed · Application Autopilot</h3><ol class="ap-list" id="jn-next"></ol></section>
+  </div>
+  <div class="ap-foot">
+    <strong>After a restart</strong>
+    <div>Today · Resume from the saved draft manually</div>
+    <div>Proposed · Resume preparation automatically, check uncertain submissions before retrying</div>
+  </div>
+  <template id="jn-stage">
+    <li class="ap-step">
+      <svg class="ap-object" viewBox="0 0 74 52" aria-hidden="true"><use/></svg>
+      <div><span class="ap-owner"></span><div class="ap-name"></div><div class="ap-hint"></div></div>
+      <svg class="ap-arrow" aria-hidden="true"><line x1="9" y1="1" x2="9" y2="91%" stroke="currentColor" stroke-width="1.3" marker-end="url(#jn-arrow)"/></svg>
+    </li>
+  </template>
+  <script>
+    (function(){
+      const host=document.getElementById('jn-ap-map')
+      const get=id=>host.querySelector('#jn-'+id)
+      const route=get('route'),tech=get('tech')
+      const routes={
+        indeed:[
+          ['You','Open the posting and submit','Enter answers and attach files','Manual browser','Indeed URL only'],
+          ['You','Submit on the employer site','Files and answers prepared','Manual handoff','Destination link + approved files']
+        ],
+        hosted:[
+          ['You + app','Review contact details and submit','Add files and answers yourself','Playwright · contact fields','Name, email and phone only'],
+          ['You + agent','Review prefilled fields and submit','Attach files where supported','Playwright · form adapter','Verified fields, then manual handoff']
+        ],
+        partner:[
+          ['You','Submit on the employer site','No automated sender today','Manual browser','No submission connector'],
+          ['Agent after approval','Send the approved package','Only for the authorized employer','Proposed submission connector','One attempt ID per application']
+        ]
+      }
+      function paint(){
+        const pair=routes[route.value]
+        const now=[
+          ['window','You','Select job and resume','Open Tailor resume, then start','React · ResumeTailor','POST /api/resumes/tailor/async'],
+          ['worker','App + Ollama','Optimize the resume','80% target or best supported draft','Express · in-process worker','Ollama edits + shared scoring'],
+          ['db','App','Save the best draft','Progress and accepted edits','MongoDB · GeneratedDocument','Draft + Autopilot checkpoint'],
+          ['papers','You','Approve and export the resume','Generate the letter separately','Document services','Approved resume feeds letter'],
+          ['form','You','Build the application','Select files and write answers','Application workspace','Approved documents + answers'],
+          ['window',...pair[0]],
+          ['outcome','You','Confirm the outcome','Optional Gmail match review','Application timeline','Manual or confirmed Gmail update']
+        ]
+        const next=[
+          ['window','You','Select job and resume','Start preparation once','React · Jobs','POST /api/application-runs'],
+          ['db','Agent','Check posting and history','Open role, full text, no prior attempt','MongoDB · ApplicationRun','Input versions + worker lease'],
+          ['worker','Agent','Compare and tailor','Keep evidence for each change','Node worker · Ollama','Shared baseline + resume optimizer'],
+          ['papers','Agent','Prepare the package','Resume, letter and known answers','Document and answer services','One frozen resume revision'],
+          ['form','You',route.value==='partner'?'Approve and authorize sending':'Review the package once','Resolve any missing answers','Approval record','Exact files, answers and destination'],
+          ['window',...pair[1]],
+          ['outcome','Agent + you','Track the outcome','Receipt or your confirmation','Application timeline','Unconfirmed until verified']
+        ]
+        function fill(id,steps){
+          const list=get(id)
+          list.replaceChildren()
+          for(const [icon,owner,title,hint,unit,info] of steps){
+            const node=get('stage').content.cloneNode(true)
+            node.querySelector('use').setAttribute('href','#jn-'+icon)
+            node.querySelector('.ap-owner').textContent=owner
+            node.querySelector('.ap-name').textContent=tech.checked?unit:title
+            node.querySelector('.ap-hint').textContent=tech.checked?info:hint
+            list.append(node)
+          }
+        }
+        fill('now',now)
+        fill('next',next)
+      }
+      function restore(state){
+        const data=state?.modelContent
+        if(data && Object.hasOwn(routes,data.route)) route.value=data.route
+        if(typeof data?.components==='boolean')tech.checked=data.components
+        paint()
+      }
+      function update(){
+        paint()
+        window.openai?.setWidgetState?.({modelContent:{route:route.value,components:tech.checked},privateContent:null}).catch(()=>{})
+      }
+      route.addEventListener('change',update)
+      tech.addEventListener('change',update)
+      window.addEventListener('openai:set_globals',event=>{if(event.detail?.globals?.widgetState)restore(event.detail.globals.widgetState)})
+      restore(window.openai?.widgetState)
+    })()
+  </script>
+</div>

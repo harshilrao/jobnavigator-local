@@ -6,7 +6,7 @@ import {
   Job,
   Company,
   type JobSource,
-  type JobLocation,
+  type JobDoc,
   type JobProvenance,
 } from '../jobs/job.model';
 import {
@@ -23,8 +23,8 @@ import {
   listAdapters,
   type ScrapeSourceDescriptor,
 } from './adapters';
-import { type JobFilter } from '@jobnavigator/shared';
-import { extractDerivedFields } from '../jobs/job-description';
+import type { JobFilter, RawJob } from '@jobnavigator/shared';
+import { extractDerivedFields, workArrangementFor } from '../jobs/job-description';
 
 
 /**
@@ -87,32 +87,36 @@ function webUrl(value?: string): string | undefined {
   return undefined;
 }
 
-/**
- * Convert a raw job from an adapter into a Job document, applying dedup
- * against existing provenance.source + provenance.sourceJobId.
- */
-async function upsertJobFromRawImpl(
-  ownerId: string,
-  raw: {
-    sourceJobId?: string;
-    title?: string;
-    description?: string;
-    descriptionStatus?: string;
-    descriptionRetryAt?: Date;
-    location?: JobLocation;
-    salary?: { min?: number; max?: number; currency?: string; period?: string };
-    url?: string;
-    directJobUrl?: string;
-    company?: string;
-    postedAt?: Date;
-    // Phase 6A: Additional JobSpy fields
-    jobType?: 'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary';
-    workArrangement?: 'remote' | 'hybrid' | 'onsite';
-    isRemote?: boolean;
-    emails?: string[];
-  },
-  source: JobSource,
-  _sessionId: string,
+function unformatted(text: string) {
+  return text.replace(/^[ \t]*•[ \t]*/gm, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Restore structure on older imports without replacing edits or a fuller posting. */
+function refreshDescription(job: JobDoc, raw: RawJob) {
+  if (job.descriptionEdited) return;
+  const current = job.description ?? '';
+  const incoming = raw.description?.trim();
+  const complete = raw.descriptionStatus === 'complete';
+  if (incoming && (complete || raw.descriptionStatus === 'partial')) {
+    const restoreLayout = complete && !current.includes('\n') && incoming.includes('\n')
+      && unformatted(current) === unformatted(incoming);
+    if (restoreLayout || (job.descriptionStatus !== 'complete' && (complete || incoming.length > current.length))) {
+      job.description = incoming;
+      job.descriptionStatus = complete ? 'complete' : 'partial';
+      job.descriptionRetryAt = undefined;
+    }
+  } else if (raw.descriptionRetryAt && job.descriptionStatus !== 'complete') {
+    job.descriptionStatus = current ? 'partial' : 'blocked';
+    if (!job.descriptionRetryAt || job.descriptionRetryAt < raw.descriptionRetryAt) {
+      job.descriptionRetryAt = raw.descriptionRetryAt;
+    }
+  }
+  if (job.description) job.set(extractDerivedFields(job.description));
+}
+
+/** Deduplicate by owner, board and listing. Keep the same job ID and application links. */
+export async function upsertJobFromRaw(
+  ownerId: string, raw: RawJob, source: JobSource,
 ): Promise<{ saved: boolean; jobId?: string; skippedReason?: string }> {
   const url = webUrl(raw.url);
   if (!raw.title?.trim() || !url) {
@@ -120,6 +124,7 @@ async function upsertJobFromRawImpl(
   }
 
   const directJobUrl = webUrl(raw.directJobUrl);
+  const workArrangement = workArrangementFor(raw);
   const existing = await Job.findOne({
     'provenance.source': source,
     $or: [
@@ -129,27 +134,26 @@ async function upsertJobFromRawImpl(
     ownerId: new Types.ObjectId(ownerId),
   }).exec();
   if (existing) {
+    if (existing.provenance.retrievalMethod !== 'scrape' || existing.isClosed) {
+      return { saved: false, skippedReason: 'duplicate' };
+    }
     if (directJobUrl && (!existing.provenance.canonicalUrl || existing.provenance.canonicalUrl === existing.provenance.originalUrl)) {
-      await Job.updateOne({ _id: existing.id, 'provenance.canonicalUrl': existing.provenance.canonicalUrl }, {
-        $set: { 'provenance.canonicalUrl': directJobUrl },
-      });
+      existing.provenance.canonicalUrl = directJobUrl;
     }
-    if (raw.description?.trim() && existing.descriptionStatus !== 'complete') {
-      await Job.updateOne({ _id: existing.id, descriptionStatus: { $ne: 'complete' } }, {
-        $set: {
-          description: raw.description,
-          descriptionStatus: raw.descriptionStatus === 'partial' ? 'partial' : 'complete',
-          ...extractDerivedFields(raw.description),
-        },
-        $unset: { descriptionRetryAt: '' },
-      });
-    } else if (raw.descriptionRetryAt && existing.descriptionStatus !== 'complete') {
-      await Job.updateOne({ _id: existing.id, descriptionStatus: { $ne: 'complete' } }, {
-        $set: { descriptionStatus: existing.description ? 'partial' : 'blocked' },
-        $max: { descriptionRetryAt: raw.descriptionRetryAt },
-      });
+    if (raw.company?.trim() && (source === 'indeed' || !existing.companyId)) {
+      existing.companyId = await resolveCompany(raw.company);
     }
-    return { saved: false, skippedReason: 'duplicate' };
+    if (workArrangement) {
+      existing.workArrangement = workArrangement;
+      existing.remoteType = workArrangement;
+      existing.location.remoteType = workArrangement;
+    }
+    refreshDescription(existing, raw);
+    if (existing.isModified()) {
+      // Do not race a description pasted while this search was processing.
+      await Job.updateOne({ _id: existing._id, ownerId, updatedAt: existing.updatedAt }, existing.getChanges());
+    }
+    return { saved: false, skippedReason: 'duplicate', jobId: existing.id };
   }
 
   const now = new Date();
@@ -173,18 +177,13 @@ async function upsertJobFromRawImpl(
       ownerId: new Types.ObjectId(ownerId),
       companyId,
       title: raw.title.trim(),
-      normalizedTitle: (raw.title ?? '').trim().toLowerCase(),
+      normalizedTitle: raw.title.trim().toLowerCase(),
       description: raw.description,
       descriptionRetryAt: raw.descriptionRetryAt,
-      descriptionStatus: (raw.descriptionStatus ?? 'missing') as
-        | 'complete'
-        | 'partial'
-        | 'missing'
-        | 'blocked'
-        | 'closed',
-      location: raw.location ?? { remoteType: 'unspecified' },
+      descriptionStatus: raw.descriptionStatus ?? 'missing',
+      location: { city: raw.location || undefined, remoteType: workArrangement ?? 'unspecified' },
       salary: raw.salary,
-      remoteType: raw.location?.remoteType ?? 'unspecified',
+      remoteType: workArrangement ?? 'unspecified',
       departments: [],
       sources: [{ source, url, sourceJobId: raw.sourceJobId, retrievedAt: now }],
       provenance,
@@ -194,15 +193,10 @@ async function upsertJobFromRawImpl(
 
       // Phase 6A: JobSpy-specific fields
       jobType: raw.jobType,
-      workArrangement: raw.workArrangement ?? (raw.isRemote ? 'remote' : undefined),
+      workArrangement,
       postedAt: raw.postedAt,
       emails: raw.emails,
-      // Derived fields (clearly labelled)
-      derivedSkills: derived.derivedSkills,
-      derivedExperienceYears: derived.derivedExperienceYears,
-      derivedEducation: derived.derivedEducation,
-      derivedBenefits: derived.derivedBenefits,
-      derivedRequirements: derived.derivedRequirements,
+      ...derived,
     });
 
     return { saved: true, jobId: doc.id };
@@ -474,8 +468,6 @@ export async function runScrapeSession(
   ownerId: string,
   getAdapter = createAdapter,
 ): Promise<void> {
-  console.log('[Scrape Service] runScrapeSession started:', { sessionId, ownerId });
-
   // Atomically transition status from 'queued' OR 'paused' to 'running'.
   // This allows resuming a paused session.
   // First check if startedAt needs to be set (only on first run from 'queued')
@@ -510,8 +502,6 @@ export async function runScrapeSession(
   const currentOffset = session.nextOffset ?? 0;
   const batchLimit = session.batchLimit ?? 10;
   const batchStartedAt = Date.now();
-
-  console.log('[Scrape Service] Resuming session at offset:', { currentOffset, batchLimit });
 
   let totalFetched = 0;
   let totalSaved = 0;
@@ -555,12 +545,9 @@ export async function runScrapeSession(
     for (const source of session.sources) {
       // Check cancellation before each source
       if (await isCancelled(session.id, ownerId)) {
-        console.log('[Scrape Service] Cancellation detected before source:', source);
         break;
       }
       if (abortSignal.aborted) break;
-
-      console.log('[Scrape Service] Processing source:', { source, sessionId: session.id, offset: currentOffset, limit: batchLimit });
 
       const sourceCount = findSourceCount(session.counts, source)!;
 
@@ -584,8 +571,6 @@ export async function runScrapeSession(
         continue;
       }
 
-      console.log('[Scrape Service] Adapter created for source:', { source, adapterSourceId: adapter.sourceId, configured: adapter.configured });
-
       const filter = session.filterSnapshot as JobFilter;
 
       // Check cancellation before fetchJobs
@@ -593,7 +578,6 @@ export async function runScrapeSession(
       if (abortSignal.aborted) break;
 
       try {
-        console.log('[Scrape Service] Calling adapter.fetchJobs...', { offset: currentOffset, limit: batchLimit });
         const result = await adapter.fetchJobs({
           query: filter.q,
           company: undefined,
@@ -602,11 +586,6 @@ export async function runScrapeSession(
           offset: currentOffset,
           signal: abortSignal,
           filter: filter as unknown as Record<string, unknown>,
-        });
-        console.log('[Scrape Service] adapter.fetchJobs returned:', {
-          source,
-          jobCount: result.jobs.length,
-          hasMore: result.hasMore,
         });
 
         successfulSources += 1;
@@ -660,13 +639,7 @@ export async function runScrapeSession(
             sourceCount.missingDescriptions += 1;
           }
 
-          const saved = await upsertJobFromRawImpl(ownerId, {
-            ...rawJob,
-            location: {
-              ...(rawJob.location ? { city: rawJob.location } : {}),
-              remoteType: rawJob.workArrangement ?? (rawJob.isRemote === true ? 'remote' : 'unspecified'),
-            },
-          }, source, session.id);
+          const saved = await upsertJobFromRaw(ownerId, rawJob, source);
 
           if (saved.saved) {
             sourceCount.saved += 1;
@@ -686,8 +659,9 @@ export async function runScrapeSession(
             totalSkipped += 1;
             await emitEvent(session.id, ownerId, 'job_skipped', {
               source,
+              jobId: saved.jobId,
               jobTitle: rawJob.title,
-              message: `Skipped (duplicate): ${rawJob.title}`,
+              message: `Already saved: ${rawJob.title}`,
               progress: jobsExpectedInBatch > 0 ? Math.min(99, Math.round((jobsProcessedInBatch / jobsExpectedInBatch) * 100)) : 0,
               elapsedMs: Date.now() - batchStartedAt,
               eta: calculateETA(jobsProcessedInBatch, jobsExpectedInBatch, Date.now() - batchStartedAt),
@@ -707,7 +681,6 @@ export async function runScrapeSession(
       } catch (err) {
         // Check if it's an abort error
         if (abortSignal.aborted) {
-          console.log('[Scrape Service] Adapter fetch aborted for source:', source);
           break;
         }
         sourceCount.failed += 1;

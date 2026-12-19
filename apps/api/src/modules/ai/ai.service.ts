@@ -1,21 +1,19 @@
 import { Types } from 'mongoose';
+import { jobMatchVersion } from '@jobnavigator/shared';
 import { Job } from '../jobs/job.model';
 import { OriginalDocument } from '../documents/document.model';
 import { MatchReport, type MatchReportDoc } from './ai.model';
+import { reviewMatch } from './matchReport';
+import { jobRankingBase } from '../resumes/tailor/resumeTailor.service';
+import { postingMatch } from '../resumes/baseMatch';
 import { getEnv } from '../../config/env';
 import {
   createProvider,
   type AIProvider,
   type AIProviderId,
-  buildScoringMessages,
   textChecksum,
-  type MatchReportOutput,
-  MatchReportSchema,
   PROMPT_VERSION,
 } from './ai.provider';
-
-/** Cache TTL in ms — re-score only if resume or JD changed. */
-const CACHE_VERSION = 'v2'; // bumped for improved prompt v2
 
 /**
  * Score a job against a resume using the configured AI provider.
@@ -45,17 +43,13 @@ export async function scoreJob(
     throw new Error('Resume text is not available. Upload a resume with extractable text first.');
   }
 
-  if (
-    job.descriptionStatus !== 'complete' &&
-    job.descriptionStatus !== 'partial'
-  ) {
-    throw new Error(
-      `Job description is ${job.descriptionStatus}. Cannot score without a job description.`
-    );
-  }
-
-  const jdText = job.description ?? '';
-  const resumeText = resume.extractedText;
+  const jdText = job.description?.trim() ?? '';
+  if (!jdText) throw new Error('Cannot score without a job description.');
+  const base = await jobRankingBase(ownerId, resumeId);
+  if (!base?.originalText) throw new Error('Could not read the selected resume.');
+  const resumeText = base.originalText;
+  const match = postingMatch(base, job);
+  if (!match) throw new Error('Cannot review a closed or blocked job description.');
 
   const resumeChecksum = textChecksum(resumeText);
   const jdChecksum = textChecksum(jdText);
@@ -69,7 +63,9 @@ export async function scoreJob(
     jobId,
     resumeId,
     modelName,
-    promptVersion: `${PROMPT_VERSION}:${CACHE_VERSION}`,
+    promptVersion: PROMPT_VERSION,
+    archivedAt: { $exists: false },
+    matchScore: match.score,
     resumeChecksum,
     jdChecksum,
     status: 'complete',
@@ -87,7 +83,7 @@ export async function scoreJob(
       jobId,
       resumeId,
       modelName,
-      promptVersion: `${PROMPT_VERSION}:${CACHE_VERSION}`,
+      promptVersion: PROMPT_VERSION,
     },
     {
       $setOnInsert: {
@@ -96,40 +92,22 @@ export async function scoreJob(
         resumeId: new Types.ObjectId(resumeId),
         provider: providerId,
         modelName,
-        promptVersion: `${PROMPT_VERSION}:${CACHE_VERSION}`,
-        matchScore: 0,
-        matchReport: {},
-        status: 'pending',
+        promptVersion: PROMPT_VERSION,
       },
-      $set: { resumeChecksum, jdChecksum },
+      $set: { resumeChecksum, jdChecksum, scoringVersion: jobMatchVersion, status: 'pending', matchScore: null, matchReport: {} },
+      $unset: { errorMessage: '' },
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   ).exec();
 
   try {
-    const messages = buildScoringMessages(resumeText, jdText);
-    const parsed: MatchReportOutput = await provider.structuredChat(
-      messages,
-      MatchReportSchema,
-      { temperature: 0.2, maxTokens: 1500 }
-    );
+    const parsed = await reviewMatch(provider, match, resumeText, jdText);
 
     report.matchScore = parsed.matchScore;
     report.matchReport = parsed;
     report.status = 'complete';
     report.generatedAt = new Date();
     await report.save();
-
-    // Denormalize aiScore onto the Job for quick listing.
-    await Job.findByIdAndUpdate(
-      jobId,
-      {
-        aiScore: parsed.matchScore,
-        aiScoreProvider: providerId,
-        aiScoredAt: new Date(),
-      },
-      { new: true }
-    ).exec();
 
     return report;
   } catch (err) {
@@ -141,18 +119,25 @@ export async function scoreJob(
   }
 }
 
-/** Get all match reports for a job (owner-scoped), newest first. */
+/** Never offer a report for a different version of the posting, resume or scorer. */
 export async function getJobMatches(
   ownerId: string,
   jobId: string
 ): Promise<MatchReportDoc[]> {
   if (!Types.ObjectId.isValid(jobId)) return [];
-  return MatchReport.find({
-    ownerId: new Types.ObjectId(ownerId),
-    jobId: new Types.ObjectId(jobId),
-  })
-    .sort({ generatedAt: -1, createdAt: -1 })
-    .exec();
+  const job = await Job.findOne({ _id: jobId, ownerId }).select('description').lean();
+  if (!job?.description) return [];
+  const reports = await MatchReport.find({
+    archivedAt: { $exists: false },
+    ownerId, jobId, status: 'complete', promptVersion: PROMPT_VERSION, jdChecksum: textChecksum(job.description.trim()),
+  }).sort({ generatedAt: -1, createdAt: -1 }).exec();
+  if (!reports.length) return [];
+  const uploads = await OriginalDocument.find({
+    ownerId, _id: { $in: reports.map(report => report.resumeId) },
+    documentType: 'resume', deletedAt: { $exists: false }, textExtractionStatus: 'complete',
+  }).select('extractedText').lean();
+  const checksums = new Map(uploads.map(doc => [doc._id.toString(), textChecksum(doc.extractedText ?? '')]));
+  return reports.filter(report => checksums.get(report.resumeId.toString()) === report.resumeChecksum);
 }
 
 /** Get a single match report (owner-scoped). */
@@ -161,10 +146,11 @@ export async function getMatchReport(
   reportId: string
 ): Promise<MatchReportDoc | null> {
   if (!Types.ObjectId.isValid(reportId)) return null;
-  return MatchReport.findOne({
-    _id: reportId,
-    ownerId: new Types.ObjectId(ownerId),
-  }).exec();
+  const report = await MatchReport.findOne({ _id: reportId, ownerId, promptVersion: PROMPT_VERSION, archivedAt: { $exists: false } })
+    .select('jobId').lean();
+  if (!report) return null;
+  const matches = await getJobMatches(ownerId, report.jobId.toString());
+  return matches.find(item => item.id === reportId) ?? null;
 }
 
 /** List available providers with health status. */

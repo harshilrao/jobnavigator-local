@@ -9,7 +9,8 @@
     "packages/shared"
   ],
   "scripts": {
-    "dev": "concurrently \"npm:dev --workspace=apps/api\" \"npm:dev --workspace=apps/web\"",
+    "dev": "concurrently \"npm:dev --workspace=apps/api\" \"npm:dev --workspace=apps/web\" \"npm run worker --workspace=apps/api\"",
+    "worker": "npm run worker --workspace=apps/api",
     "dev:api": "npm run dev --workspace=apps/api",
     "dev:web": "npm run dev --workspace=apps/web",
     "install:all": "npm install",

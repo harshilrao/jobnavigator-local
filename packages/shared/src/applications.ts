@@ -69,11 +69,13 @@ export interface ApplicationWorkspace {
   provider?: ApplicationProvider;
   unavailableReason?: string;
   assistUrl?: string;
+  resumeContact?: ApplicationContact;
   application?: ApplicationView;
   documents: {
     id: string;
     type: 'resume' | 'cover-letter';
     templateName?: string;
+    fileName?: string;
     updatedAt: string;
   }[];
 }

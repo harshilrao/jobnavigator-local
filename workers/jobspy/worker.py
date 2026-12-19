@@ -11,8 +11,10 @@ import sys
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 
-from bs4 import BeautifulSoup
-from jobspy import scrape_jobs
+from bs4 import BeautifulSoup, Comment
+from jobspy import SCRAPER_MAPPING, Site, scrape_jobs
+from jobspy.indeed import Indeed
+from jobspy.indeed.constant import hybrid_key
 import requests
 
 SOURCES = {"linkedin", "indeed", "glassdoor", "zip_recruiter", "google"}
@@ -25,6 +27,56 @@ LINKEDIN_DETAIL_BUDGET_SECONDS = 35
 
 def text(value):
     return value.strip() if isinstance(value, str) else ""
+
+
+class ListingIndeed(Indeed):
+    """Keep posting-specific fields before JobSpy flattens its search results."""
+
+    def _process_job(self, raw):
+        post = super()._process_job(raw)
+        # The employer profile may describe a parent company or use an older name.
+        post.company = text(raw.get("sourceEmployerName")) or post.company
+        if any(attribute.get("key") == hybrid_key for attribute in raw.get("attributes", [])):
+            post.work_from_home_type = "hybrid"
+        return post
+
+
+# JobSpy 1.5 runs each registered board in this isolated worker process.
+SCRAPER_MAPPING[Site.INDEED] = ListingIndeed
+
+
+def description_text(value):
+    """Keep block boundaries and list items as text, without exposing board HTML."""
+    value = text(value)
+    if not re.search(r"</?[a-z][^>]*>", value, re.I):
+        return value
+    soup = BeautifulSoup(value, "html.parser")
+    for hidden in soup.select("script, style, noscript, template"):
+        hidden.decompose()
+    # Source-code indentation isn't a paragraph break. Preserve inline emphasis.
+    for node in soup.find_all(string=True):
+        if isinstance(node, Comment):
+            node.extract()
+        else:
+            node.replace_with(re.sub(r"\s+", " ", node))
+    for tag in soup.find_all(["p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "br"]):
+        tag.insert_before("\n")
+        if tag.name == "li":
+            tag.insert_before("• ")
+        tag.insert_after("\n")
+    lines = re.sub(r"(?m)^[ \t]*•\s*(?:•\s*)?", "• ", soup.get_text()).splitlines()
+    return "\n".join(line.strip() for line in lines if line.strip() and line.strip() != "•")
+
+
+def description_status(description):
+    if not description:
+        return "missing"
+    if len(description) > 50_000 or re.search(
+        r"(?:\.{3}|…|\b(?:show more|read more|see more|view full (?:job )?description))\s*$",
+        description, re.I,
+    ):
+        return "partial"
+    return "complete"
 
 
 def public_url(value):
@@ -70,11 +122,11 @@ def linkedin_description(html):
                 pending.extend(graph)
             kind = item.get("@type")
             if kind == "JobPosting" or (isinstance(kind, list) and "JobPosting" in kind):
-                description = BeautifulSoup(text(item.get("description")), "html.parser").get_text("\n", strip=True)
+                description = description_text(item.get("description"))
                 if description:
-                    return description[:50_000]
+                    return description
     content = soup.select_one(".show-more-less-html__markup, [itemprop=description]")
-    return content.get_text("\n", strip=True)[:50_000] if content else ""
+    return description_text(str(content)) if content else ""
 
 
 def retry_after_seconds(value):
@@ -122,7 +174,7 @@ def fetch_linkedin_description(job_id):
                     if len(page) > 2_000_000:
                         return missing
                 description = linkedin_description(page.decode("utf-8", errors="replace"))
-                return {"description": description, "descriptionStatus": "complete"} if description else missing
+                return {"description": description[:50_000], "descriptionStatus": description_status(description)}
     except requests.RequestException:
         pass
     return missing
@@ -161,7 +213,7 @@ def normalize_job(job, source):
     if not url or not title:
         return None
 
-    description = text(job.get("description"))
+    description = description_text(job.get("description"))
     posted_at = job.get("date_posted")
     posted_at = posted_at.isoformat() if isinstance(posted_at, (date, datetime)) and str(posted_at) != "NaT" else None
     job_types = [part.strip() for part in text(job.get("job_type")).split(",")]
@@ -188,13 +240,14 @@ def normalize_job(job, source):
         "location": text(job.get("location")),
         "url": url,
         "directJobUrl": public_url(job.get("job_url_direct")),
-        "description": description,
-        "descriptionStatus": "complete" if description else "missing",
+        "description": description[:50_000],
+        "descriptionStatus": description_status(description),
         "salary": salary,
         "postedAt": posted_at,
         "source": source,
         "jobType": job_type,
         "isRemote": remote if isinstance(remote, bool) else None,
+        "workArrangement": "hybrid" if text(job.get("work_from_home_type")) == "hybrid" else None,
         "emails": emails or None,
     }
 
@@ -218,7 +271,7 @@ def scrape_source(source, params, limit):
         "job_type": params.get("jobType"),
         "hours_old": params.get("hoursOld"),
         "fetch_description": source != "linkedin" and params.get("fetchDescription", True),
-        "description_format": "plain",
+        "description_format": "html",
         "verbose": 0,
     }
     if source in ("indeed", "glassdoor"):

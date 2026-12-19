@@ -1,11 +1,11 @@
 import { Types } from 'mongoose';
 import {
-  RecordedApplicationStatusSchema, type ApplicationStatus, type ApplicationView, type ApplicationWorkspace,
+  ApplicationContactSchema, RecordedApplicationStatusSchema, type ApplicationStatus, type ApplicationView, type ApplicationWorkspace,
   type RecordedApplicationStatus, type ApplicationDraft,
 } from '@jobnavigator/shared';
 import { getJob, getUserJob, type JobView } from '../jobs/job.service';
 import { UserJob } from '../jobs/job.model';
-import { GeneratedDocument } from '../resumes/resume.model';
+import { GeneratedDocument, type CanonicalResume } from '../resumes/resume.model';
 import { Application, type ApplicationRecord } from './application.model';
 import { applicationFormUrl } from './application-form';
 
@@ -24,6 +24,26 @@ function publicUrl(value?: string) {
     return undefined;
   }
   return undefined;
+}
+
+export function destinationKey(value?: string) {
+  if (!value || !publicUrl(value)) return;
+  const url = new URL(applicationFormUrl(value) ?? value);
+  const indeed = /(^|\.)indeed\.com$/i.test(url.hostname) && url.searchParams.get('jk');
+  if (indeed) return 'indeed:' + indeed;
+  for (const name of [...url.searchParams.keys()]) {
+    if (/^(utm_.*|gh_src|source|ref|trk|trackingId|fbclid|gclid)$/i.test(name)) url.searchParams.delete(name);
+  }
+  url.searchParams.sort();
+  const path = url.pathname.replace(/\/+$/, '');
+  if (!url.search && !url.hash && /^\/?(?:careers|jobs|apply)?$/i.test(path)) return;
+  return url.host + path + url.search + url.hash;
+}
+
+export function applicationDestination(job: JobView) {
+  const urls = [job.provenance.canonicalUrl, job.provenance.originalUrl, ...job.sources.map(source => source.url)];
+  const url = urls.map(applicationFormUrl).find(Boolean) ?? urls.map(publicUrl).find(Boolean);
+  return { url, targetKey: destinationKey(url) };
 }
 
 function summaryFor(job: JobView) {
@@ -121,19 +141,30 @@ export async function getApplicationWorkspace(ownerId: string, jobId: string): P
     };
   }
   const summary = summaryFor(job);
-  const [oldStage, documents] = await Promise.all([
+  const destination = applicationDestination(job);
+  const changed = !!record?.targetKey && record.url !== destination.url;
+  const [oldStage, documents, selected] = await Promise.all([
     getUserJob(ownerId, jobId),
     GeneratedDocument.find({ ownerId, jobId, status: { $in: documentStatuses } })
-      .select('type templateName updatedAt').sort({ updatedAt: -1 }).lean(),
+      .select('type templateName fileName updatedAt').sort({ updatedAt: -1 }).lean(),
+    record?.status === 'ready_for_review' && record.resumeId
+      ? GeneratedDocument.findOne({ ownerId, jobId, _id: record.resumeId, type: 'resume', status: { $in: documentStatuses } })
+        .select('canonicalContent.basics').lean() : null,
   ]);
+  const contact = (selected?.canonicalContent as CanonicalResume | undefined)?.basics;
+  const parsed = contact && ApplicationContactSchema.safeParse({
+    fullName: contact.name || undefined, email: contact.email || undefined, phone: contact.phone || undefined,
+  });
   return {
     ...summary,
-    unavailableReason: job.isClosed ? 'This posting is closed.' : undefined,
-    assistUrl: job.isClosed ? undefined : [summary.url, job.provenance.originalUrl, ...job.sources.map(source => source.url)]
+    resumeContact: parsed?.success ? parsed.data : undefined,
+    url: changed ? undefined : record?.targetKey ? record.url : summary.url,
+    unavailableReason: job.isClosed ? 'This posting is closed.' : changed ? 'The application link changed. Verify the new destination in Jobs.' : undefined,
+    assistUrl: job.isClosed || changed ? undefined : [summary.url, job.provenance.originalUrl, ...job.sources.map(source => source.url)]
       .map(applicationFormUrl).find(Boolean),
     application: record ? asView(record) : oldStage ? legacyView(job, oldStage.stage, oldStage.updatedAt) : undefined,
     documents: documents.map(document => ({
-      id: document._id.toString(), type: document.type, templateName: document.templateName,
+      id: document._id.toString(), type: document.type, templateName: document.templateName, fileName: document.fileName,
       updatedAt: document.updatedAt.toISOString(),
     })),
   };
@@ -143,7 +174,8 @@ function duplicate(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 }
 
-export async function saveApplicationDraft(ownerId: string, jobId: string, draft: ApplicationDraft) {
+export async function saveApplicationDraft(ownerId: string, jobId: string, draft: ApplicationDraft,
+  expected?: { updatedAt?: string; destination?: string }) {
   const job = await requireJob(ownerId, jobId);
   const [existing, oldStage, documents] = await Promise.all([
     Application.findOne({ ownerId, jobId }).lean(),
@@ -160,6 +192,11 @@ export async function saveApplicationDraft(ownerId: string, jobId: string, draft
     throw new ApplicationError('Select approved document versions for this job.', 400);
   }
 
+  const destination = applicationDestination(job);
+  if (expected && (existing?.updatedAt.toISOString() !== expected.updatedAt || job.isClosed ||
+    destination.url !== expected.destination)) {
+    throw new ApplicationError('The application or destination changed. Review the package again.', 409);
+  }
   const status = existing?.status ?? (oldStage && legacyView(job, oldStage.stage, oldStage.updatedAt)?.status);
   if (status && !['saved', 'preparing', 'ready_for_review'].includes(status)) {
     throw new ApplicationError('This application already has a recorded outcome or submission attempt.', 409);
@@ -171,7 +208,8 @@ export async function saveApplicationDraft(ownerId: string, jobId: string, draft
       const updated = await Application.findOneAndUpdate(
         { _id: existing._id, ownerId, updatedAt: existing.updatedAt, status: existing.status },
         {
-          $set: { ...details, resumeId, coverLetterId },
+          $set: { ...details, resumeId, coverLetterId, ...(expected && { ...summaryFor(job), ...destination }) },
+          ...(expected && !destination.targetKey && { $unset: { targetKey: '' } }),
           ...(status !== draft.status && { $push: { timeline: history(draft.status, message) } }),
         },
         { new: true },
@@ -181,7 +219,7 @@ export async function saveApplicationDraft(ownerId: string, jobId: string, draft
     }
     await Application.init();
     const record = await Application.create({
-      ...summaryFor(job), ...details, ownerId, resumeId, coverLetterId,
+      ...summaryFor(job), ...details, ownerId, resumeId, coverLetterId, ...(expected && destination),
       timeline: [{ status: draft.status, message, at: new Date() }],
     });
     return asView(record.toObject());
@@ -189,6 +227,17 @@ export async function saveApplicationDraft(ownerId: string, jobId: string, draft
     if (!duplicate(error)) throw error;
     throw new ApplicationError('Application changed. Refresh and try again.', 409);
   }
+}
+
+export async function recordUnconfirmedAttempt(ownerId: string, jobId: string) {
+  if (!Types.ObjectId.isValid(jobId)) throw new ApplicationError('Application not found.', 404);
+  const record = await Application.findOneAndUpdate(
+    { ownerId, jobId, status: 'ready_for_review' },
+    transition('unconfirmed', 'You reported a submission attempt. Check for a receipt before trying again.'),
+    { new: true },
+  ).lean();
+  if (!record) throw new ApplicationError('Refresh the application before recording an attempt.', 409);
+  return asView(record);
 }
 
 export async function recordApplicationStatus(

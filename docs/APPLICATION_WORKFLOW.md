@@ -16,7 +16,28 @@ Set `OLLAMA_MODEL=qwen2.5:7b` in the API's local `.env`. Use `qwen2.5:3b` on a m
 
 For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER=nvidia`, `NVIDIA_API_KEY`, and a catalog model ID in `NVIDIA_MODEL`. The default NVIDIA model is `meta/llama-3.3-70b-instruct`. Confirm prototype access and model availability on your account before sending real resume data. The key stays in the API process. xAI's Grok API has metered rates. [NVIDIA developer access](https://docs.api.nvidia.com/nim/docs/product) · [xAI pricing](https://docs.x.ai/developers/pricing)
 
-## Workflow
+## Application Autopilot
+
+Run `npm run dev` from the repository root. This starts the web app, API and local application worker. If you start the API and web app separately, start `npm run worker` in a third terminal. Keep MongoDB and Ollama available. The worker picks up saved runs after a restart.
+
+1. Open a posting in **Jobs**, pick a resume or **My profile**, and choose **Prepare application**. Reopen work in **Applications → Application Autopilot**. You can pause preparation, retry a failed step or cancel a package.
+2. If the posting is incomplete, supply its full text when prompted. The worker compares the original with the posting, tailors the resume and prepares a letter unless the posting asks applicants to omit one. If letter generation keeps failing, you can continue without it.
+3. Review **Original match**, **Draft match**, **Resume quality**, keywords, changes, previews and the employer link. A score below 80% can still proceed to review. Use **Adjust resume wording** to revise the summary or restore original wording. Resume changes regenerate the letter. Saving answers alone keeps the documents.
+4. Complete any missing answers. The app looks for screening questions in the posting and can suggest contact details and verbatim experience examples. It leaves personal decisions to you. Check the actual form for additional questions.
+5. Select PDF or DOCX and whether to include the letter. **Approve and export** saves the package in Applications. The worker checks source and posting changes before attaching files. Replacing a resume keeps earlier files attached until the new package is approved.
+6. Download the files and finish on the employer site. Supported Greenhouse and Lever pages offer contact autofill. You attach the files, enter remaining answers and submit. For a missing receipt, choose **I submitted but have no confirmation**. Check your email or the employer account before attempting again. Record **Applied** only after confirmation.
+
+See the [implementation notes](APPLICATION_AUTOPILOT_PROPOSAL.md) for checkpoints, recovery and integration limits.
+
+### Add skills omitted from the upload
+
+In an open review, choose **Add experience missing from your resume**. Select up to eight terms you have used. **Summary and skills** keeps the statement separate from your employment history. Choose a specific job or project to add a bullet there instead. Each choice also adds new technical skills to the draft.
+
+Choose **Generate sentence**. Notes and resume quotes are optional. The preview uses the same scoring calculation as the draft. Edit the sentence as needed and choose **Confirm and add to draft**. The app recalculates the match, refreshes the letter and returns to review. **Undo last addition** removes the most recent group. The base resume and original match remain unchanged.
+
+The 80% target is an internal estimate. The application does not assume which tools you used from a general description of your work. For example, a reference to web services leaves the choice of REST or SOAP to you.
+
+## Individual document workflow
 
 1. In **Discover**, select LinkedIn, Indeed, ZipRecruiter, Glassdoor, or Google Jobs. Choose a country, then a province or state and optionally a city. **Open Google Search** runs a general web search. Add a posting from that search in **Jobs**.
 2. Leave **Fetch full descriptions** enabled for tailoring. Open a saved job with a missing LinkedIn description and choose **Retry LinkedIn description**. If the board requires sign-in, open the posting yourself and paste its description in **Jobs**.

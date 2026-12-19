@@ -302,7 +302,6 @@ export function Scrape() {
         setActiveSession(s);
         // Dispatch event when session completes a batch (paused) or finishes (completed/cancelled/failed)
         if (s && (s.status === 'completed' || s.status === 'cancelled' || s.status === 'failed' || s.status === 'paused')) {
-          console.log('[Scrape] Dispatching jn:scrape-completed:', { sessionId, totalSaved: s.totalSaved, status: s.status });
           // Trigger a custom event so Jobs page can refetch
           window.dispatchEvent(new CustomEvent('jn:scrape-completed', { detail: { sessionId, totalSaved: s.totalSaved, status: s.status } }));
           clearStream();
@@ -719,7 +718,7 @@ export function Scrape() {
                     >
                       <td role="cell" className="workspace-record-title py-2">
                         <div className="font-medium text-slate-700 dark:text-slate-200">{job.title}</div>
-                        <MatchBadge score={job.atsScore} />
+                        <MatchBadge score={job.atsScore} onOpen={() => navigate(`/jobs/${job.id}`)} />
                       </td>
                       <td role="cell" data-label="Employer" className="py-2 text-slate-600 dark:text-slate-400">{job.companyName ?? '—'}</td>
                       <td role="cell" data-label="Location" className="py-2 text-slate-600 dark:text-slate-400 text-[11px]">

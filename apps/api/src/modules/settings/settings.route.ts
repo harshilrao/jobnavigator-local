@@ -2,10 +2,41 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getSetting, setSetting, deleteSetting, getSettings, getAllSettings, rememberTemplate } from './settings.service';
 import { SETTING_KEYS, SETTING_DEFAULTS, type SettingKey } from './settings.model';
-import { requireAuth } from '../auth/auth.middleware';
+import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
+import { maintenanceActions } from '@jobnavigator/shared';
+import { applyMaintenance, previewMaintenance } from './maintenance';
 
 const router = Router();
 router.use(requireAuth);
+
+router.get('/maintenance/preview', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await previewMaintenance(req.user!.id));
+  } catch (error) { next(error); }
+});
+
+const maintenanceRequest = z.object({
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  actions: z.array(z.enum(maintenanceActions)).min(1).max(maintenanceActions.length),
+  confirmed: z.literal(true),
+}).strict();
+
+router.post('/maintenance/apply', async (req: AuthenticatedRequest, res, next) => {
+  const parsed = maintenanceRequest.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ message: 'Preview and confirm the selected maintenance actions.' });
+    return;
+  }
+  try {
+    const result = await applyMaintenance(req.user!.id, parsed.data.revision, parsed.data.actions);
+    if (!result) {
+      res.status(409).json({ message: 'Records have changed. Preview again before applying changes.' });
+      return;
+    }
+    res.json(result);
+  } catch (error) { next(error); }
+});
 
 /** Get a single setting */
 router.get('/:key', async (req, res) => {

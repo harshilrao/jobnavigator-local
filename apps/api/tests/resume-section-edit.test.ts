@@ -19,6 +19,13 @@ beforeEach(() => {
   draft.mockReset();
 });
 
+it('suggests a new sentence from chosen keywords with no original text, notes or evidence', async () => {
+  const selected = resumeSectionEditSchema.parse({ kind: 'bullet', selectedKeywords: ['Flow', 'REST'] });
+  const text = 'Used Salesforce Flow and REST APIs.';
+  draft.mockResolvedValueOnce({ text });
+  expect(await suggestResumeSectionEdit('owner', selected)).toEqual({ text });
+});
+
 it('retries an existing field when the first model response declines to rewrite it', async () => {
   draft.mockResolvedValueOnce({ text: null }).mockResolvedValueOnce({ text: 'Created SQL reports for 20 users.' });
 

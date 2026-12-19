@@ -21,10 +21,6 @@ function findEnvFile(): string {
 
 dotenvConfig({ path: findEnvFile(), override: true });
 
-// Debug: confirm MONGODB_URI made it into process.env from .env
-// eslint-disable-next-line no-console
-console.log('[api] dotenv MONGODB_URI present:', !!process.env.MONGODB_URI);
-
 import { createApp } from './app';
 import { connectDB, closeDB } from './config/mongodb';
 import { getEnv } from './config/env';
@@ -40,10 +36,6 @@ async function start(): Promise<void> {
   const server = app.listen(env.PORT, '127.0.0.1', () => {
     // eslint-disable-next-line no-console
     console.log(`[api] listening on http://localhost:${env.PORT}`);
-    // eslint-disable-next-line no-console
-    console.log(`[api] NODE_ENV=${env.NODE_ENV}`);
-    // eslint-disable-next-line no-console
-    console.log(`[api] MongoDB: ${process.env.MONGODB_URI ? 'configured' : 'not_configured (set MONGODB_URI in .env)'}`);
   });
 
   const shutdown = async (signal: string): Promise<void> => {

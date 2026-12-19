@@ -78,7 +78,7 @@ dbDescribe('Jobs integration (requires MONGODB_URI)', () => {
     const token = signAccessToken({ sub: ownerId, email: 'ranking@example.invalid' });
     const extractedText = 'Alex. Developer at Shop. Built storefronts using HTML, CSS, JavaScript and SQL.';
     const content = {
-      basics: { name: 'Alex', email: 'alex@example.invalid', summary: 'Developer with HTML, CSS and JavaScript.' },
+      basics: { name: 'Alex', email: 'alex@example.invalid', summary: 'Developer with HTML, CSS, JavaScript and SQL.' },
       experience: [{ company: 'Shop', title: 'Developer', startDate: '2020', current: true, description: '',
         highlights: ['Built storefronts using HTML, CSS, JavaScript and SQL.'] }],
     };
@@ -112,7 +112,7 @@ dbDescribe('Jobs integration (requires MONGODB_URI)', () => {
     const all = await rank();
     expect(all.jobs.slice(-2).map(item => item.atsScore)).toEqual([null, null]);
     expect(all.jobs[2].id).toBe(weak);
-    expect(all.jobs[2].aiScore).toBeUndefined();
+    expect(all.jobs[2]).not.toHaveProperty('aiScore');
     expect((await rank({ sessionId, onlyMatches: true })).jobs.map(job => job.id)).toEqual([exact]);
     await updateJobDescription(ownerId, weak, 'Required: CSS');
     expect((await rank({ sessionId })).jobs.map(job => job.id)).toEqual([weak, exact]);

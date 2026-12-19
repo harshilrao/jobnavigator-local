@@ -23,15 +23,17 @@ import {
   type JobSourceLink,
   type UserJobDoc,
 } from './job.model';
-import { JobFilterSchema, type JobFilter } from '@jobnavigator/shared';
+import { JobFilterSchema, resumeQuality, type JobFilter } from '@jobnavigator/shared';
 import { RawPosting } from './job.model';
 import { MatchReport } from '../ai/ai.model';
 import { GeneratedDocument } from '../resumes/resume.model';
 import { fetchLinkedInDescription } from '../scraping/jobspy-bridge';
-import { extractDerivedFields } from './job-description';
+import { currentDerivedFields, derivedFieldUpdate, extractDerivedFields } from './job-description';
 import { ScrapeEvent } from '../scraping/scrape.model';
 import { jobRankingBase } from '../resumes/tailor/resumeTailor.service';
 import { rankJobPage } from './jobRanking';
+import { postingMatch, resumeEvidenceText } from '../resumes/baseMatch';
+import { buildMatchReport } from '../ai/matchReport';
 
 /** Minimal CSV parser (handles quoted fields with embedded commas). No extra dependency. */
 function parseCsvLine(line: string): string[] {
@@ -112,7 +114,6 @@ export interface JobView {
   qualityStatus: JobQualityStatus;
   isClosed: boolean;
   savedState: SavedState;
-  aiScore?: number;
   atsScore?: number | null;
 
   // Phase 6A: JobSpy-specific fields
@@ -121,6 +122,7 @@ export interface JobView {
   postedAt?: Date;
   emails?: string[];
   // Extracted/derived fields from description (clearly labelled as derived)
+  keywordExtractionVersion?: number;
   derivedSkills?: string[];
   derivedExperienceYears?: string;
   derivedEducation?: string;
@@ -157,19 +159,13 @@ function jobToView(doc: JobDoc): JobView {
     qualityStatus: doc.qualityStatus,
     isClosed: doc.isClosed,
     savedState: doc.savedState,
-    aiScore: doc.aiScore,
 
     // Phase 6A: JobSpy-specific fields
     jobType: doc.jobType,
     workArrangement: doc.workArrangement,
     postedAt: doc.postedAt,
     emails: doc.emails,
-    // Extracted/derived fields from description (clearly labelled as derived)
-    derivedSkills: doc.derivedSkills,
-    derivedExperienceYears: doc.derivedExperienceYears,
-    derivedEducation: doc.derivedEducation,
-    derivedBenefits: doc.derivedBenefits,
-    derivedRequirements: doc.derivedRequirements,
+    ...currentDerivedFields(doc),
 
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -239,7 +235,9 @@ export async function listJobs(
   const parsed = JobFilterSchema.parse(rawFilter);
   const query = buildJobQuery(ownerId, parsed);
   if (ranking?.sessionId) {
-    const ids = await ScrapeEvent.distinct('jobId', { ownerId, sessionId: ranking.sessionId, type: 'job_saved' });
+    const ids = await ScrapeEvent.distinct('jobId', {
+      ownerId, sessionId: ranking.sessionId, type: { $in: ['job_saved', 'job_skipped'] },
+    });
     query._id = { $in: ids };
   }
   let matchUnavailable: string | undefined;
@@ -284,6 +282,20 @@ export async function listJobs(
   };
 }
 
+export async function getJobMatch(ownerId: string, jobId: string, resumeId: string) {
+  if (!Types.ObjectId.isValid(jobId)) return null;
+  const job = await Job.findOne({ _id: jobId, ownerId })
+    .select('description descriptionStatus derivedSkills keywordExtractionVersion isClosed').lean();
+  if (!job) return null;
+  const base = await jobRankingBase(ownerId, resumeId);
+  if (!base) return { match: null };
+  const match = postingMatch(base, job);
+  const evidence = match && match.keywords.length
+    ? buildMatchReport(match, base.originalText ?? resumeEvidenceText(base.resume), job.description!)
+    : undefined;
+  return { match, evidence, quality: resumeQuality(base.resume) };
+}
+
 export async function getJob(
   ownerId: string,
   jobId: string,
@@ -301,11 +313,12 @@ export async function getJob(
 
 export async function updateJobDescription(ownerId: string, jobId: string, description: string): Promise<JobView | null> {
   if (!Types.ObjectId.isValid(jobId)) return null;
+  const derived = derivedFieldUpdate(description);
   const job = await Job.findOneAndUpdate(
     { _id: jobId, ownerId },
     {
-      $set: { description, descriptionStatus: 'complete', ...extractDerivedFields(description) },
-      $unset: { descriptionRetryAt: '', aiScore: '', aiScoreProvider: '', aiScoredAt: '' },
+      $set: { description, descriptionEdited: true, descriptionStatus: 'complete', ...derived.set },
+      $unset: { descriptionRetryAt: '', ...derived.unset },
     },
     { new: true },
   ).populate('companyId', 'name normalizedName');
@@ -322,14 +335,15 @@ export async function refreshLinkedInJobDescription(ownerId: string, jobId: stri
   if (!listing) throw Object.assign(new Error('This posting has no public LinkedIn job URL.'), { statusCode: 400 });
 
   const { description, descriptionStatus, descriptionRetryAt } = await fetchLinkedInDescription(listing, AbortSignal.timeout(15_000));
+  const derived = description ? derivedFieldUpdate(description) : undefined;
   const fields = description
-    ? { description, descriptionStatus, ...extractDerivedFields(description) }
+    ? { description, descriptionStatus, ...derived?.set }
     : { descriptionStatus: job.description ? 'partial' : descriptionStatus, ...(descriptionStatus === 'closed' ? { isClosed: true } : {}) };
   const updated = await Job.findOneAndUpdate(
     { _id: jobId, ownerId, descriptionStatus: job.descriptionStatus, updatedAt: job.updatedAt },
     descriptionRetryAt
-      ? { $set: { ...fields, descriptionRetryAt } }
-      : { $set: fields, $unset: { descriptionRetryAt: '' } },
+      ? { $set: { ...fields, descriptionRetryAt }, ...(derived && { $unset: derived.unset }) }
+      : { $set: fields, $unset: { descriptionRetryAt: '', ...derived?.unset } },
     { new: true },
   ).populate('companyId', 'name normalizedName');
   return updated ? jobToView(updated) : getJob(ownerId, jobId);
@@ -391,6 +405,7 @@ export async function addJob(
     title: input.title.trim(),
     normalizedTitle: normalize(input.title),
     description: input.description,
+    ...extractDerivedFields(input.description),
     descriptionStatus: input.descriptionStatus ?? 'missing',
     location: input.location ?? { remoteType: 'unspecified' },
     salary: input.salary,
@@ -491,14 +506,15 @@ export async function importJobs(
       }
 
       const companyId = await resolveCompany(companyName);
+      const description = String(row['description'] ?? row['Description'] ?? '').trim() || undefined;
 
       await Job.create({
         ownerId: new Types.ObjectId(ownerId),
         companyId,
         title,
         normalizedTitle: normalize(title),
-        description: String(row['description'] ?? row['Description'] ?? '').trim() ||
-          undefined,
+        description,
+        ...extractDerivedFields(description),
         descriptionStatus: 'missing',
         location,
         salary: undefined,

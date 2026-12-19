@@ -48,8 +48,10 @@ export async function startApplicationAssist(ownerId: string, jobId: string, con
     if (workspace.application?.status !== 'ready_for_review' || !workspace.assistUrl) {
       throw new ApplicationError('Save the draft as Ready for review and use a supported employer form.', 409);
     }
-    if (!profile || Object.entries(contact).some(([field, value]) => profile[field as keyof ApplicationContact]?.trim() !== value)) {
-      throw new ApplicationError('Your profile changed. Reload the saved contact details before starting.', 409);
+    const matches = [profile, workspace.resumeContact].some(source => source && Object.entries(contact)
+      .every(([field, value]) => source[field as keyof ApplicationContact]?.trim() === value));
+    if (!matches) {
+      throw new ApplicationError('Your saved details changed. Reload the application before starting.', 409);
     }
     if (sessions.get(ownerId) !== session) throw new ApplicationError('Assisted browser was cancelled.', 409);
     session.browser = await chromium.launch({

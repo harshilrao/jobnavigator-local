@@ -48,7 +48,8 @@ export function ResumeAutopilot({ progress: p, busy, edited, onCommand }: Props)
     {p && <>
       <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm tabular-nums">
         <span className="font-semibold">Best match <strong className="text-2xl">{percent(p.score)}</strong></span>
-        <span>Started at {percent(p.initialScore)}</span><span>Target {matchTarget}%</span>
+        {p.originalScore !== undefined && <span>Original match {percent(p.originalScore)}</span>}
+        <span>Draft started at {percent(p.initialScore)}</span><span>Target {matchTarget}%</span>
         <span>{p.history.length} of {autopilotLimit} rounds complete</span>
       </div>
       {p.score !== null && <div className="relative h-2 rounded-full bg-slate-100 dark:bg-slate-700" role="progressbar"

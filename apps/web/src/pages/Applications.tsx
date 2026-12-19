@@ -1,4 +1,5 @@
 import { useTabActive } from '@/layout/WorkspaceTabs';
+import type { ApplicationRunSummary } from '@jobnavigator/shared';
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApplicationDraftSchema, RecordedApplicationStatusSchema, type ApplicationDraft, type RecordedApplicationStatus } from '@jobnavigator/shared';
@@ -8,6 +9,7 @@ import { GmailApplicationUpdates } from '../components/GmailApplicationUpdates';
 import { ApplicationStatusBadge } from '../components/ApplicationStatusBadge';
 import {
   getApplicationWorkspace, listApplications, recordApplicationStatus, saveApplicationDraft,
+  listApplicationRuns, downloadApplicationFile, recordUnconfirmedAttempt, applicationError,
   type ApplicationStatus, type ApplicationView, type ApplicationWorkspace,
 } from '../lib/api';
 
@@ -91,7 +93,8 @@ function ApplicationReview({ workspace, busy, save }: {
         </fieldset>
         {editable && <button className={primary} disabled={busy}>Save draft</button>}
       </form>
-      {workspace.assistUrl && <ApplicationAssist jobId={workspace.jobId} url={workspace.assistUrl} ready={record?.status === 'ready_for_review'} />}
+      {workspace.assistUrl && <ApplicationAssist jobId={workspace.jobId} url={workspace.assistUrl}
+        resumeContact={workspace.resumeContact} ready={record?.status === 'ready_for_review'} />}
     </section>
   );
 }
@@ -104,18 +107,25 @@ export function Applications() {
 function ApplicationList() {
   const visible = useTabActive();
   const [items, setItems] = useState<ApplicationView[]>();
+  const [runs, setRuns] = useState<ApplicationRunSummary[]>([]);
+  const [runsError, setRunsError] = useState(false);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<'all' | ApplicationStatus>('all');
 
   useEffect(() => {
     if (!visible) return;
     let mounted = true;
-    const refresh = () => listApplications().then(result => {
-      if (mounted) {
-        setItems(result);
-        setError('');
-      }
-    }).catch(() => { if (mounted) setError('Could not load your applications.'); });
+    const refresh = () => {
+      void listApplicationRuns().then(result => {
+        if (mounted) { setRuns(result); setRunsError(false); }
+      }).catch(() => { if (mounted) setRunsError(true); });
+      return listApplications().then(result => {
+        if (mounted) {
+          setItems(result);
+          setError('');
+        }
+      }).catch(() => { if (mounted) setError('Could not load your applications.'); });
+    };
     void refresh();
     const timer = window.setInterval(refresh, 5_000);
     return () => { mounted = false; window.clearInterval(timer); };
@@ -138,6 +148,21 @@ function ApplicationList() {
         </div>
         <Link to="/scrape" className={primary}>Find jobs</Link>
       </header>
+      {runsError && <p role="alert" className="text-sm">Could not refresh application preparation. Retrying…</p>}
+      {runs.length > 0 && <section className={card}>
+        <h2 className="font-semibold">Application Autopilot</h2>
+        <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-700">
+          {runs.map(run => <li key={run.id}>
+            <Link className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm" to={'/applications/runs/' + run.id}>
+              <div><p className="font-semibold">{[run.title, run.company].filter(Boolean).join(' · ')}</p>
+                <p className="mt-1 text-slate-600 dark:text-slate-400">{run.message}</p></div>
+              <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                {run.status === 'review' ? 'Review package' : 'Open progress'} →
+              </span>
+            </Link>
+          </li>)}
+        </ul>
+      </section>}
       <GmailApplicationUpdates applications={items ?? []}
         onUpdate={updated => setItems(current => [updated, ...(current ?? []).filter(item => item.jobId !== updated.jobId)])} />
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -213,12 +238,16 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
   }, [jobId, query, visible]);
 
   const record = workspace?.application;
+  const prepared = record?.status === 'ready_for_review' && !!record.resumeId;
+  const files = workspace?.documents.filter(doc => doc.fileName?.match(/\.(pdf|docx)$/) &&
+    (doc.id === record?.resumeId || doc.id === record?.coverLetterId)) ?? [];
   const update = async (action: () => Promise<ApplicationView>) => {
     setBusy(true);
     setError('');
     try {
       const result = await action();
       setWorkspace(current => current && { ...current, application: result });
+      if (result.status === 'ready_for_review') setWorkspace(await getApplicationWorkspace(jobId));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The application could not be updated.');
     } finally {
@@ -242,35 +271,64 @@ function ApplicationDetail({ jobId }: { jobId: string }) {
             </div>
             {workspace.url && <a className={secondary} href={workspace.url} target="_blank" rel="noreferrer">Open posting ↗</a>}
           </header>
+          {files.length > 0 && <section className={card + ' space-y-3'}>
+            <h2 className="font-semibold">{record?.status === 'ready_for_review' ? 'Finish your application' : 'Application files'}</h2>
+            {workspace.unavailableReason && <p className="text-sm">{workspace.unavailableReason}</p>}
+            {record?.status === 'ready_for_review' && !workspace.unavailableReason && <p className="text-sm">
+              Your files are ready. {workspace.assistUrl ? 'Use assisted autofill below or open the form.' : 'Open the posting to continue.'}
+              {' '}Attach these files, check the answers and submit on the employer site. Record the outcome below.
+            </p>}
+            {record?.status === 'unconfirmed' && <p className="text-sm">Check for a receipt in your email or employer account before trying again.</p>}
+            <div className="flex flex-wrap gap-2">
+              {files.map(file => <button key={file.id} className={secondary}
+                onClick={() => void downloadApplicationFile(jobId, file.id, file.fileName!).catch(err => setError(applicationError(err)))}>
+                Download {file.type === 'resume' ? 'resume' : 'cover letter'} · {file.fileName!.split('.').pop()?.toUpperCase()}
+              </button>)}
+              {record?.status === 'ready_for_review' && !workspace.unavailableReason && (workspace.assistUrl || workspace.url) &&
+                <a href={workspace.assistUrl || workspace.url} className={primary} target="_blank" rel="noreferrer">Open employer site ↗</a>}
+            </div>
+            {prepared && record.answers && <details>
+              <summary className="cursor-pointer text-sm font-semibold">Prepared answers</summary>
+              <p className="mt-2 whitespace-pre-wrap break-words text-sm">{record.answers}</p>
+            </details>}
+            {prepared && workspace.assistUrl && <ApplicationAssist key={record.updatedAt} jobId={jobId} url={workspace.assistUrl}
+              ready resumeContact={workspace.resumeContact} />}
+          </section>}
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <div className="space-y-4">
-              <section className={card}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="font-semibold text-slate-950 dark:text-white">Application documents</h2>
-                  <Link to={`/jobs/${jobId}/generated-documents`} className="text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">View saved documents</Link>
-                </div>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <Link className={secondary} to={`/jobs/${jobId}/tailor`}>Tailor resume</Link>
-                  <Link className={secondary} to={`/jobs/${jobId}/cover-letter${resume ? `?resume=${resume}` : ''}`}>Create cover letter</Link>
-                </div>
-                {workspace.unavailableReason && <p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-400">{workspace.unavailableReason}</p>}
-                {workspace.documents.some(doc => doc.type === 'resume') && (
-                  <label className="mt-4 grid gap-1.5 text-sm font-medium">
-                    Resume for the cover letter
-                    <select className={select} value={resume} onChange={event => setResume(event.target.value)}>
-                      {workspace.documents.filter(doc => doc.type === 'resume').map(doc => (
-                        <option key={doc.id} value={doc.id}>{docLabel(doc)}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </section>
+              <details open={prepared && files.length > 0 ? undefined : true}>
+                <summary className="mb-3 cursor-pointer text-sm font-semibold">{prepared ? 'Edit documents, answers or notes' : 'Application workspace'}</summary>
+                <section className={card}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="font-semibold text-slate-950 dark:text-white">Application documents</h2>
+                    <Link to={`/jobs/${jobId}/generated-documents`} className="text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">View saved documents</Link>
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <Link className={secondary} to={`/jobs/${jobId}/tailor`}>Tailor resume</Link>
+                    <Link className={secondary} to={`/jobs/${jobId}/cover-letter${resume ? `?resume=${resume}` : ''}`}>Create cover letter</Link>
+                  </div>
+                  {workspace.unavailableReason && <p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-400">{workspace.unavailableReason}</p>}
+                  {workspace.documents.some(doc => doc.type === 'resume') && (
+                    <label className="mt-4 grid gap-1.5 text-sm font-medium">
+                      Resume for the cover letter
+                      <select className={select} value={resume} onChange={event => setResume(event.target.value)}>
+                        {workspace.documents.filter(doc => doc.type === 'resume').map(doc => (
+                          <option key={doc.id} value={doc.id}>{docLabel(doc)}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </section>
 
-              <ApplicationReview workspace={workspace} busy={busy}
-                save={draft => void update(() => saveApplicationDraft(jobId, draft))} />
+                <ApplicationReview key={record?.updatedAt ?? 'new'}
+                  workspace={prepared && files.length ? { ...workspace, assistUrl: undefined } : workspace} busy={busy}
+                  save={draft => void update(() => saveApplicationDraft(jobId, draft))} />
+              </details>
 
               <section className={card}>
                 <h2 className="font-semibold text-slate-950 dark:text-white">Record an employer update</h2>
+                {record?.status === 'ready_for_review' && <button className={secondary + ' mt-3'} disabled={busy}
+                  onClick={() => void update(() => recordUnconfirmedAttempt(jobId))}>I submitted but have no confirmation</button>}
                 <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={event => {
                   event.preventDefault();
                   if (manual && (manual !== 'applied' || confirmed)) {

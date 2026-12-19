@@ -22,6 +22,7 @@ export interface AutopilotProgress {
   focus: string[];
   terms: string[];
   initialScore: number | null;
+  originalScore?: number | null;
   score: number | null;
   history: Array<{ section: AutopilotSection; score: number; edits: number; review?: boolean }>;
   message: string;

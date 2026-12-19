@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { resumeMatch, matchTarget } from '@jobnavigator/shared';
+import { resumeMatch, resumeQuality, matchTarget } from '@jobnavigator/shared';
 import { improveMatch } from '../src/modules/resumes/tailor/improveMatch';
 
 const draft = {
@@ -11,6 +11,26 @@ const draft = {
 const jd = 'Required: HTML, Quality assurance';
 const improved = 'Built HTML storefronts and performed quality assurance on checkout changes.';
 const rewrite = { id: 'experience0.0', text: improved };
+
+it('keeps resume quality independent of job fit and ignores layout and completeness for ranking', () => {
+  const short = { ...draft, basics: { ...draft.basics, email: '' },
+    experience: [{ ...draft.experience[0], highlights: ['Built HTML storefronts.'] }] };
+  expect(resumeQuality(short).score).toBe(0);
+  expect(resumeQuality(draft).score).toBe(100);
+  expect(resumeMatch(short, jd, [])).toEqual(resumeMatch(draft, jd, []));
+  expect(resumeMatch(short, jd, [])).toMatchObject({ score: 50, earned: 35, total: 70 });
+  expect(resumeMatch(draft, 'Required: Oracle', []).score).toBe(0);
+  expect(resumeMatch(short, 'Required: HTML', []).score).toBe(100);
+});
+
+it('includes a four-of-five job match at the 80% cutoff regardless of contact details', () => {
+  const skills = 'HTML, CSS, JavaScript and SQL';
+  const resume = { ...draft, basics: { name: 'Alex', summary: skills },
+    experience: [{ ...draft.experience[0], highlights: ['Built websites using ' + skills] }] };
+  const match = resumeMatch(resume, 'Required: HTML, CSS, JavaScript, SQL, Python', []);
+  expect(match.score).toBe(matchTarget);
+  expect(resumeQuality(resume).score).toBeLessThan(matchTarget);
+});
 
 it('counts alternatives once, discounts preferences and skips rewriting when already above target', async () => {
   const description = 'Required skills: one of HTML, CSS or JavaScript. Nice to have: PHP.';

@@ -11,7 +11,9 @@ export interface MatchReportDoc extends Document {
   provider: AIProviderId;
   modelName: string; // provider model id (avoid clash with Document.model)
   promptVersion: string;
-  matchScore: number; // 0-100 heuristic
+  scoringVersion?: number;
+  archivedAt?: Date;
+  matchScore: number | null;
   matchReport: Record<string, unknown>; // Zod-validated structured JSON
   resumeChecksum: string;
   jdChecksum: string;
@@ -34,7 +36,9 @@ const matchReportSchema = new Schema<MatchReportDoc>(
     },
     modelName: { type: String, required: true },
     promptVersion: { type: String, required: true },
-    matchScore: { type: Number, required: true, min: 0, max: 100 },
+    scoringVersion: Number,
+    archivedAt: Date,
+    matchScore: { type: Number, default: null, min: 0, max: 100 },
     matchReport: { type: Schema.Types.Mixed, required: true },
     resumeChecksum: { type: String, required: true },
     jdChecksum: { type: String, required: true },

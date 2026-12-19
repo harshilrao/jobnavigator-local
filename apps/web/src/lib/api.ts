@@ -1,6 +1,7 @@
 import type { AutopilotAction, AutopilotEvent, AutopilotProgress, ResumeWatch } from '@jobnavigator/shared';
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
-import type { JobFilter, JobKeywordCoverage, SourceCapabilityStatus } from '@jobnavigator/shared';
+import type { MaintenanceAction, MaintenancePreview, MaintenanceResult } from '@jobnavigator/shared';
+import type { JobFilter, JobKeywordCoverage, MatchBreakdown, ResumeQuality, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
 
@@ -126,6 +127,16 @@ async function fetchWithSession(path: string, init?: RequestInit, token?: string
   return retry;
 }
 
+export function applicationError(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  try {
+    const body = JSON.parse(message.slice(message.indexOf('{')));
+    return typeof body.error === 'string' ? body.error : message;
+  } catch {
+    return message || 'Unable to load your application. Please try again.';
+  }
+}
+
 async function requireOk(response: Response): Promise<void> {
   if (response.ok) return;
   const text = await response.text().catch(() => '');
@@ -138,6 +149,16 @@ async function fetchJson<T>(path: string, init?: RequestInit, token?: string | n
   const response = await fetchWithSession(path, { ...init, headers }, token);
   await requireOk(response);
   return response.json() as Promise<T>;
+}
+
+export function previewMaintenance() {
+  return fetchJson<MaintenancePreview>('/api/settings/maintenance/preview');
+}
+
+export function applyMaintenance(revision: string, actions: MaintenanceAction[]) {
+  return fetchJson<MaintenanceResult>('/api/settings/maintenance/apply', {
+    method: 'POST', body: JSON.stringify({ revision, actions, confirmed: true }),
+  });
 }
 
 // ----- Jobs -----
@@ -204,7 +225,6 @@ export interface JobView {
   qualityStatus: 'good' | 'limited' | 'unsupported';
   isClosed: boolean;
   savedState: 'saved' | 'ignored' | 'viewed' | 'none';
-  aiScore?: number;
   atsScore?: number | null;
 
   // Phase 6A: JobSpy-specific fields (may be unavailable for some sources)
@@ -213,6 +233,7 @@ export interface JobView {
   postedAt?: string;
   emails?: string[];
   // Extracted/derived fields from description (clearly labelled as derived)
+  keywordExtractionVersion?: number;
   derivedSkills?: string[];
   derivedExperienceYears?: string;
   derivedEducation?: string;
@@ -266,6 +287,12 @@ export async function getJobs(
 
 export async function getJob(id: string, token?: string | null): Promise<JobView> {
   return fetchJson<JobView>(`/api/jobs/${encodeURIComponent(id)}`, undefined, token);
+}
+
+export function getJobMatch(id: string, resumeId: string) {
+  return fetchJson<{ match: MatchBreakdown | null; quality?: ResumeQuality; evidence?: MatchReportOutput }>(`/api/jobs/${encodeURIComponent(id)}/match`, {
+    method: 'POST', body: JSON.stringify({ resumeId }),
+  });
 }
 
 export async function deleteJob(id: string, token?: string | null): Promise<void> {
@@ -732,8 +759,8 @@ export interface MatchReportView {
   jobId: string;
   resumeId: string;
   status: 'pending' | 'complete' | 'failed';
-  matchScore: number;
-  matchReport: Record<string, unknown>;
+  matchScore: number | null;
+  matchReport: MatchReportOutput;
   provider: AIProviderId;
   model: string;
   generatedAt: string;
@@ -745,7 +772,7 @@ export interface MatchReportOutput {
   fitSummary: string;
   requiredSkills: Array<{
     skill: string;
-    requirement: 'required' | 'preferred';
+    requirement: 'required' | 'core' | 'preferred';
     jdEvidence: string;
     resumeEvidence: string;
     status: 'met' | 'partial' | 'missing' | 'unknown';
@@ -753,7 +780,7 @@ export interface MatchReportOutput {
   relevantKeywords: string[];
   cautions: string[];
   suggestedImprovements: string[];
-  matchScore: number;
+  matchScore: number | null;
   rubric: string;
 }
 
@@ -1145,7 +1172,7 @@ export class ResumeSectionSuggestionError extends Error {
 }
 
 export async function suggestResumeSectionEdit(id: string, input: {
-  kind: 'summary' | 'description' | 'bullet' | 'section'; original: string; evidence?: string; facts: string; existingWording?: string; hint?: string; keyword?: string;
+  kind: 'summary' | 'description' | 'bullet' | 'section'; original?: string; evidence?: string; facts?: string; existingWording?: string; hint?: string; keyword?: string;
   targetTitle?: string;
   experienceMonths?: number;
   experienceAction?: 'generate' | 'humanize';
@@ -1250,6 +1277,35 @@ export interface GmailApplicationStatus {
 }
 
 export const getGmailApplicationStatus = () => fetchJson<GmailApplicationStatus>('/api/applications/gmail');
+const runPath = '/api/applications/runs';
+export const startApplicationRun = (jobId: string, resumeId: string) =>
+  fetchJson<import('@jobnavigator/shared').ApplicationRunView>(runPath, {
+    method: 'POST', body: JSON.stringify({ jobId, resumeId }),
+  });
+export const listApplicationRuns = () => fetchJson<import('@jobnavigator/shared').ApplicationRunSummary[]>(runPath);
+export const getApplicationRun = (id: string) =>
+  fetchJson<import('@jobnavigator/shared').ApplicationRunView>(runPath + '/' + encodeURIComponent(id));
+export const previewApplicationKeywords = (id: string, input: import('@jobnavigator/shared').KeywordSuggestion) =>
+  fetchJson<import('@jobnavigator/shared').KeywordPreview>(runPath + '/' + encodeURIComponent(id) + '/keywords', {
+    method: 'POST', body: JSON.stringify(input),
+  });
+export const controlApplicationRun = (id: string, action: import('@jobnavigator/shared').ApplicationRunAction) =>
+  fetchJson<import('@jobnavigator/shared').ApplicationRunView>(runPath + '/' + encodeURIComponent(id), {
+    method: 'POST', body: JSON.stringify(action),
+  });
+export const recordUnconfirmedAttempt = (jobId: string) => fetchJson<import('@jobnavigator/shared').ApplicationView>(
+  '/api/applications/jobs/' + encodeURIComponent(jobId) + '/unconfirmed', { method: 'POST', body: JSON.stringify({ attempted: true }) },
+);
+export async function downloadApplicationFile(jobId: string, documentId: string, name: string) {
+  const response = await fetchWithSession('/api/applications/jobs/' + encodeURIComponent(jobId) + '/files/' + encodeURIComponent(documentId));
+  await requireOk(response);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
 export const connectApplicationGmail = () => fetchJson<{ url: string }>('/api/applications/gmail/connect', {
   method: 'POST', credentials: 'include',
 });

@@ -8,14 +8,14 @@ import { preservesResumeClaims, summaryInstructions } from './resumeRewritePolic
 const text = (limit: number) => z.string().trim().max(limit);
 export const resumeSectionEditSchema = z.object({
   kind: z.enum(['summary', 'description', 'bullet', 'section']),
-  original: text(5000),
+  original: text(5000).default(''),
   experienceAction: z.enum(['generate', 'humanize']).optional(),
   writingSection: z.enum(['summary', 'skills', 'projects', 'education']).optional(),
   role: text(500).optional(),
   targetTitle: text(200).optional(),
   experienceMonths: z.number().int().positive().max(1800).optional(),
   evidence: text(4000).default(''),
-  facts: text(2500),
+  facts: text(2500).default(''),
   existingWording: text(5000).optional(),
   previousSuggestions: z.array(text(5000).min(1)).max(3).optional(),
   hint: text(500).optional(),

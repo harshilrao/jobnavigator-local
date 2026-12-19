@@ -8,9 +8,15 @@ import { z } from 'zod';
 import { Resume, GeneratedDocument, type CanonicalResume } from '../resume.model';
 import { Persona } from '../../persona/persona.model';
 import { Job } from '../../jobs/job.model';
+import { currentDerivedFields } from '../../jobs/job-description';
 import { OriginalDocument } from '../../documents/document.model';
 import { readResumeSource } from '../../documents/document.service';
 import { MatchReport } from '../../ai/ai.model';
+import { PROMPT_VERSION, textChecksum } from '../../ai/ai.provider';
+import { buildMatchReport } from '../../ai/matchReport';
+import { baseMatch, resumeEvidenceText } from '../baseMatch';
+import { addTracerLinksToDocument } from '../tracerLinks';
+import type { TailorResumeInput as UploadInput } from '@jobnavigator/shared';
 import { getSetting } from '../../settings/settings.service';
 import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
@@ -99,7 +105,7 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string, autom
     const persona = await Persona.findOne({ ownerId }).lean();
     if (automatic) {
       const basics = persona?.resumeContent?.basics;
-      return { name: 'Profile', resume: { ...persona?.resumeContent, basics: {
+      return { name: 'Profile', profileId: persona?._id, resume: { ...persona?.resumeContent, basics: {
         ...basics, name: basics?.name || persona?.fullName || '', email: basics?.email || persona?.email || undefined,
         phone: basics?.phone || persona?.phone,
       } } };
@@ -146,7 +152,7 @@ async function getJobDescription(
     jdText: description,
     jobTitle: job ? job.title : 'Custom Job',
     jobId,
-    derivedSkills: job ? job.derivedSkills ?? [] : [],
+    derivedSkills: job ? currentDerivedFields(job).derivedSkills : [],
   };
 }
 
@@ -413,14 +419,21 @@ export async function jobRankingBase(ownerId: string, id: string) {
   }
   const base = await pending;
   if (!base?.basics.name.trim() || !(base.skills.length || base.experience.length || base.projects.length)) return;
-  return CanonicalResumeSchema.parse(normalizeBase(base));
+  return { resume: CanonicalResumeSchema.parse(normalizeBase(base)), originalText: source.originalText,
+    sourceId: (source.originalDocumentId ?? source.profileId)?.toString(), sourceName: source.name };
 }
 
-async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
+/** Older clients expect the finished draft and optional quick review in one response. */
+export function tailorUploadedResume(ownerId: string, { originalResumeId, ...input }: UploadInput) {
+  return tailorResumeImpl({ ...input, ownerId, baseResumeId: originalResumeId }, () => {}, 'sync');
+}
+
+async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void,
+  mode: 'async' | 'sync' = 'async'): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
   const setup = input.autopilot ? [event('started', 'Reading the source resume and job description.')] : [];
   const [source, job, template, config] = await Promise.all([
-    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor || input.autopilot),
+    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor || input.autopilot, mode === 'sync'),
     getJobDescription(ownerId, input.jobId, input.jdText),
     input.templateId ? getResumeTemplate(ownerId, input.templateId) : getDefaultResumeTemplate(ownerId),
     input.editorOnly || input.autopilot ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
@@ -434,21 +447,24 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   if (input.matchReportId) {
     if (!job.jobId || !source.originalDocumentId) throw new Error('A match report requires an uploaded resume and a saved job');
     const report = await MatchReport.findOne({
+      archivedAt: { $exists: false },
       _id: input.matchReportId,
       ownerId,
       jobId: job.jobId,
       resumeId: source.originalDocumentId || baseResumeId,
       status: 'complete',
+      ...(mode === 'sync' && { promptVersion: PROMPT_VERSION,
+        jdChecksum: textChecksum(job.jdText), resumeChecksum: textChecksum(source.originalText ?? '') }),
     }).lean();
     if (!report) throw new Error('Match report not found for this resume and job');
     matchContext = fence(JSON.stringify(report.matchReport).slice(0, 4000), 'MATCH REPORT');
     const match = z.object({
       relevantKeywords: z.array(z.string()).optional(),
-      requiredSkills: z.array(z.object({ skill: z.string() })).optional(),
+      requiredSkills: z.array(z.object({ skill: z.string(), requirement: z.string().optional() })).optional(),
     }).safeParse(report.matchReport);
     if (match.success) {
       reportedKeywords = match.data.relevantKeywords ?? [];
-      reportedRequiredSkills = match.data.requiredSkills?.map(requirement => requirement.skill) ?? [];
+      reportedRequiredSkills = match.data.requiredSkills?.filter(item => item.requirement === 'required').map(item => item.skill) ?? [];
     }
   }
 
@@ -511,7 +527,7 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
       progress('Saving the starting draft and checking job terms…');
     }
     const response = await saveDraft(workingResume, []);
-    if (input.autopilot) await startAutopilot(ownerId, response.generatedDocumentId, undefined, jobKeywords, setup);
+    if (input.autopilot) await startAutopilot(ownerId, response.generatedDocumentId, undefined, jobKeywords, setup, source.originalText);
     return response;
   }
 
@@ -675,8 +691,7 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
       throw error;
     });
 
-    // Return full TailoredResumeResponse structure
-    return {
+    const response: TailoredResumeResponse = {
       canonicalResume: finalResume,
       originalCanonicalResume: workingResume,
       originalText: source.originalText,
@@ -687,6 +702,18 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
       resumeId: tailored._id.toString(),
       stages,
     };
+    if (mode === 'sync' && job.jobId) {
+      const setting = await getSetting(ownerId, SETTING_KEYS.TAILOR_AUTO_QUICK_SCORE).catch(() => 'off');
+      if (setting !== 'off') {
+        const draft = CanonicalResumeSchema.parse(finalResume);
+        const match = baseMatch(draft, job.jdText, job.derivedSkills);
+        response.autoScore = buildMatchReport(match, resumeEvidenceText(draft), job.jdText);
+      }
+      response.tracerLinks = await addTracerLinksToDocument(ownerId, {
+        jobId: job.jobId, documentId: response.generatedDocumentId,
+      }).catch(() => ({}));
+    }
+    return response;
   }
 }
 

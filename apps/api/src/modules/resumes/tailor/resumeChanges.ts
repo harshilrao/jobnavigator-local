@@ -17,9 +17,9 @@ export function resumeChanges(original: CanonicalResume, proposed: CanonicalResu
       const edit = proposed[section][index];
       if (!edit) return;
       compare(section, `${section}[${index}].description`, entry.description, edit.description);
-      entry.highlights.forEach((bullet, position) =>
-        compare(section, `${section}[${index}].highlights[${position}]`, bullet, edit.highlights[position]),
-      );
+      for (let position = 0; position < Math.max(entry.highlights.length, edit.highlights.length); position++) {
+        compare(section, `${section}[${index}].highlights[${position}]`, entry.highlights[position], edit.highlights[position]);
+      }
     });
   }
   original.education.forEach((entry, index) => entry.highlights.forEach((line, position) =>

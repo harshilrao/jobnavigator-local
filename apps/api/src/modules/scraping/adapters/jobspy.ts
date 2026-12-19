@@ -77,7 +77,7 @@ export function createJobSpyAdapter(source: JobSpySource): ScrapeSourceAdapter {
           postedAt: job.postedAt ? new Date(job.postedAt) : undefined,
           jobType: job.jobType ?? undefined,
           isRemote: job.isRemote ?? undefined,
-          workArrangement: job.isRemote === true ? 'remote' : undefined,
+          workArrangement: job.workArrangement ?? undefined,
           emails: job.emails ?? undefined,
         })),
       };

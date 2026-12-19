@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { matchTarget, type CanonicalResume, type JobFilter } from '@jobnavigator/shared';
+import { jobMatchVersion, matchTarget, type JobFilter } from '@jobnavigator/shared';
 import type { FilterQuery } from 'mongoose';
-import { baseMatch } from '../resumes/baseMatch';
+import { postingMatch, type RankingBase } from '../resumes/baseMatch';
 import { Job, type JobDoc } from './job.model';
 
 // Retain only numbers. A different owner, resume, or job revision gets a fresh score.
@@ -9,12 +9,12 @@ const scores = new Map<string, number | null>();
 const cacheLimit = 10000;
 
 export async function rankJobPage(ownerId: string, query: FilterQuery<JobDoc>, filter: JobFilter,
-  resume: CanonicalResume, onlyMatches: boolean) {
+  resume: RankingBase, onlyMatches: boolean) {
   const version = createHash('sha256').update(JSON.stringify(resume)).digest('hex');
   const rows = await Job.find(query).select('updatedAt').sort({ createdAt: -1, _id: -1 }).lean();
   const ranked = rows.map(row => {
     const id = row._id.toString();
-    const key = [ownerId, version, id, row.updatedAt?.getTime()].join(':');
+    const key = [ownerId, jobMatchVersion, version, id, row.updatedAt?.getTime()].join(':');
     return { id, key, score: scores.get(key) };
   });
   const missing = ranked.filter(item => item.score === undefined);
@@ -22,14 +22,12 @@ export async function rankJobPage(ownerId: string, query: FilterQuery<JobDoc>, f
   for (let i = 0; i < missing.length; i += 50) {
     const batch = missing.slice(i, i + 50);
     const postings = await Job.find({ ownerId, _id: { $in: batch.map(item => item.id) } })
-      .select('description descriptionStatus derivedSkills isClosed').lean();
+      .select('description descriptionStatus derivedSkills keywordExtractionVersion isClosed').lean();
     const byId = new Map(postings.map(job => [job._id.toString(), job]));
     for (const item of batch) {
       const job = byId.get(item.id);
       if (!job) continue;
-      const description = job.description?.trim();
-      item.score = description && !job.isClosed && !['partial', 'blocked', 'closed'].includes(job.descriptionStatus)
-        ? baseMatch(resume, description, job.derivedSkills ?? []).score : null;
+      item.score = postingMatch(resume, job)?.score ?? null;
       if (scores.size >= cacheLimit) scores.delete(scores.keys().next().value!);
       scores.set(item.key, item.score);
     }

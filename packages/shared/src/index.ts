@@ -131,6 +131,8 @@ export {
   classifyJobKeywords,
   responsibilityTerms,
   containsJobKeyword,
+  keywordEvidenceIn,
+  postingSections,
   jobKeywordSpellings,
   findJobKeywords,
   resumeKeywordEvidence,
@@ -143,3 +145,5 @@ export * from './resumeWatcher';
 export * from './summaryWatch';
 export * from './resumeMatch';
 export * from './resumeAutopilot';
+export * from './applicationRun';
+export * from './maintenance';

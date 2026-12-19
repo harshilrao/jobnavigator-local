@@ -1,9 +1,44 @@
 import { useState, useEffect } from 'react';
-import { getProviders, type AIProviderView, getProviderHealth } from '@/lib/api';
+import { deleteAllJobs, getJobs, getProviders, type AIProviderView, getProviderHealth } from '@/lib/api';
+import { DatabaseMaintenance } from '@/components/DatabaseMaintenance';
 
 export interface User {
   id: string;
   email: string;
+}
+
+function JobDataSettings() {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  async function clearJobs() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const { total } = await getJobs({ page: 1, limit: 1, sort: 'createdAt', order: 'desc' });
+      if (!total) {
+        setMessage('There are no job postings to delete.');
+        return;
+      }
+      if (!window.confirm(`Delete all job postings in your account (currently ${total})? This permanently deletes their notes, saved states, match reports and generated documents. This cannot be undone.`)) return;
+      const { deleted } = await deleteAllJobs();
+      setMessage(`Deleted ${deleted} job posting${deleted === 1 ? '' : 's'}.`);
+    } catch {
+      setMessage('Could not clear job postings. Check your Jobs page before retrying.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className="layer-panel space-y-3 p-4">
+    <h3 className="text-sm font-semibold">Job data</h3>
+    <p className="text-sm text-slate-600 dark:text-slate-300">
+      Permanently remove all job postings, including saved jobs, their notes, match reports and generated documents.
+    </p>
+    <button type="button" disabled={busy} onClick={clearJobs}
+      className="workspace-touch-target rounded-lg border border-red-300 px-3 py-1.5 text-sm font-semibold text-red-700 disabled:opacity-60 dark:text-red-300">
+      {busy ? 'Working…' : 'Delete all jobs'}
+    </button>
+    {message && <p role="status" className="text-sm">{message}</p>}
+  </section>;
 }
 
 export function Settings({
@@ -171,6 +206,8 @@ export function Settings({
         )}
       </div>
 
+      <DatabaseMaintenance key={user.id} />
+      <JobDataSettings />
     </div>
   );
 }
