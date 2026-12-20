@@ -157,7 +157,7 @@ function ApplicationList() {
               <div><p className="font-semibold">{[run.title, run.company].filter(Boolean).join(' · ')}</p>
                 <p className="mt-1 text-slate-600 dark:text-slate-400">{run.message}</p></div>
               <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                {run.status === 'review' ? 'Review package' : 'Open progress'} →
+                {run.step === 'confirm' ? 'Confirm skills' : run.status === 'review' ? 'Review package' : 'Open progress'} →
               </span>
             </Link>
           </li>)}

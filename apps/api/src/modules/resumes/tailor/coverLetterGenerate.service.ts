@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { z } from 'zod';
+import { containsJobKeyword } from '@jobnavigator/shared';
 import { CoverLetter, GeneratedDocument, Resume, type CanonicalCoverLetter, type CanonicalResume } from '../resume.model';
 import { buildHtml, getCoverLetterTemplate, getDefaultCoverLetterTemplate, type GeneratedCoverLetterResponse } from '../resume.service';
 import { addTracerLinksToDocument } from '../tracerLinks';
@@ -123,7 +124,7 @@ async function getLetterSource(ownerId: string, resumeId: string, jobId?: string
   };
 }
 
-async function composeLetter(input: GenerateCoverLetterJobInput, frozen?: LetterSource) {
+async function composeLetter(input: GenerateCoverLetterJobInput, frozen?: LetterSource, excludedTerms: string[] = []) {
   const { ownerId, resumeId, jobId, templateId, matchReportId, length } = input;
   const job = jobId ? await getJob(ownerId, jobId) : null;
   if (jobId && !job) throw new Error('Job not found');
@@ -174,6 +175,10 @@ async function composeLetter(input: GenerateCoverLetterJobInput, frozen?: Letter
   const explicitCompany = /(?:\b(?:work(?:ed|ing)? (?:at|for)|(?:my|previous) (?:work|role|experience) at|joining|join)|(?:^|[.!?]\s+)At) ([\p{Lu}][\p{L}\p{N}'’&.-]*(?: [\p{Lu}][\p{L}\p{N}'’&.-]*)*)/gu;
   const groundedLetterBody = letterBody.transform(({ body_paragraphs }, ctx) => {
     const body = body_paragraphs.map(paragraph => useReferences(paragraph, companyReferences));
+    if (body.some(paragraph => excludedTerms.some(term => containsJobKeyword(paragraph, term)))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Omit unconfirmed skills from the letter.' });
+      return z.NEVER;
+    }
     const valid = body.every(paragraph => {
       const references = paragraph.match(referencePattern) ?? [];
       const plain = paragraph.replace(referencePattern, '');
@@ -203,6 +208,7 @@ async function composeLetter(input: GenerateCoverLetterJobInput, frozen?: Letter
   if (source.preferences) promptSections.push(fence(JSON.stringify(source.preferences), 'APPLICANT PREFERENCES'));
   if (matchReport) promptSections.push(fence(JSON.stringify(matchReport), 'MATCH REPORT'));
   if (input.instructions) promptSections.push(fence(input.instructions, 'APPLICANT WRITING PREFERENCES'));
+  if (excludedTerms.length) promptSections.push('Mention only tools and skills stated in APPLICANT EXPERIENCE. Omit all others, even when describing the job.');
 
   const body = await callLLMWithJson([
     {
@@ -240,9 +246,9 @@ async function composeLetter(input: GenerateCoverLetterJobInput, frozen?: Letter
 }
 
 // The worker supplies its own validated snapshot. No public endpoint accepts a draft as a source.
-export function composeApplicationLetter(ownerId: string, jobId: string, sourceId: string, resume: CanonicalResume) {
+export function composeApplicationLetter(ownerId: string, jobId: string, sourceId: string, resume: CanonicalResume, excludedTerms: string[] = []) {
   return composeLetter({ ownerId, jobId, resumeId: sourceId, length: 'standard' },
-    { sourceId: new mongoose.Types.ObjectId(sourceId), resume, name: resume.basics.name });
+    { sourceId: new mongoose.Types.ObjectId(sourceId), resume, name: resume.basics.name }, excludedTerms);
 }
 
 export async function generateCoverLetterDraft(input: GenerateCoverLetterJobInput): Promise<GeneratedCoverLetterResponse & { coverLetterId: string }> {

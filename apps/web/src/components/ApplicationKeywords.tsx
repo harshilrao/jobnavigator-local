@@ -20,6 +20,7 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
   const [preview, setPreview] = useState<KeywordPreview>();
   const [sentence, setSentence] = useState('');
   const [writing, setWriting] = useState(false);
+  const [manual, setManual] = useState(false);
   const [error, setError] = useState('');
   const targets = run.review?.keywordTargets;
   const additions = run.review?.additions ?? [];
@@ -67,28 +68,36 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
       setWriting(false);
     }
   };
-  const covered = keywords.filter(item => item.applied);
+  const confirming = run.step === 'confirm';
+  const suggestions = run.review?.suggestedTerms ?? [];
+  const visible = confirming ? keywords.map(k => ({ ...k, terms: k.terms.filter(term => suggestions.includes(term)) })) : keywords;
+  const covered = visible.filter(item => item.applied);
+  const showOptions = confirming || manual || !run.review?.comparison?.skipped?.length;
   return <section className="layer-panel space-y-4 p-4 sm:p-6">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-semibold">Add experience missing from your resume</h2>
-      <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Match target {matchTarget}%</span>
+      <h2 className="font-semibold">{confirming ? 'Which of these skills have you used?' : 'Add experience missing from your resume'}</h2>
+      <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Coverage target {matchTarget}%</span>
     </div>
     {additions.length > 0 && <div className="space-y-2 rounded-lg bg-emerald-50 p-3 text-sm dark:bg-emerald-950/40">
       {additions.map((item, i) => <div key={i}>
         <strong>{targets.find(t => t.id === item.target)?.label}</strong>
         <p className="mt-0.5">{item.sentence}</p>
       </div>)}
-      <button className={link} disabled={disabled || writing || !!terms.length} onClick={onUndo}>Undo last addition</button>
+      {!confirming && <button className={link} disabled={disabled || writing || !!terms.length} onClick={onUndo}>Undo last addition</button>}
     </div>}
-    <p className={muted}>Select up to eight skills you’ve used. Your confirmation is enough, even if the upload doesn’t mention them.
-      Choose individual tools from any listed alternatives.</p>
-    {group('Required', keywords.filter(k => k.category === 'required' && !k.applied))}
-    {group('Core', keywords.filter(k => k.category === 'core' && !k.applied))}
-    {group('Preferred', keywords.filter(k => k.category === 'preferred' && !k.applied))}
-    {!!covered.length && <details>
-      <summary className={'cursor-pointer ' + link}>Also use keywords already in work or projects</summary>
-      <div className="mt-2">{group('Already covered', covered)}</div>
-    </details>}
+    {!showOptions && <button className={link} disabled={disabled} onClick={() => setManual(true)}>Choose other skills manually</button>}
+    {showOptions && <>
+      <p className={muted}>Select up to eight skills you’ve used. Your confirmation is enough, even if the upload doesn’t mention them.
+        Choose individual tools from any listed alternatives.</p>
+      {confirming && <p className={muted}>Choose skills for one role or your summary. We’ll leave out any you skip.</p>}
+      {group('Required', visible.filter(k => k.category === 'required' && (confirming || !k.applied)))}
+      {group('Core', visible.filter(k => k.category === 'core' && (confirming || !k.applied)))}
+      {group('Preferred', visible.filter(k => k.category === 'preferred' && !k.applied))}
+      {!confirming && !!covered.length && <details>
+        <summary className={'cursor-pointer ' + link}>Also use keywords already in work or projects</summary>
+        <div className="mt-2">{group('Already covered', covered)}</div>
+      </details>}
+    </>}
     {!!terms.length && <>
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <strong>{terms.length} of 8 selected</strong>
@@ -115,7 +124,11 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
         <label className="block text-sm font-semibold">Review and edit the sentence
           <textarea className={field} rows={2} maxLength={700} value={sentence} onChange={e => setSentence(e.target.value)} />
         </label>
+        {preview.source === 'reference' && <p className={muted}>This wording comes from the illustrative resume. Check each detail before confirming.</p>}
         {preview.source === 'template' && <p className={muted}>A template was used because the model did not return usable wording. You can edit it here.</p>}
+        {sentence === preview.sentence && preview.coverage?.percent != null && <p className="text-sm font-semibold">
+          Projected coverage · {preview.coverage.covered} of {preview.coverage.total} groups ({preview.coverage.percent}%)
+        </p>}
         {sentence === preview.sentence && preview.score != null && run.tailored?.score != null ?
           <p role="status" className="text-sm font-semibold">Projected draft match · {run.tailored.score}% → {preview.score}%</p>
           : <p className={muted}>The match will be recalculated when you apply this wording.</p>}

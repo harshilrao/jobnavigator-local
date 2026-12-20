@@ -447,6 +447,10 @@ export function Jobs() {
                     {preparing ? 'Starting…' : 'Prepare application'}
                   </button>
                 )}
+                {list.ready && !list.resumes.length && !selectedJob.isClosed &&
+                  <Link className="text-sm font-semibold text-indigo-700 hover:underline dark:text-indigo-300" to="/documents">
+                    Use your profile or upload a base resume
+                  </Link>}
                 {selectedJob.description?.trim() && !selectedJob.isClosed && (
                   <Link to={`/jobs/${selectedJob.id}/tailor${list.resumeId ? `?resume=${list.resumeId}` : ''}`}
                     className="rounded-lg px-3 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 dark:text-indigo-200 dark:hover:bg-indigo-950">

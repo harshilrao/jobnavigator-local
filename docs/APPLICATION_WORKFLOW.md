@@ -21,19 +21,27 @@ For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER
 Run `npm run dev` from the repository root. This starts the web app, API and local application worker. If you start the API and web app separately, start `npm run worker` in a third terminal. Keep MongoDB and Ollama available. The worker picks up saved runs after a restart.
 
 1. Open a posting in **Jobs**, pick a resume or **My profile**, and choose **Prepare application**. Reopen work in **Applications → Application Autopilot**. You can pause preparation, retry a failed step or cancel a package.
-2. If the posting is incomplete, supply its full text when prompted. The worker compares the original with the posting, tailors the resume and prepares a letter unless the posting asks applicants to omit one. If letter generation keeps failing, you can continue without it.
-3. Review **Original match**, **Draft match**, **Resume quality**, keywords, changes, previews and the employer link. A score below 80% can still proceed to review. Use **Adjust resume wording** to revise the summary or restore original wording. Resume changes regenerate the letter. Saving answers alone keeps the documents.
+2. If the posting is incomplete, supply its full text when prompted. The writer creates an illustrative resume using the posting, your exact role titles and project names. A separate reviewer compares it with your selected source. Open **Illustrative resume and comparison** to inspect the example and decisions. For an older review, choose **Compare with an illustrative resume** to run these steps.
+3. If prompted, select skills you have used and confirm the sentence, or choose **Skip suggestions and continue**. The worker prepares a letter from the resulting draft unless the posting asks applicants to omit one. If letter generation keeps failing, you can continue without it. Review **Supported keyword coverage**, **Original match**, **Draft match**, **Resume quality**, changes, previews and the employer link. Use **Adjust resume wording** to revise the summary or restore original wording. Resume changes regenerate the letter. Saving answers alone keeps the documents.
 4. Complete any missing answers. The app looks for screening questions in the posting and can suggest contact details and verbatim experience examples. It leaves personal decisions to you. Check the actual form for additional questions.
 5. Select PDF or DOCX and whether to include the letter. **Approve and export** saves the package in Applications. The worker checks source and posting changes before attaching files. Replacing a resume keeps earlier files attached until the new package is approved.
 6. Download the files and finish on the employer site. Supported Greenhouse and Lever pages offer contact autofill. You attach the files, enter remaining answers and submit. For a missing receipt, choose **I submitted but have no confirmation**. Check your email or the employer account before attempting again. Record **Applied** only after confirmation.
 
-See the [implementation notes](APPLICATION_AUTOPILOT_PROPOSAL.md) for checkpoints, recovery and integration limits.
+### How the comparison works
+
+The writer and reviewer use separate requests to the configured local Ollama model. The worker assigns a distinct ID to each role, even for repeated titles. The example stays in the private application run. Its hypothetical accomplishments never count toward scores, answers, the letter or exported documents. The reviewer can expand an abbreviation in the same source field or restore a tool explicitly listed in an upload. A focused second pass is available for missed tools in recognized skill lists. After that, you can confirm additional skills yourself.
+
+Coverage counts each distinct required or core keyword group supported in the draft by your base or a confirmed addition. One alternative satisfies its group. Preferred groups and eligibility checks appear separately. **Draft match** weights skills, work, projects and other sections. For example, six of eight supported groups give 75% coverage even if the weighted match exceeds 80%. Seven of eight give 87.5%. You can finish below the target.
+
+The worker checks the posting and selected source again between steps. Changes invalidate the comparison and approval. If the writer is unavailable, new runs can use the earlier optimizer. If the comparison fails, review the retained draft manually or choose **Retry resume comparison**. Existing runs need no migration.
+
+See the [application architecture](APPLICATION_AUTOPILOT_PROPOSAL.md) and [comparison design](RESUME_COMPARISON_PROPOSAL.md) for checkpoints, recovery and integration limits.
 
 ### Add skills omitted from the upload
 
 In an open review, choose **Add experience missing from your resume**. Select up to eight terms you have used. **Summary and skills** keeps the statement separate from your employment history. Choose a specific job or project to add a bullet there instead. Each choice also adds new technical skills to the draft.
 
-Choose **Generate sentence**. Notes and resume quotes are optional. The preview uses the same scoring calculation as the draft. Edit the sentence as needed and choose **Confirm and add to draft**. The app recalculates the match, refreshes the letter and returns to review. **Undo last addition** removes the most recent group. The base resume and original match remain unchanged.
+Choose **Generate sentence**. Notes and resume quotes are optional. The preview can offer a matching example bullet for that specific role, fresh wording or an editable template. It shows projected coverage and weighted match. Edit the sentence as needed and choose **Confirm and add to draft**. The app recalculates the match, refreshes the letter and returns to review. **Undo last addition** removes the most recent group. If you skipped suggestions, use **Choose other skills manually** to revisit them. The base resume and original match remain unchanged.
 
 The 80% target is an internal estimate. The application does not assume which tools you used from a general description of your work. For example, a reference to web services leaves the choice of REST or SOAP to you.
 

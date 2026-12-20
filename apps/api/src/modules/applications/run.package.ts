@@ -11,6 +11,7 @@ import { approveGeneratedDocument, buildHtml, exportGeneratedDocument, getCoverL
 import { validateResume } from '../resumes/resumeValidation';
 import { ApplicationError, applicationDestination } from './application.service';
 import type { RunRecord, RunWork } from './run.model';
+import { suggestedTerms, supportedInDraft } from './run.coverage';
 
 function digest(data: unknown) {
   return createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -137,8 +138,10 @@ export async function previewResume(ownerId: string, work: RunWork) {
 
 export async function prepareLetter(ownerId: string, jobId: string, work: RunWork) {
   validate(work);
+  const supported = supportedInDraft(work, work.draft, work.additions ?? []);
+  const excluded = [...(work.comparison?.skipped ?? []), ...suggestedTerms(work)].filter(term => !supported(term));
   const { template, canonicalCoverLetter, htmlPreview } =
-    await composeApplicationLetter(ownerId, jobId, work.sourceId, work.draft);
+    await composeApplicationLetter(ownerId, jobId, work.sourceId, work.draft, excluded);
   work.letter = { id: new Types.ObjectId().toString(), templateId: template._id.toString(),
     templateName: template.name, html: htmlPreview, content: canonicalCoverLetter };
 }

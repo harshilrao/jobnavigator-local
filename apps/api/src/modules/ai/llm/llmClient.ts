@@ -115,6 +115,7 @@ export async function callLLM(
     temperature?: number;
     maxTokens?: number;
     jsonMode?: boolean;
+    ollamaFormat?: Record<string, unknown>;
     cachedPrefix?: string; // For Claude API prompt caching
   }
 ): Promise<LLMResponse> {
@@ -146,6 +147,7 @@ async function callProvider(
     temperature?: number;
     maxTokens?: number;
     jsonMode?: boolean;
+    ollamaFormat?: Record<string, unknown>;
     cachedPrefix?: string;
   }
 ): Promise<LLMResponse> {
@@ -171,7 +173,7 @@ async function callProvider(
 async function callOllama(
   config: LLMFeatureConfig,
   messages: LLMMessage[],
-  options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean; signal?: AbortSignal }
+  options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean; signal?: AbortSignal; ollamaFormat?: Record<string, unknown> }
 ): Promise<LLMResponse> {
   const baseUrl = config.baseUrl || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
   const url = `${baseUrl}/api/chat`;
@@ -187,7 +189,7 @@ async function callOllama(
   };
 
   if (options?.jsonMode) {
-    payload.format = 'json';
+    payload.format = options.ollamaFormat ?? 'json';
   }
 
   let response: Response;
@@ -536,6 +538,7 @@ export async function callLLMWithJson<T>(
     maxTokens?: number;
     cachedPrefix?: string;
     schema?: ZodType<T, ZodTypeDef, unknown>;
+    ollamaFormat?: Record<string, unknown>;
   },
 ): Promise<T> {
   const { schema, onRetry, ...requestOptions } = options ?? {};

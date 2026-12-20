@@ -1,5 +1,5 @@
 import mongoose, { Schema, type Types } from 'mongoose';
-import type { ApplicationRunStatus, ApplicationRunStep, CanonicalResume, KeywordAddition, MatchBreakdown } from '@jobnavigator/shared';
+import type { ApplicationRunStatus, ApplicationRunStep, CanonicalResume, KeywordAddition, MatchBreakdown, ResumeComparison } from '@jobnavigator/shared';
 import type { AutopilotRun } from '../resumes/autopilot/optimizer';
 import type { CanonicalCoverLetter } from '../resumes/resume.model';
 
@@ -16,6 +16,9 @@ export interface RunWork {
   sourceId: string;
   sourceName: string;
   original: MatchBreakdown;
+  supportedTerms?: string[];
+  comparison?: ResumeComparison;
+  focus?: string[];
   optimizer: AutopilotRun;
   best: CanonicalResume;
   draft: CanonicalResume;

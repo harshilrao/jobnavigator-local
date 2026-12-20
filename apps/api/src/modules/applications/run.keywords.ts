@@ -8,6 +8,7 @@ import { ollamaConfig } from '../resumes/autopilot/service';
 import { numericClaims } from '../resumes/tailor/resumeRewritePolicy';
 import { ApplicationError } from './application.service';
 import type { RunWork } from './run.model';
+import { keywordCoverage } from './run.coverage';
 
 export function keywordTargets(draft: CanonicalResume) {
   return [
@@ -56,6 +57,11 @@ export function withKeywords(work: RunWork, addition: KeywordAddition) {
   const { terms, target } = addition;
   const sentence = resumeText(addition.sentence).replace(/^[-*•]\s+/, '');
   if (!covers(sentence, terms)) throw new ApplicationError('Keep each selected keyword in the sentence or change your selection.', 400);
+  const allowed = skillNames(work, terms).join('\n');
+  const extra = work.original.keywords.flatMap(group => group.terms).filter(term =>
+    containsJobKeyword(sentence, term, true) && !containsJobKeyword(allowed, term) &&
+    !work.original.keywords.some(group => group.matched === term && !group.uploadOnly));
+  if (extra.length) throw new ApplicationError('Select or remove the other job keywords in this sentence · ' + extra.join(', '), 400);
   const draft = structuredClone(work.draft);
   const addedSkills: string[] = [];
   for (const name of skillNames(work, terms)) {
@@ -105,6 +111,31 @@ export async function suggestKeywords(ownerId: string, work: RunWork, input: Key
   const fallback = (general ? 'Technical skills include ' : 'Worked with ') + list + '.';
   let sentence = fallback;
   let source: KeywordPreview['source'] = 'template';
+  const supplied = [list, notes].filter(Boolean).join(' ');
+  const numbers = numericClaims(supplied);
+  const usable = (candidate: string) => covers(candidate, terms)
+    && !numericClaims(candidate).some(claim => !numbers.includes(claim))
+    && !findJobKeywords(candidate).some(term => !containsJobKeyword(supplied, term))
+    && !work.optimizer.progress.terms.some(term => containsJobKeyword(candidate, term) && !containsJobKeyword(list, term))
+    && !/\b(?:certified|certification|licensed|degree|years?|months?|award|promoted|led|managed|oversaw|mentored|directed|supervised)\b/i.test(candidate)
+    && !/[<>{}]/.test(candidate) && candidate.split(/\s+/).length <= 50;
+  const preview = (text: string, origin: KeywordPreview['source']): KeywordPreview => {
+    const { draft, score, change } = withKeywords(work, { terms, target, sentence: text });
+    const coverage = keywordCoverage(work, draft, [...work.additions ?? [], change]);
+    return { sentence: change.sentence, score, coverage, source: origin };
+  };
+  // Offer a matching reference bullet only as an editable preview. A sentence
+  // for a different role or a larger set of tools must not be inherited.
+  if (!notes && !general && !terms.some(t => work.comparison?.skipped?.includes(t))) {
+    const example = work.comparison?.passes.flatMap(pass => pass.findings ?? []).find(f =>
+      f.target === target && f.decision === 'confirm' && f.terms.length === terms.length &&
+      f.terms.every(t => terms.includes(t)) && /^(?:used|built|worked with|developed|configured|integrated|implemented|created|tested|maintained)\s/i.test(f.claim)
+      && usable(f.claim));
+    if (example) {
+      try { return preview(example.claim, 'reference'); }
+      catch (error) { if (!(error instanceof ApplicationError)) throw error; }
+    }
+  }
   try {
     const result = await callLLMWithJson([
       { role: 'system', content: [
@@ -119,19 +150,12 @@ export async function suggestKeywords(ownerId: string, work: RunWork, input: Key
     const candidate = resumeText(result.sentence).replace(/^[-*•]\s+/, '');
     // A new applicant-supplied skill does not need a matching passage in the upload.
     // Allow natural task wording while checking for extra tools, credentials and numbers.
-    const supplied = [list, notes].filter(Boolean).join(' ');
-    const numbers = numericClaims(supplied);
-    const extraClaim = numericClaims(candidate).some(claim => !numbers.includes(claim))
-      || findJobKeywords(candidate).some(term => !containsJobKeyword(supplied, term))
-      || work.optimizer.progress.terms.some(term => containsJobKeyword(candidate, term) && !containsJobKeyword(supplied, term))
-      || /\b(?:certified|certification|licensed|degree|years?|months?|award|promoted)\b/i.test(candidate);
-    if (covers(candidate, terms) && !extraClaim && !/[<>{}]/.test(candidate) && candidate.split(/\s+/).length <= 50) {
+    if (usable(candidate)) {
       sentence = candidate;
       source = 'ollama';
     }
   } catch {
     // A slow or invalid model response must not prevent editing a sentence by hand.
   }
-  const { score } = withKeywords(work, { terms, target, sentence });
-  return { sentence, score, source };
+  return preview(sentence, source);
 }

@@ -7,6 +7,8 @@ import { postingMatch } from '../resumes/baseMatch';
 import { ApplicationError, saveApplicationDraft } from './application.service';
 import { ApplicationRun, type RunRecord, type RunWork } from './run.model';
 import { checkApplication, checkpoint, runTarget, stale } from './run.service';
+import { compareReference, writeReference } from './run.comparison';
+import { baseSupport, keywordCoverage, omittedSkills, suggestedTerms } from './run.coverage';
 import { exportPackage, loadInputs, omitLetter, postingQuestions, preparedAnswers, prepareLetter, previewResume,
   restoreAnswers, templatesCurrent } from './run.package';
 
@@ -24,16 +26,23 @@ async function advance(run: RunRecord, signal: AbortSignal, renew: () => Promise
   const owner = run.ownerId.toString();
   const jobId = run.jobId.toString();
   const save = (changes: Partial<RunRecord>, message: string) => checkpoint(run, changes, message, true);
+  const finishResume = async (work: RunWork) => {
+    await previewResume(owner, work);
+    const coverage = keywordCoverage(work);
+    if (work.comparison && (coverage.needed || coverage.requiredMissing.length) && suggestedTerms(work).length) {
+      return save({ work, step: 'confirm', status: 'review' }, 'Choose any additional skills you’ve used, or skip to the final review.');
+    }
+    if (omitLetter(work.optimizer.description)) {
+      return save({ work, step: 'review', status: 'review' }, 'The posting asks applicants to omit a cover letter.');
+    }
+    return save({ work, step: 'letter' }, 'Checked the resume. Drafting your cover letter.');
+  };
   const next = async (work: RunWork) => {
     if (work.optimizer.progress.status === 'running') {
       const round = work.optimizer.progress.history.length + 1;
       return save({ work, step: 'optimize' }, 'Reviewing ' + work.optimizer.progress.section + ' with Ollama · round ' + round + '.');
     }
-    await previewResume(owner, work);
-    if (omitLetter(work.optimizer.description)) {
-      return save({ work, step: 'review', status: 'review' }, 'The posting asks applicants to omit a cover letter.');
-    }
-    return save({ work, step: 'letter' }, 'Checked the resume. Drafting your cover letter.');
+    return finishResume(work);
   };
 
   if (run.step === 'check') {
@@ -56,21 +65,15 @@ async function advance(run: RunRecord, signal: AbortSignal, renew: () => Promise
     if (!original) throw new ApplicationError('The job description cannot be used.', 400);
     const baseline = { ...base.resume, education: normalizeResumeEducation(base.resume.education) };
     const { run: optimizer, draft } = prepareRun(randomUUID(), baseline, description, hints);
-    return next({ optimizer, best: draft, draft, useOriginal: false, original,
+    const work: RunWork = { optimizer, best: draft, draft, useOriginal: false, original, comparison: { passes: [] },
       sourceId, sourceName: base.sourceName, inputHash, scoreVersion: jobMatchVersion,
       ...restoreAnswers(postingQuestions(description, base.resume), existing?.answers),
-      applicationUpdatedAt: existing?.updatedAt });
+      applicationUpdatedAt: existing?.updatedAt };
+    work.supportedTerms = baseSupport(work, base.originalText);
+    return save({ work, step: 'reference' }, 'Writing an illustrative resume using the posting and your role titles.');
   }
 
   const work = run.work!;
-  if (run.step === 'optimize') {
-    const request = editRequest(work.optimizer, work.best);
-    const result = await askOllama(request, await ollamaConfig(owner), signal);
-    work.best = applyRound(work.optimizer, work.best, request, result);
-    work.draft = work.best;
-    return next(work);
-  }
-
   const job = await getJob(owner, jobId);
   if (!job) throw new ApplicationError('This posting was removed.', 409);
   const existing = await checkApplication(owner, job);
@@ -79,11 +82,63 @@ async function advance(run: RunRecord, signal: AbortSignal, renew: () => Promise
     existing?.coverLetterId === (work.approval.includeLetter ? work.letter?.id : undefined) &&
     existing?.answers === preparedAnswers(work)) return ready();
 
-  const { inputHash } = await loadInputs(owner, job, run.resumeId);
+  const { inputHash, base } = await loadInputs(owner, job, run.resumeId);
   if (work.inputHash !== inputHash) {
     return save({ work: undefined, status: 'running', step: 'check' }, 'Posting or source changed. Preparing a new review.');
   }
 
+  if (run.step === 'reference') {
+    const comparison = work.comparison!;
+    const reference = await writeReference(owner, work, signal).catch(() => {
+      signal.throwIfAborted();
+      return undefined;
+    });
+    if (!reference) {
+      comparison.fallback = work.focus?.length ? 'revision' : 'writer';
+      if (work.focus?.length || work.resume) return finishResume(work);
+      return next(work);
+    }
+    comparison.passes.push({ reference });
+    return save({ work, step: 'compare' }, 'Checking each proposed change against the selected resume.');
+  }
+  if (run.step === 'compare') {
+    const comparison = work.comparison!;
+    const pass = comparison.passes[comparison.passes.length - 1];
+    const reviewed = await compareReference(owner, work, pass.reference, base.originalText, signal).catch(() => {
+      signal.throwIfAborted();
+      return undefined;
+    });
+    if (!reviewed) {
+      comparison.fallback = work.focus?.length ? 'revision' : 'reviewer';
+      return finishResume(work);
+    }
+    pass.findings = reviewed.findings;
+    work.draft = reviewed.draft;
+    if (!work.additions?.length && !work.useOriginal) work.best = work.draft;
+    const restored = reviewed.findings.filter(f => f.decision === 'skill').map(f => f.applied!);
+    work.supportedTerms = [...new Set([...(work.supportedTerms ?? baseSupport(work, base.originalText)), ...restored])];
+    const coverage = keywordCoverage(work);
+    if (comparison.passes.length === 1 && (coverage.needed || coverage.requiredMissing.length)) {
+      const focus = omittedSkills(work, base.originalText);
+      if (focus.length) {
+        work.focus = focus;
+        return save({ work, step: 'reference' }, 'Checking overlooked skills from your upload in one focused revision.');
+      }
+    }
+    return finishResume(work);
+  }
+  if (run.step === 'optimize') {
+    const request = editRequest(work.optimizer, work.best);
+    const result = await askOllama(request, await ollamaConfig(owner), signal).catch(error => {
+      signal.throwIfAborted();
+      if (!work.comparison) throw error;
+      return undefined;
+    });
+    if (!result) return finishResume(work);
+    work.best = applyRound(work.optimizer, work.best, request, result);
+    work.draft = work.best;
+    return next(work);
+  }
   if (run.step === 'letter') {
     if (!omitLetter(work.optimizer.description)) await prepareLetter(owner, jobId, work);
     return save({ work, step: 'review', status: 'review' }, 'Review your package and complete any missing answers.');

@@ -23,17 +23,49 @@ export type KeywordSuggestion = z.infer<typeof KeywordSuggestionSchema>;
 export interface KeywordPreview {
   sentence: string;
   score: number | null;
-  source: 'ollama' | 'template';
+  coverage?: KeywordCoverage;
+  source: 'ollama' | 'template' | 'reference';
+}
+export interface KeywordCoverage {
+  covered: number;
+  total: number;
+  needed: number;
+  percent: number | null;
+  preferred: { covered: number; total: number };
+  missing: string[];
+  requiredMissing: string[];
+}
+export interface ReferenceResume {
+  summary: string;
+  skills: string[];
+  sections: { id: string; title: string; bullets: string[] }[];
+}
+export interface ComparisonFinding {
+  claim: string;
+  target: string;
+  terms: string[];
+  decision: 'rewrite' | 'confirm' | 'exclude' | 'duplicate' | 'skill';
+  sourceId?: string;
+  quote?: string;
+  applied?: string;
+}
+export interface ResumeComparison {
+  passes: { reference: ReferenceResume; findings?: ComparisonFinding[] }[];
+  fallback?: 'writer' | 'reviewer' | 'revision';
+  skipped?: string[];
 }
 export interface KeywordAddition {
   terms: string[];
   target: string;
   sentence: string;
+  confirmedAt?: string;
+  revision?: number;
 }
 export const ApplicationRunActionSchema = z.union([
   KeywordSelectionSchema.extend({ action: z.literal('addKeywords'), answers, additional,
     sentence: z.string().trim().min(3).max(700), confirmed: z.literal(true) }),
   z.object({ action: z.literal('undoKeywords'), revision, answers, additional }).strict(),
+  z.object({ action: z.enum(['compare', 'skipSuggestions']), revision, answers, additional }).strict(),
   z.object({ action: z.enum(['pause', 'resume', 'retry', 'cancel', 'skipLetter']), revision }).strict(),
   z.object({ action: z.literal('edit'), revision, answers, additional,
     summary: z.string().trim().max(5000), useOriginal: z.boolean() }).strict(),
@@ -43,7 +75,7 @@ export const ApplicationRunActionSchema = z.union([
 export type ApplicationRunAction = z.infer<typeof ApplicationRunActionSchema>;
 export type ApplicationRunStatus = 'running' | 'paused' | 'needs_input' | 'failed' | 'review'
   | 'finalizing' | 'ready' | 'cancelled' | 'blocked';
-export type ApplicationRunStep = 'check' | 'optimize' | 'letter' | 'review' | 'export' | 'handoff';
+export type ApplicationRunStep = 'check' | 'reference' | 'compare' | 'confirm' | 'optimize' | 'letter' | 'review' | 'export' | 'handoff';
 
 export interface ApplicationRunSummary {
   id: string;
@@ -65,6 +97,8 @@ export interface ApplicationRunView extends ApplicationRunSummary {
   original?: MatchBreakdown;
   tailored?: MatchBreakdown;
   quality?: ResumeQuality;
+  coverage?: KeywordCoverage;
+  eligibility?: string[];
   optimizerMessage?: string;
   events: { at: string; message: string }[];
   review?: {
@@ -76,6 +110,8 @@ export interface ApplicationRunView extends ApplicationRunSummary {
     contact: Pick<CanonicalResume['basics'], 'name' | 'email' | 'phone'>;
     useOriginal: boolean;
     keywordTargets?: { id: string; label: string }[];
+    comparison?: ResumeComparison;
+    suggestedTerms?: string[];
     additions?: KeywordAddition[];
     warnings: string[];
     changes: { section: string; field: string; original?: string | null; proposed: string }[];

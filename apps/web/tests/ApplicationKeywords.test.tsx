@@ -54,3 +54,36 @@ it('previews multiple selections without requiring evidence, then applies the re
     confirmed: true, answers: [], additional: 'Available next week.',
   }));
 });
+
+it('offers one optional group of unselected skills before preparing the letter', async () => {
+  const confirm: ApplicationRunView = { ...run, step: 'confirm',
+    eligibility: ['Experience mentioned · 3+ years'],
+    coverage: { covered: 4, total: 8, percent: 50, needed: 3, preferred: { covered: 1, total: 3 },
+      missing: ['Flow', 'REST', 'SOAP API', 'DevOps'], requiredMissing: ['Flow'] },
+    review: { ...run.review!, letterHtml: undefined, suggestedTerms: ['Flow', 'REST'],
+      comparison: { passes: [{ reference: { summary: 'Illustrative summary', skills: ['Flow', 'REST'],
+        sections: [{ title: 'Front Developer', id: 'experience:0', bullets: ['Led a hypothetical project.'] }] },
+        findings: [{ decision: 'exclude', claim: 'Led a hypothetical project.', target: 'experience:0', terms: [] }] }] } },
+  };
+  const send = vi.spyOn(api, 'controlApplicationRun').mockResolvedValue({ ...run, status: 'running', step: 'letter', review: undefined });
+  vi.spyOn(api, 'getApplicationRun').mockResolvedValue(confirm);
+  render(<MemoryRouter initialEntries={['/applications/runs/run']}><Routes>
+    <Route path="/applications/runs/:runId" element={<ApplicationAutopilot />} />
+  </Routes></MemoryRouter>);
+  await screen.findByText('Which of these skills have you used?');
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+  expect(screen.getByText(/4 of 8 required and core groups/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Approve and export/ })).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Git' })).toBeNull();
+  expect(screen.getAllByRole<HTMLInputElement>('checkbox').every(input => !input.checked)).toBe(true);
+  fireEvent.click(screen.getByText('Illustrative resume and comparison'));
+  expect(screen.getByText('Led a hypothetical project.')).toBeTruthy();
+  const skip = screen.getByRole<HTMLButtonElement>('button', { name: /Skip suggestions/ });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'REST' }));
+  expect(skip.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+  fireEvent.click(skip);
+  await waitFor(() => expect(send).toHaveBeenCalledWith('run', {
+    action: 'skipSuggestions', revision: run.revision, answers: [], additional: '',
+  }));
+});

@@ -12,6 +12,7 @@ import { ApplicationError, applicationDestination, destinationKey, getApplicatio
 import { ApplicationRun, type RunRecord } from './run.model';
 import { editResume, loadInputs, normalizeReviewEducation, packageDigest, preparedAnswers, previewResume } from './run.package';
 import { keywordTargets, suggestKeywords, undoKeywords, withKeywords } from './run.keywords';
+import { baseSupport, eligibilityChecks, keywordCoverage, suggestedTerms } from './run.coverage';
 
 function summary(run: RunRecord): ApplicationRunSummary {
   const { title, company, resumeId, assisted, destination, revision, step, status, message } = run;
@@ -30,8 +31,17 @@ function view(run: RunRecord): ApplicationRunView {
   result.original = work.original;
   result.tailored = resumeMatch(draft, optimizer.description, optimizer.progress.terms);
   result.quality = resumeQuality(draft);
+  result.coverage = keywordCoverage(work);
+  result.eligibility = eligibilityChecks(optimizer.description);
   result.optimizerMessage = optimizer.progress.message;
-  if (work.additions?.length || result.tailored.score !== optimizer.progress.score) {
+  if (work.comparison) {
+    const { fallback } = work.comparison;
+    result.optimizerMessage = fallback === 'writer' ? 'Reference writer unavailable. Review the draft and add skills manually.'
+      : fallback === 'reviewer' ? 'Comparison unavailable. The reference was kept separate. You can add skills manually.'
+      : fallback === 'revision' ? 'The focused revision was unavailable. Kept the first comparison.'
+      : run.status === 'review' && run.step === 'review' ? 'Comparison complete. Review your draft and any confirmed additions before export.'
+      : undefined;
+  } else if (work.additions?.length || result.tailored.score !== optimizer.progress.score) {
     const score = result.tailored.score;
     result.optimizerMessage = score === null ? 'No scorable core requirements.' : score >= matchTarget
       ? 'Draft reached the ' + matchTarget + '% match target. Review the wording before export.'
@@ -43,7 +53,9 @@ function view(run: RunRecord): ApplicationRunView {
       summary: draft.basics.summary ?? '', contact: { name: draft.basics.name, email: draft.basics.email, phone: draft.basics.phone },
       useOriginal: work.useOriginal,
       keywordTargets: keywordTargets(draft),
-      additions: work.additions?.map(({ terms, target, sentence }) => ({ terms, target, sentence })),
+      comparison: work.comparison, suggestedTerms: suggestedTerms(work),
+      additions: work.additions?.map(({ terms, target, sentence, confirmedAt, revision }) =>
+        ({ terms, target, sentence, confirmedAt, revision })),
       changes: resumeChanges(optimizer.baseline, draft), warnings: validateResume(draft, optimizer.baseline).warnings,
     };
   }
@@ -189,13 +201,37 @@ export async function controlApplicationRun(ownerId: string, id: string, input: 
   work.questions.forEach((entry, i) => { entry.answer = action.answers[i]; });
   work.additional = action.additional;
   if (preparedAnswers(work).length > 8000) throw new ApplicationError('Shorten your answers to 8,000 characters in total.', 400);
+  if (run.step === 'confirm' && action.action !== 'addKeywords' && action.action !== 'skipSuggestions') throw stale();
+  if (action.action === 'compare' || action.action === 'skipSuggestions') {
+    if (action.action === 'skipSuggestions') {
+      if (run.step !== 'confirm' || !work.comparison) throw stale();
+      work.comparison.skipped = suggestedTerms(work);
+      return save({ work, status: 'running', step: 'letter' }, 'Skipped the remaining suggestions. Preparing your package.');
+    }
+    if (work.comparison && !work.comparison.fallback) throw stale();
+    const job = await getJob(ownerId, run.jobId.toString());
+    if (!job) throw new ApplicationError('This posting was removed.', 409);
+    const inputs = await loadInputs(ownerId, job, run.resumeId);
+    if (inputs.inputHash !== work.inputHash) {
+      return save({ work: undefined, status: 'running', step: 'check' }, 'Posting or source changed. Preparing a new review.');
+    }
+    work.supportedTerms ??= baseSupport(work, inputs.base.originalText);
+    work.comparison = { passes: [], skipped: work.comparison?.skipped ?? [] };
+    delete work.focus;
+    delete work.letter;
+    delete work.approval;
+    return save({ work, status: 'running', step: 'reference' }, 'Writing an illustrative resume for comparison.');
+  }
   if (action.action === 'addKeywords' || action.action === 'undoKeywords') {
     if (action.action === 'undoKeywords') {
       undoKeywords(work);
     } else {
       const { draft, change } = withKeywords(work, action);
+      if (run.step === 'confirm' && work.comparison) {
+        work.comparison.skipped = suggestedTerms(work).filter(term => !change.terms.includes(term));
+      }
       work.draft = draft;
-      (work.additions ??= []).push(change);
+      (work.additions ??= []).push({ ...change, confirmedAt: new Date().toISOString(), revision: run.revision });
     }
     delete work.letter;
     delete work.approval;
@@ -210,6 +246,7 @@ export async function controlApplicationRun(ownerId: string, id: string, input: 
     }
     return save({ work }, 'Answers saved. The document versions are unchanged.');
   }
+  if (action.action !== 'approve') throw stale();
   if (work.questions.some(q => !q.answer)) throw new ApplicationError('Complete the unanswered questions before approving.', 400);
   if (action.includeLetter && !work.letter) throw stale();
   work.approval = { at: new Date().toISOString(), revision: run.revision, format: action.format,

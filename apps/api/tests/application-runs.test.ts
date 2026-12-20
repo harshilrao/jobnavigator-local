@@ -45,6 +45,8 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
   const token = signAccessToken({ sub: owner, email: 'morgan@example.org' });
   let base: string;
   let failLetters = false;
+  let suggestSkippedSkill = false;
+  let failedAgent: 'writer' | 'reviewer' | undefined;
   beforeAll(async () => {
     await connectDB();
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -57,11 +59,37 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
       gridFsFileId: new Types.ObjectId(), originalFilename: 'Morgan.pdf', extractedText,
       textExtractionStatus: 'complete', parsedResume: { sourceHash, content } });
     vi.spyOn(llm, 'callLLMWithJson').mockImplementation(async (messages, _config, options) => {
+      if (messages[0].content.includes('Write an illustrative resume')) {
+        if (failedAgent === 'writer') throw new Error('Writer unavailable');
+        const { roles, posting } = JSON.parse(messages[1].content);
+        const includeGaps = posting.includes('SOAP');
+        return options!.schema!.parse({
+          summary: 'Salesforce developer.', skills: includeGaps ? ['Salesforce', 'Flow', 'REST', 'SOAP API', 'DevOps'] : ['Salesforce'],
+          sections: Object.fromEntries(roles.map(({ id }: { id: string }) => [id, [
+            includeGaps ? 'Led a Flow rollout with REST and SOAP APIs and cut costs by 30%.' : 'Created Salesforce applications.',
+          ]])),
+        });
+      }
+      if (messages[0].content.includes('Independently compare')) {
+        if (failedAgent === 'reviewer') throw new Error('Reviewer unavailable');
+        const { claims, sources, focus } = JSON.parse(messages[1].content);
+        if (focus?.includes('Flow')) {
+          const field = sources.find((s: { text: string }) => s.text === 'Flow');
+          return options!.schema!.parse({ decisions: {
+            c2: { decision: 'skill', sourceId: field.id, quote: field.text },
+          } });
+        }
+        return options!.schema!.parse({ decisions: Object.fromEntries(claims.map(({ id }: { id: string }) => [id, { decision: 'confirm' }])) });
+      }
       if (messages[0].content.includes('sentence field')) {
         return options!.schema!.parse({ sentence: 'Used Salesforce Flow, DevOps, REST APIs and SOAP APIs.' });
       }
       const letter = messages[0].content.includes('body_paragraphs');
       if (letter && failLetters) throw new Error('Model offline');
+      if (letter && suggestSkippedSkill) {
+        suggestSkippedSkill = false;
+        return options!.schema!.parse({ body_paragraphs: ['I worked with DevOps and SOAP APIs at my previous job.'] });
+      }
       return options!.schema!.parse(letter ? { body_paragraphs: ['I build Salesforce applications for internal users.'] } : { edits: [] });
     });
   });
@@ -106,7 +134,7 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
     expect((await call(path, undefined, other)).status).toBe(404);
     expect(await processApplicationStep()).toBe(true);
     const former = await claimApplicationStep();
-    expect(former?.step).toBe('optimize');
+    expect(former?.step).toBe('reference');
     expect(await claimApplicationStep()).toBeNull();
     await ApplicationRun.updateOne({ _id: run.id }, { leaseUntil: new Date(0) });
     await processApplicationStep();
@@ -114,6 +142,8 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
     const review = await drain(run.id);
     expect(review.status, review.message).toBe('review');
     expect(review.assisted).toBe(true);
+    expect(review.review?.comparison?.passes).toHaveLength(1);
+    expect(review.review?.comparison?.passes[0].reference.sections[0].title).toBe('CRM');
     expect(review.original?.keywords.some(k => k.keyword === 'Apex' && k.uploadOnly)).toBe(true);
     expect(review.tailored?.score).toBeLessThan(80);
     expect(review.review?.letterHtml).toContain('Salesforce');
@@ -250,8 +280,18 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
       textExtractionStatus: 'complete', parsedResume: { sourceHash, content: parsed } });
     const run = await startApplicationRun(owner, { jobId, resumeId: original.toString() });
     const path = 'runs/' + run.id;
+    const confirmation = await drain(run.id);
+    expect(confirmation.step).toBe('confirm');
+    expect(confirmation.review?.letterHtml).toBeUndefined();
+    expect(confirmation.review?.suggestedTerms?.sort()).toEqual(['DevOps', 'Flow', 'REST', 'SOAP API']);
+    expect(confirmation.review?.resumeHtml).not.toContain('30%');
+    expect(confirmation.coverage).toMatchObject({ covered: 4, total: 8, percent: 50, needed: 3 });
+    expect((await call(path, { ...approve(confirmation), answers: [], includeLetter: false })).status).toBe(409);
+    await call(path, { action: 'skipSuggestions', revision: confirmation.revision, answers: [], additional: '' });
     const review = await drain(run.id);
     expect(review.status, review.message).toBe('review');
+    expect(review.review?.comparison?.skipped?.sort()).toEqual(['DevOps', 'Flow', 'REST', 'SOAP API']);
+    expect(review.review?.suggestedTerms).toEqual([]);
     const oldLetter = (await ApplicationRun.findById(run.id))?.work?.letter?.id;
     await ApplicationRun.updateOne({ _id: run.id }, { $set: {
       'work.optimizer.baseline.education': education, 'work.best.education': education,
@@ -267,6 +307,9 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
     const pair = { ...selection, terms: ['Flow', 'REST'] };
     const bulletPreview = await (await call(previewPath, pair)).json();
     expect(bulletPreview.score).toBeGreaterThanOrEqual(80);
+    expect(bulletPreview.coverage).toMatchObject({ percent: 75, covered: 6, total: 8, needed: 1 });
+    const triple = await (await call(previewPath, { ...pair, terms: ['Flow', 'REST', 'SOAP API'] })).json();
+    expect(triple.coverage).toMatchObject({ percent: 87.5, covered: 7, total: 8, needed: 0 });
     expect(bulletPreview.sentence).not.toContain('SOAP');
     const summaryPreview = await (await call(previewPath, { ...pair, target: 'summary' })).json();
     expect(summaryPreview.score).toBeLessThan(bulletPreview.score);
@@ -288,6 +331,8 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
     expect(fresh.status, fresh.message).toBe('review');
     expect(fresh.original).toEqual(review.original);
     expect(fresh.tailored?.score).toBe(preview.score);
+    expect(fresh.coverage?.percent).toBe(100);
+    expect(fresh.review?.additions?.[0]).toMatchObject({ revision: review.revision, confirmedAt: expect.any(String) });
     expect(fresh.review?.resumeHtml).toContain(preview.sentence);
     expect(fresh.review?.changes.some(change => change.proposed === preview.sentence)).toBe(true);
     expect(fresh.review?.additional).toBe(details.additional);
@@ -296,6 +341,7 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
     expect((await call(path, { ...details, action: 'undoKeywords', revision: fresh.revision })).status).toBe(200);
     const undone = await drain(run.id);
     expect(undone.tailored).toEqual(review.tailored);
+    expect(undone.coverage).toEqual(review.coverage);
     expect(undone.review?.resumeHtml).not.toContain(preview.sentence);
     const fallback = await (await call(previewPath, { revision: undone.revision, terms: ['Git'], target: 'summary' })).json();
     expect(fallback.source).toBe('template');
@@ -309,6 +355,65 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
     expect(exported?.canonicalContent).toMatchObject({ education: [certificate, degree], experience: [{ highlights: [preview.sentence] }] });
     expect((await OriginalDocument.findById(original).select('+parsedResume'))?.parsedResume?.content).toEqual(parsed);
   }, 30_000);
+
+  it('checks an omitted skill once, accepts a subset of the remaining tools and keeps skipped claims out of export', async () => {
+    const jobId = await job('https://example.invalid/developer/revision');
+    await Job.updateOne({ _id: jobId }, { description: 'Required skills: Salesforce, Flow, REST, SOAP API and DevOps.' });
+    const original = new Types.ObjectId();
+    const extractedText = 'Salesforce developer.\nTechnical skills: Salesforce, Flow';
+    const sourceHash = createHash('sha256').update('sections-v2\0').update(extractedText).digest('hex');
+    await OriginalDocument.collection.insertOne({ _id: original, ownerId: user, documentType: 'resume',
+      gridFsFileId: new Types.ObjectId(), originalFilename: 'Example.pdf', extractedText,
+      textExtractionStatus: 'complete', parsedResume: { sourceHash, content } });
+    const run = await startApplicationRun(owner, { jobId, resumeId: original.toString() });
+    const path = 'runs/' + run.id;
+    const confirm = await drain(run.id);
+    expect(confirm.step).toBe('confirm');
+    expect(confirm.review?.comparison?.passes).toHaveLength(2);
+    expect(confirm.review?.suggestedTerms?.sort()).toEqual(['DevOps', 'REST', 'SOAP API']);
+    expect(confirm.review?.resumeHtml).toContain('Flow');
+    const accept = { action: 'addKeywords', terms: ['REST'], sentence: 'Used REST APIs for billing.', target: 'projects:0',
+      confirmed: true, revision: confirm.revision, additional: '', answers: [] };
+    expect((await call(path, accept)).status).toBe(200);
+    expect((await call(path, accept)).status).toBe(409);
+    suggestSkippedSkill = true;
+    await processApplicationStep();
+    const rejected = await ApplicationRun.findById(run.id).lean();
+    expect(rejected?.retries).toBe(1);
+    expect(rejected?.work?.letter).toBeUndefined();
+    await ApplicationRun.updateOne({ _id: run.id }, { dueAt: new Date(0) });
+    const review = await drain(run.id);
+    expect(review.step).toBe('review');
+    expect(review.review?.comparison?.skipped?.sort()).toEqual(['DevOps', 'SOAP API']);
+    expect(review.review?.comparison?.passes).toHaveLength(2);
+    expect(review.review?.resumeHtml).not.toMatch(/SOAP|30%|DevOps/);
+    expect(review.review?.letterHtml).not.toMatch(/SOAP|30%|DevOps/);
+    expect((await call(path, { ...approve(review), answers: [] })).status).toBe(200);
+    expect((await drain(run.id)).status).toBe('ready');
+    const exported = await GeneratedDocument.findOne({ jobId, type: 'resume' }).lean();
+    expect(exported?.canonicalContent).toMatchObject({ projects: [{ highlights: [accept.sentence] }] });
+    expect(JSON.stringify(exported?.canonicalContent)).not.toMatch(/SOAP|30%|DevOps/);
+  });
+
+  it.each(['writer', 'reviewer'] as const)('keeps the draft usable if the %s fails and can compare an older review', async agent => {
+    const jobId = await job('https://example.invalid/developer/' + agent);
+    const run = await startApplicationRun(owner, { jobId, resumeId });
+    failedAgent = agent;
+    const review = await drain(run.id);
+    failedAgent = undefined;
+    expect(review.step).toBe('review');
+    expect(review.review?.comparison?.fallback).toBe(agent);
+    expect(review.review?.resumeHtml).not.toContain('Created Salesforce applications.');
+    await ApplicationRun.updateOne({ _id: run.id }, { $unset: { 'work.comparison': '', 'work.supportedTerms': '' } });
+    const response = await call('runs/' + run.id, { action: 'compare', revision: review.revision,
+      answers: ['morgan@example.org', 'Yes'], additional: 'Keep these answers.' });
+    expect(response.status).toBe(200);
+    const updated = await drain(run.id);
+    expect(updated.review?.comparison?.passes).toHaveLength(1);
+    expect(updated.review?.additional).toBe('Keep these answers.');
+    expect(updated.review?.questions[1].answer).toBe('Yes');
+    expect(updated.review?.resumeHtml).toBe(review.review?.resumeHtml);
+  });
 
   it('prevents new work for closed jobs, outcomes and duplicate tracked destinations', async () => {
     const jobId = await job('https://ca.indeed.com/viewjob?jk=closed');
