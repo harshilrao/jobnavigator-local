@@ -279,7 +279,7 @@ export function suggestSourceSummary(resume: { experience: { title: string }[]; 
   return skills.length ? `Skills include ${skills.join(', ')}.` : undefined;
 }
 
-const excludedSkillClaim = /\b(?:no (?:prior )?(?:experience|knowledge|familiarity)|never (?:used|worked with)|unfamiliar|not (?:used|familiar)|planned learning|to learn|interested in learning)\b/i;
+export const excludedSkillClaim = /\b(?:no (?:prior )?(?:experience|knowledge|familiarity)|never (?:used|worked with)|unfamiliar|not (?:used|familiar)|planned learning|to learn|interested in learning)\b/i;
 const skillProficiency = /^(?:beginner|intermediate|advanced|expert|basic|proficient|familiar)$/i;
 const skillName = (name: string) => name.length > 0 && name.length <= 160
   && !skillsHeading.test(name) && !groupLabel.test(name)

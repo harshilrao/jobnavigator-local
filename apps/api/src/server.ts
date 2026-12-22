@@ -1,27 +1,4 @@
-import { config as dotenvConfig } from 'dotenv';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { existsSync } from 'node:fs';
-
-/**
- * Locate the repo-root .env by walking up from this source file.
- * Works both under `tsx` (dev, ESM) and compiled `node dist/` (build).
- */
-function findEnvFile(): string {
-  let dir = fileURLToPath(import.meta.url);
-  for (let i = 0; i < 6; i++) {
-    const candidate = join(dir, '.env');
-    if (existsSync(candidate)) return candidate;
-    const parent = join(dir, '..');
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return join(process.cwd(), '.env'); // fallback
-}
-
-dotenvConfig({ path: findEnvFile(), override: true });
-
-import { createApp } from './app';
+import './config/runtimeEnv';
 import { connectDB, closeDB } from './config/mongodb';
 import { getEnv } from './config/env';
 import { startGmailScheduler } from './modules/applications/gmail.service';
@@ -29,13 +6,15 @@ import { startGmailScheduler } from './modules/applications/gmail.service';
 const env = getEnv();
 
 async function start(): Promise<void> {
+  // Some routers read and cache the environment during module initialization.
+  const { createApp } = await import('./app');
   await connectDB();
   const stopGmailScheduler = startGmailScheduler();
   const app = createApp();
 
   const server = app.listen(env.PORT, '127.0.0.1', () => {
     // eslint-disable-next-line no-console
-    console.log(`[api] listening on http://localhost:${env.PORT}`);
+    console.log(`[api] listening on http://localhost:${env.PORT} · FCC ${env.FCC_PROXY_ENABLED ? 'enabled' : 'disabled'}`);
   });
 
   const shutdown = async (signal: string): Promise<void> => {

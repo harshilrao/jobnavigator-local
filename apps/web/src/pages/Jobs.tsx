@@ -54,7 +54,7 @@ export function Jobs() {
   const [addError, setAddError] = useState('');
   const [adding, setAdding] = useState(false);
   const [descriptionError, setDescriptionError] = useState('');
-  const [preparing, setPreparing] = useState(false);
+  const [preparing, setPreparing] = useState('');
   const [prepareError, setPrepareError] = useState('');
   const [savingDescription, setSavingDescription] = useState(false);
   const [retryingDescription, setRetryingDescription] = useState(false);
@@ -166,6 +166,21 @@ export function Jobs() {
     if (jobId) navigate('/jobs', { replace: true });
   };
 
+  const prepare = async (job: JobView, fcc = false) => {
+    if (preparing || !list.ready || !list.resumeId || job.isClosed) return;
+    setPrepareError('');
+    setPreparing(job.id);
+    try {
+      const run = fcc ? await startApplicationRun(job.id, list.resumeId, true) : await startApplicationRun(job.id, list.resumeId);
+      setSelectedJob(null);
+      navigate(run.status === 'ready' ? '/applications/' + run.jobId : '/applications/runs/' + run.id);
+    } catch (error) {
+      setPrepareError(applicationError(error));
+    } finally {
+      setPreparing('');
+    }
+  };
+
   // Reset new jobs counter when navigating to page 1
   useEffect(() => {
     if (filter.page === 1) {
@@ -275,6 +290,13 @@ export function Jobs() {
 
       <div className="layer-panel p-3 sm:p-4">
         <div className="mb-4"><RankingControls list={list} /></div>
+        <p className="mb-3 text-xs leading-5 text-slate-600 dark:text-slate-300">
+          Choose a base resume, then select <strong>Autopilot</strong> on a posting. ChatGPT (when enabled) and FCC may send the posting and resume content
+          to configured AI providers. You review the documents before export.
+        </p>
+        {!selectedJob && prepareError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-300">
+          {prepareError} <Link className="underline" to="/applications">Open Applications</Link>
+        </p>}
         <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
           <div className="relative min-w-0 flex-1 basis-full min-[360px]:basis-0 sm:max-w-72">
             <WorkspaceIcon name="search" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
@@ -345,9 +367,16 @@ export function Jobs() {
                     </td>
                     <td role="cell" className="workspace-record-actions py-2 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-2">
+                        {!job.isClosed && (
+                          <button type="button" disabled={!list.ready || !list.resumeId || !!preparing}
+                            onClick={event => { event.stopPropagation(); void prepare(job, true); }}
+                            className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+                            {preparing === job.id ? 'Starting…' : 'Autopilot'}
+                          </button>
+                        )}
                         <button
                           onClick={(event) => { event.stopPropagation(); openJobDetail(job); }}
-                          className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                          className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold dark:border-slate-600"
                         >
                           Details
                         </button>
@@ -431,22 +460,21 @@ export function Jobs() {
             </header>
             <div className="workspace-dialog-body space-y-4 p-4">
               <div className="flex flex-wrap items-center gap-2 rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/30">
-                {!selectedJob.isClosed && (
-                  <button type="button" disabled={!list.ready || !list.resumeId || preparing}
+                {!selectedJob.isClosed && <>
+                  <button type="button" disabled={!list.ready || !list.resumeId || !!preparing}
                     className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                    onClick={async () => {
-                      setPrepareError('');
-                      setPreparing(true);
-                      try {
-                        const run = await startApplicationRun(selectedJob.id, list.resumeId);
-                        navigate(run.status === 'ready' ? '/applications/' + run.jobId : '/applications/runs/' + run.id);
-                      } catch (error) {
-                        setPrepareError(applicationError(error));
-                      } finally { setPreparing(false); }
-                    }}>
-                    {preparing ? 'Starting…' : 'Prepare application'}
+                    onClick={() => void prepare(selectedJob, true)}>
+                    {preparing ? 'Starting…' : 'Autopilot'}
                   </button>
-                )}
+                  <button type="button" disabled={!list.ready || !list.resumeId || !!preparing}
+                    className="rounded-lg border border-indigo-300 px-3 py-2 text-sm font-semibold disabled:opacity-50 dark:border-indigo-800"
+                    onClick={() => void prepare(selectedJob)}>
+                    Prepare application
+                  </button>
+                  <p className="basis-full text-xs leading-5 text-slate-600 dark:text-slate-300">
+                    Autopilot shares job and resume content with FCC providers and ChatGPT if enabled. Prepare application uses local Ollama.
+                  </p>
+                </>}
                 {list.ready && !list.resumes.length && !selectedJob.isClosed &&
                   <Link className="text-sm font-semibold text-indigo-700 hover:underline dark:text-indigo-300" to="/documents">
                     Use your profile or upload a base resume

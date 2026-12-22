@@ -4,7 +4,7 @@ import type { CanonicalResume } from './resumes';
 
 const id = z.string().regex(/^[a-f0-9]{24}$/i);
 export const StartApplicationRunSchema = z.object({
-  jobId: id, resumeId: z.union([id, z.literal('persona')]),
+  jobId: id, resumeId: z.union([id, z.literal('persona')]), fcc: z.literal(true).optional(),
 }).strict();
 
 const revision = z.number().int().nonnegative();
@@ -61,13 +61,21 @@ export interface KeywordAddition {
   confirmedAt?: string;
   revision?: number;
 }
+export const draftSections = ['summary', 'experience', 'projects', 'skills'] as const;
+export type DraftSection = typeof draftSections[number];
 export const ApplicationRunActionSchema = z.union([
   KeywordSelectionSchema.extend({ action: z.literal('addKeywords'), answers, additional,
-    sentence: z.string().trim().min(3).max(700), confirmed: z.literal(true) }),
+    sentence: z.string().trim().min(3).max(700), confirmed: z.literal(true).optional() }),
+  z.object({ action: z.literal('regenerate'), section: z.enum(draftSections), revision, answers, additional }).strict(),
   z.object({ action: z.literal('undoKeywords'), revision, answers, additional }).strict(),
   z.object({ action: z.enum(['compare', 'skipSuggestions']), revision, answers, additional }).strict(),
   z.object({ action: z.enum(['pause', 'resume', 'retry', 'cancel', 'skipLetter']), revision }).strict(),
   z.object({ action: z.literal('edit'), revision, answers, additional,
+    removeSkills: z.array(z.number().int().nonnegative()).max(500).optional(),
+    wording: z.array(z.object({
+      id: z.string().regex(/^(experience|projects)\d+(?:\.\d+)?$/),
+      text: z.string().trim().max(5000),
+    }).strict()).max(200).optional(),
     summary: z.string().trim().max(5000), useOriginal: z.boolean() }).strict(),
   z.object({ action: z.literal('approve'), revision, answers, additional,
     includeLetter: z.boolean(), format: z.enum(['pdf', 'docx']) }).strict(),
@@ -75,7 +83,25 @@ export const ApplicationRunActionSchema = z.union([
 export type ApplicationRunAction = z.infer<typeof ApplicationRunActionSchema>;
 export type ApplicationRunStatus = 'running' | 'paused' | 'needs_input' | 'failed' | 'review'
   | 'finalizing' | 'ready' | 'cancelled' | 'blocked';
-export type ApplicationRunStep = 'check' | 'reference' | 'compare' | 'confirm' | 'optimize' | 'letter' | 'review' | 'export' | 'handoff';
+export type AgentStep = 'analyze' | 'keywords' | 'write' | 'optimize' | 'humanize' | 'verify' | 'letter';
+export type ApplicationRunStep = 'check' | 'reference' | 'compare' | 'confirm' | AgentStep | 'review' | 'export' | 'handoff';
+
+export interface AgentReport {
+  models: Partial<Record<AgentStep, string>>;
+  requirements: string[];
+  keywords: string[];
+  integrated?: boolean;
+  strategy?: string;
+  feedback?: string;
+  suggestions?: number;
+  fallbacks?: Partial<Record<AgentStep, string>>;
+  edits: Partial<Record<'write' | 'optimize' | 'humanize' | 'verify', {
+    accepted: number; rejected: number; reasons?: string[];
+  }>>;
+  reverted?: number;
+  letterOmitted?: boolean;
+  letterCheck?: { model: string; removed: number };
+}
 
 export interface ApplicationRunSummary {
   id: string;
@@ -85,6 +111,7 @@ export interface ApplicationRunSummary {
   company?: string;
   destination?: string;
   assisted: boolean;
+  fcc?: boolean;
   revision: number;
   status: ApplicationRunStatus;
   step: ApplicationRunStep;
@@ -92,11 +119,21 @@ export interface ApplicationRunSummary {
   updatedAt: string;
 }
 
+export interface DraftMetrics {
+  coverage: number | null;
+  relevance: number | null;
+  duplicates: number;
+  wording: number;
+  formatting: number;
+}
 export interface ApplicationRunView extends ApplicationRunSummary {
+  agents?: AgentReport;
+  skillGroups?: { category: string; names: string[] }[];
   sourceName?: string;
   original?: MatchBreakdown;
   tailored?: MatchBreakdown;
   quality?: ResumeQuality;
+  metrics?: { original: DraftMetrics; draft: DraftMetrics };
   coverage?: KeywordCoverage;
   eligibility?: string[];
   optimizerMessage?: string;
@@ -107,6 +144,8 @@ export interface ApplicationRunView extends ApplicationRunSummary {
     questions: { question: string; answer: string }[];
     additional: string;
     summary: string;
+    skills?: string[];
+    wording?: { id: string; label: string; text: string }[];
     contact: Pick<CanonicalResume['basics'], 'name' | 'email' | 'phone'>;
     useOriginal: boolean;
     keywordTargets?: { id: string; label: string }[];

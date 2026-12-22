@@ -75,7 +75,7 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
   const showOptions = confirming || manual || !run.review?.comparison?.skipped?.length;
   return <section className="layer-panel space-y-4 p-4 sm:p-6">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-semibold">{confirming ? 'Which of these skills have you used?' : 'Add experience missing from your resume'}</h2>
+      <h2 className="font-semibold">{confirming ? 'Choose skills for your draft' : 'Add job keywords to a section'}</h2>
       <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Coverage target {matchTarget}%</span>
     </div>
     {additions.length > 0 && <div className="space-y-2 rounded-lg bg-emerald-50 p-3 text-sm dark:bg-emerald-950/40">
@@ -87,8 +87,7 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
     </div>}
     {!showOptions && <button className={link} disabled={disabled} onClick={() => setManual(true)}>Choose other skills manually</button>}
     {showOptions && <>
-      <p className={muted}>Select up to eight skills you’ve used. Your confirmation is enough, even if the upload doesn’t mention them.
-        Choose individual tools from any listed alternatives.</p>
+      <p className={muted}>Choose up to eight skills to include in a new sentence.</p>
       {confirming && <p className={muted}>Choose skills for one role or your summary. We’ll leave out any you skip.</p>}
       {group('Required', visible.filter(k => k.category === 'required' && (confirming || !k.applied)))}
       {group('Core', visible.filter(k => k.category === 'core' && (confirming || !k.applied)))}
@@ -124,7 +123,7 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
         <label className="block text-sm font-semibold">Review and edit the sentence
           <textarea className={field} rows={2} maxLength={700} value={sentence} onChange={e => setSentence(e.target.value)} />
         </label>
-        {preview.source === 'reference' && <p className={muted}>This wording comes from the illustrative resume. Check each detail before confirming.</p>}
+        {preview.source === 'reference' && <p className={muted}>This wording comes from the illustrative resume. Edit it before adding it to your draft.</p>}
         {preview.source === 'template' && <p className={muted}>A template was used because the model did not return usable wording. You can edit it here.</p>}
         {sentence === preview.sentence && preview.coverage?.percent != null && <p className="text-sm font-semibold">
           Projected coverage · {preview.coverage.covered} of {preview.coverage.total} groups ({preview.coverage.percent}%)
@@ -132,9 +131,9 @@ export function ApplicationKeywords({ run, disabled, onPending, onApply, onUndo 
         {sentence === preview.sentence && preview.score != null && run.tailored?.score != null ?
           <p role="status" className="text-sm font-semibold">Projected draft match · {run.tailored.score}% → {preview.score}%</p>
           : <p className={muted}>The match will be recalculated when you apply this wording.</p>}
-        <p className={muted}>Confirm this describes your experience. Your cover letter will be refreshed for review.</p>
+        <p className={muted}>Adding this sentence will refresh your cover letter for review.</p>
         <button className={button} disabled={disabled || !sentence.trim()} onClick={() => onApply({ terms, target, sentence: sentence.trim() })}>
-          Confirm and add to draft
+          Add to draft
         </button>
       </div>}
       {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}

@@ -1,5 +1,5 @@
 import {
-  keywordEvidenceIn, matchTarget, responsibilityTerms,
+  containsJobKeyword, keywordEvidenceIn, matchTarget, responsibilityTerms, resumeMatch, resumeMatchForTerms,
   type CanonicalResume, type KeywordAddition, type KeywordCoverage,
 } from '@jobnavigator/shared';
 import { resumeEvidenceText } from '../resumes/baseMatch';
@@ -8,8 +8,13 @@ import type { RunWork } from './run.model';
 
 export const termsFor = (work: RunWork) => [...new Set(work.original.keywords.flatMap(group => group.terms))];
 
-// Freeze support for each alternative separately. An upload heading or a model's
-// proposed wording cannot by itself establish experience with a tool.
+export function draftMatch(work: RunWork, draft = work.draft, upload?: string) {
+  const { description, progress } = work.optimizer;
+  const match = work.agents?.models.keywords ? resumeMatchForTerms : resumeMatch;
+  return match(draft, description, progress.terms, upload);
+}
+
+// The cover-letter writer has a separate policy for exclusions.
 export function baseSupport(work: RunWork, originalText?: string) {
   const parsed = keywordEvidenceIn(resumeEvidenceText(work.optimizer.baseline));
   const upload = originalText ? keywordEvidenceIn(originalText) : undefined;
@@ -23,18 +28,19 @@ export function supportedInDraft(work: RunWork, draft: CanonicalResume, addition
   return (term: string) => supported.has(term.toLowerCase()) && present(term);
 }
 
-export function keywordCoverage(work: RunWork, draft = work.draft, additions: KeywordAddition[] = work.additions ?? []): KeywordCoverage {
-  const supported = supportedInDraft(work, draft, additions);
+export function keywordCoverage(work: RunWork, draft = work.draft): KeywordCoverage {
+  const text = resumeEvidenceText(draft);
+  const present = (term: string) => containsJobKeyword(text, term, true);
   const groups = work.original.keywords;
   const main = groups.filter(group => group.category !== 'preferred');
   const optional = groups.filter(group => group.category === 'preferred');
-  const gaps = main.filter(group => !group.terms.some(supported));
+  const gaps = main.filter(group => !group.terms.some(present));
   const total = main.length;
   const covered = total - gaps.length;
   return {
     total, covered, needed: Math.max(0, Math.ceil(total * matchTarget / 100) - covered),
     percent: total ? Math.round(1000 * covered / total) / 10 : null,
-    preferred: { covered: optional.filter(group => group.terms.some(supported)).length, total: optional.length },
+    preferred: { covered: optional.filter(group => group.terms.some(present)).length, total: optional.length },
     missing: gaps.map(group => group.keyword),
     requiredMissing: gaps.filter(group => group.category === 'required').map(group => group.keyword),
   };

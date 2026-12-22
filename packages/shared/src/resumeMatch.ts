@@ -16,9 +16,8 @@ function weightedScore(parts: Part[]) {
 }
 
 // Count explicit alternatives once, unless the posting separately requires a member.
-function requirements(description: string, hints: string[]) {
+function requirements(description: string, detected: string[]) {
   // A nested name counts separately only when the posting also uses it independently.
-  const detected = findJobKeywords(description, hints);
   const terms = detected.filter(term => {
     const longer = detected.filter(other => other.length > term.length && other.toLowerCase().startsWith(term.toLowerCase() + ' '));
     if (!longer.length) return true;
@@ -70,7 +69,12 @@ function requirements(description: string, hints: string[]) {
 }
 
 export function resumeMatch(draft: WatchResume, description: string, hints: string[], originalText?: string) {
-  const groups = requirements(description, hints);
+  return resumeMatchForTerms(draft, description, findJobKeywords(description, hints), originalText);
+}
+
+/** Both sides of an application comparison use the same already-verified posting terms. */
+export function resumeMatchForTerms(draft: WatchResume, description: string, terms: string[], originalText?: string) {
+  const groups = requirements(description, terms);
   const core = groups.filter(group => group.weight);
   const optional = groups.filter(group => !group.weight);
   const parts: Part[] = [];

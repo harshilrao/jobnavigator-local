@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { deleteAllJobs, getJobs, getProviders, type AIProviderView, getProviderHealth } from '@/lib/api';
 import { DatabaseMaintenance } from '@/components/DatabaseMaintenance';
+import { ChatgptPlanSettings } from '@/components/ChatgptPlanSettings';
+import { AiModelSettingsPanel } from '@/components/AiModelSettings';
+import { useTabReturn } from '@/layout/WorkspaceTabs';
 
 export interface User {
   id: string;
@@ -52,15 +55,19 @@ export function Settings({
 }) {
   const [message, setMessage] = useState<string | null>(null);
   const [providers, setProviders] = useState<AIProviderView[]>([]);
-  const [providersLoading, setProvidersLoading] = useState(false);
+  const [providersLoading, setProvidersLoading] = useState(true);
   const [testing, setTesting] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    loadProviders();
-  }, []);
+    if (user) void loadProviders();
+  }, [user?.id]);
+  useTabReturn(() => {
+    if (user && !providersLoading) void loadProviders();
+  });
 
   async function loadProviders() {
     setProvidersLoading(true);
+    setMessage(null);
     try {
       const data = await getProviders();
       setProviders(data.providers);
@@ -71,18 +78,19 @@ export function Settings({
     }
   }
 
-  async function testProvider(providerId: string) {
+  async function testProvider(provider: AIProviderView) {
+    const providerId = provider.id;
     setTesting((prev) => ({ ...prev, [providerId]: true }));
     setMessage(null);
     try {
-      const health = await getProviderHealth(providerId as 'ollama' | 'fcc-proxy');
+      const health = await getProviderHealth(providerId);
       setProviders((prev) =>
-        prev.map((p) => (p.id === providerId ? health : p)),
+        prev.map((p) => (p.id === providerId ? { ...p, error: undefined, ...health } : p)),
       );
       setMessage(
         health.reachable
-          ? `${health.name} reachable (${health.latencyMs ?? 0}ms)`
-          : `${health.name} unreachable: ${health.error ?? 'unknown error'}`,
+          ? `${provider.name} reachable (${health.latencyMs ?? 0}ms)`
+          : `${provider.name} unreachable: ${health.error ?? 'unknown error'}`,
       );
     } catch (err) {
       setMessage(
@@ -123,6 +131,10 @@ export function Settings({
         </p>
       </div>
 
+      <ChatgptPlanSettings key={'plan-' + user.id} />
+      <AiModelSettingsPanel key={'models-' + user.id} provider={providers.find(p => p.id === 'fcc-proxy')}
+        refreshing={providersLoading || !!testing['fcc-proxy']} refresh={loadProviders} />
+
       {/* Appearance */}
       <div className="layer-panel p-4">
         <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-3">Appearance</h3>
@@ -147,7 +159,7 @@ export function Settings({
           AI provider
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-          Local Ollama is the default; the Free Claude Code proxy is optional and disabled by default.
+          Autopilot uses FCC alongside your optional ChatGPT connection. Local preparation uses Ollama.
         </p>
         {providersLoading ? (
           <div className="text-sm text-slate-500">Loading providers…</div>
@@ -173,9 +185,12 @@ export function Settings({
                       </span>
                     )}
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                    Model: <span className="font-mono">{p.models.join(', ') || '—'}</span>
-                    {p.error ? ` · ${p.error}` : ''}
+                  <div className="break-all text-xs text-slate-500 dark:text-slate-400">
+                    {p.models.length > 0 && <details>
+                      <summary className="cursor-pointer">{p.models.length} available models</summary>
+                      <ul className="mt-2 font-mono">{p.models.map(model => <li key={model}>{model}</li>)}</ul>
+                    </details>}
+                    {p.error}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -188,7 +203,7 @@ export function Settings({
                     ) : null}
                   </div>
                   <button
-                    onClick={() => testProvider(p.id)}
+                    onClick={() => testProvider(p)}
                     disabled={testing[p.id]}
                     className="workspace-touch-target rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm disabled:opacity-60 dark:border-slate-600 dark:bg-slate-800"
                   >

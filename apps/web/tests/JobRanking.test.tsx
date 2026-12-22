@@ -60,6 +60,34 @@ it('uses the latest upload, remembers a different base and passes it through to 
   expect(screen.queryByText('Analyst')).toBeNull();
 });
 
+it('opens FCC progress directly from the job row for the selected resume', async () => {
+  vi.spyOn(api, 'rankJobs').mockResolvedValue(results([job('Developer', 68)]));
+  const run: ApplicationRunView = {
+    id: 'run', jobId: 'Developer', resumeId: 'older', title: 'Developer', fcc: true,
+    assisted: false, status: 'running', step: 'optimize', revision: 5, updatedAt: new Date().toISOString(),
+    events: [], message: 'Reviewing keywords.', agents: {
+      models: { analyze: 'example/one', keywords: 'example/two', write: 'example/three' },
+      requirements: ['Required: HTML'], keywords: ['HTML'], edits: { write: { accepted: 1, rejected: 2 } },
+    },
+  };
+  const start = vi.spyOn(api, 'startApplicationRun').mockResolvedValue(run);
+  vi.spyOn(api, 'getApplicationRun').mockResolvedValue(run);
+  render(<MemoryRouter initialEntries={['/jobs']}><Routes>
+    <Route path="/jobs" element={<Jobs />} />
+    <Route path="/applications/runs/:runId" element={<ApplicationAutopilot />} />
+  </Routes></MemoryRouter>);
+  await screen.findByRole('button', { name: 'Autopilot' });
+  fireEvent.change(screen.getByLabelText('Base resume'), { target: { value: 'older' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Autopilot' }));
+  const progress = await screen.findByLabelText('FCC agents');
+  expect(start).toHaveBeenCalledWith('Developer', 'older', true);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(within(progress).getAllByRole('listitem')).toHaveLength(6);
+  expect(within(progress).getByText('ATS optimizer').parentElement?.getAttribute('aria-current')).toBe('step');
+  expect(within(progress).getByText('1 accepted · 2 declined')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it('passes the selected source into one review, collects answers and opens the handoff', async () => {
   vi.spyOn(api, 'rankJobs').mockResolvedValue(results([job('Developer', 68)]));
   const run: ApplicationRunView = {

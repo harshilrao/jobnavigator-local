@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { reviewResumeFacts, type ResumeFactCorrection, experienceHeading, groupResumeSkills, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { type ResumeFactCorrection, experienceHeading, groupResumeSkills, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE, TECHNICAL_RESUME_TEMPLATE, selectableResumeTemplates } from './resume.model';
 import { Job } from '../jobs/job.model';
 import type { MatchReportOutput } from '../ai/ai.provider';
@@ -811,8 +811,7 @@ export async function approveGeneratedDocument(
     if (draft?.sourceFacts) {
       sourceFacts = { ...draft.sourceFacts, education: normalizeResumeEducation(draft.sourceFacts.education) };
     }
-    const baseline = sourceFacts && reviewResumeFacts(sourceFacts, canonicalResume, confirmedCorrections).baseline;
-    const { critical } = validateResume(canonicalResume, baseline);
+    const { critical } = validateResume(canonicalResume);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const doc = await GeneratedDocument.findOneAndUpdate(
@@ -859,13 +858,12 @@ export async function exportGeneratedDocument(
   documentId: string,
   options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts +confirmedCorrections');
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
   if (doc.type === 'resume') {
     const resume = doc.canonicalContent as CanonicalResume;
-    const baseline = doc.sourceFacts && reviewResumeFacts(doc.sourceFacts, resume, doc.confirmedCorrections).baseline;
-    const { critical } = validateResume(resume, baseline);
+    const { critical } = validateResume(resume);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const pageOptions = doc.type === 'resume' && !options.margins

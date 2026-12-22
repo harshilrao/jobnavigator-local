@@ -8,6 +8,8 @@ import { CanonicalResumeSchema, type ApplicationRunView } from '@jobnavigator/sh
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/config/auth';
 import { closeDB, connectDB } from '../src/config/mongodb';
+import { getEnv } from '../src/config/env';
+import * as fcc from '../src/modules/ai/fccClient';
 import * as llm from '../src/modules/ai/llm/llmClient';
 import { Job } from '../src/modules/jobs/job.model';
 import { OriginalDocument } from '../src/modules/documents/document.model';
@@ -119,6 +121,61 @@ describe.runIf(!!isolated)('Application Autopilot on a disposable database', () 
   const approve = (run: ApplicationRunView) => ({
     action: 'approve', revision: run.revision, answers: ['morgan@example.org', 'Yes'],
     additional: '', includeLetter: true, format: 'docx',
+  });
+
+  it('runs FCC agents from one selection, verifies edits and leaves unknown answers for final review', async () => {
+    const jobId = await job('https://example.invalid/agent-test');
+    const env = getEnv();
+    const enabled = env.FCC_PROXY_ENABLED;
+    env.FCC_PROXY_ENABLED = true;
+    const client = vi.spyOn(fcc, 'fccClient').mockReturnValue(new fcc.FccClient({
+      ...env, FCC_MODEL: 'fixture/one', FCC_FALLBACK_MODELS: '', FCC_BASE_URL: 'http://127.0.0.1:9876/v1',
+    }));
+    const calls: string[] = [];
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/models?view=messages')) return Response.json({ data: [{ id: 'fixture/one' }] });
+      const { messages } = JSON.parse(String(init?.body));
+      const prompt = messages[0].content;
+      calls.push(prompt);
+      const value = prompt.includes('Analyze the job') ? { requirements: ['Required skills: Salesforce', 'Imaginary requirement'] }
+        : prompt.includes('priority keywords from') ? { keywords: ['Salesforce', 'invented'] }
+        : prompt.includes('stronger action-led') ? { edits: [
+          { id: 'summary', text: 'Developer building Salesforce applications for internal users.' },
+          { id: 'projects0', text: 'Built Salesforce applications for internal users and saved 50% with AWS.' },
+          { id: 'basics.name', text: 'Wrong name' },
+        ] }
+        : prompt.includes('Independently review') ? { decisions: { summary: 'revert' } }
+        : prompt.includes('body_paragraphs') ? { body_paragraphs: [
+          'I build Salesforce applications for internal users. I led the global engineering team.',
+          'I would welcome an opportunity to discuss the role with you and learn more about the development team, its plans for the coming year and how I could contribute.',
+        ] }
+        : prompt.includes('verdicts') ? { verdicts: ['keep', 'omit', 'keep'] }
+        : { edits: [] };
+      return Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+    });
+    try {
+      const run = await startApplicationRun(owner, { jobId, resumeId, fcc: true });
+      expect((await startApplicationRun(owner, { jobId, resumeId, fcc: true })).id).toBe(run.id);
+      const review = await drain(run.id);
+      expect(review).toMatchObject({ step: 'review', status: 'review', fcc: true, agents: {
+        requirements: ['Required skills: Salesforce'], keywords: ['Salesforce'], reverted: 1,
+        edits: { write: { accepted: 1, rejected: 2 } },
+      } });
+      expect(Object.keys(review.agents!.models)).toEqual(['analyze', 'keywords', 'write', 'optimize', 'humanize', 'verify', 'letter']);
+      expect(calls).toHaveLength(8);
+      expect(review.agents!.letterCheck).toEqual({ model: 'fixture/one', removed: 1 });
+      expect(review.review?.letterHtml).not.toContain('global engineering team');
+      expect(review.review?.resumeHtml).not.toMatch(/Wrong name|50%|AWS/);
+      expect(review.review?.summary).toBe(content.basics.summary);
+      expect(review.review?.letterHtml).toContain('Salesforce');
+      expect(review.review?.questions.at(-1)?.answer).toBe('');
+      expect(await GeneratedDocument.countDocuments({ jobId })).toBe(0);
+      expect(await Application.countDocuments({ jobId })).toBe(0);
+    } finally {
+      env.FCC_PROXY_ENABLED = enabled;
+      request.mockRestore();
+      client.mockRestore();
+    }
   });
 
   it('deduplicates across boards, reclaims an expired worker and exports one reviewed package', async () => {

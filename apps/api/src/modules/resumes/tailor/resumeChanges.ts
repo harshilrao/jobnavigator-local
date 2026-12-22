@@ -8,7 +8,7 @@ export function resumeChanges(original: CanonicalResume, proposed: CanonicalResu
     if ((before ?? '') === (after ?? '')) return;
     changes.push({
       section, field, original: before, proposed: after ?? '', isNew: !before,
-      reason: section === 'skills' ? 'Prioritizes skills supported by your resume and relevant to the job.' : 'Highlights relevant experience from your resume.',
+      reason: section === 'skills' ? 'Groups skills by relevance to the posting for your review.' : 'Tailors the wording to the role.',
     });
   };
   compare('summary', 'summary', original.basics.summary, proposed.basics.summary);

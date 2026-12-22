@@ -20,30 +20,94 @@ For development and testing with NVIDIA's hosted API, use `DOCUMENT_LLM_PROVIDER
 
 Run `npm run dev` from the repository root. This starts the web app, API and local application worker. If you start the API and web app separately, start `npm run worker` in a third terminal. Keep MongoDB and Ollama available. The worker picks up saved runs after a restart.
 
+### FCC Autopilot
+
+In **Jobs**, choose a **Base resume** or **My profile**, then select **Autopilot** on the job row. This opens progress, runs all six agents and opens one review automatically. You can leave the screen and return through **Applications**. Viewing details or changing the ranking resume alone starts no FCC calls. Finish or cancel an active package before switching preparation methods for that posting.
+
+1. Start [Free Claude Code](https://github.com/Alishahryar1/free-claude-code#use-the-api-directly) with `fcc-server` or FCC Desktop. Configure providers and any gateway rate limits in FCC Admin.
+2. Add these settings to the ignored repository-root `.env.local` file. For authenticated gateways, put the FCC proxy token in `FCC_API_KEY` there. Keep individual provider keys in FCC.
+
+   ```dotenv
+   FCC_PROXY_ENABLED=true
+   FCC_BASE_URL=http://127.0.0.1:8082/v1
+   ```
+
+3. Restart the API and worker together after changing environment variables. Open **Settings → AI models** and select **Refresh models**. The [shared FCC client](../apps/api/src/modules/ai/fccClient.ts) discovers provider IDs at `GET /v1/models?view=messages` and requests streamed JSON via `POST /v1/chat/completions`.
+
+#### Use your ChatGPT plan in Autopilot
+
+1. Start the app and FCC as above. Keep the browser, API and worker on the same computer and run the API and worker under the same operating system account.
+2. In **Settings → ChatGPT plan**, select **Continue with ChatGPT**. Approve the optional plan permission in the OpenAI window. JobNavigator never asks for your ChatGPT password or an OpenAI API key. The authorization page returns to a temporary listener on `127.0.0.1`. It expires after five minutes.
+3. Review [ChatGPT usage settings](https://chatgpt.com/settings/usage). Set your app limit and keep additional credit usage off if you want to use only your included allowance. JobNavigator cannot change your credit preferences. [OpenAI explains plan limits and permissions](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites).
+4. Choose **Automatic**, a model available to the connected account, or **Free FCC only** for each writing role. Save any changes. Autopilot uses the first visible ChatGPT model when set to Automatic. The separate **Automatic fallback** switch under **AI models** controls whether failed ChatGPT requests can go to free or local FCC models. Review the gateway's own fallback choices separately.
+5. Choose a base resume and **Autopilot** in Jobs. **Prepare application** stays local. JobNavigator sends the job and resume content to the chosen providers, including FCC for supporting steps. JobNavigator keeps your upload unchanged.
+
+With the plan enabled, FCC extracts job requirements and groups skills. One request plans and drafts the resume. Local scoring and the ATS agent supply suggestions for a single hiring manager review that also edits for a consistent voice. The cover letter uses a third writing request when appropriate. FCC runs the separate letter check. Retries and regeneration can use additional requests. If a plan limit is reached, use **Manage usage** and then **Resume plan requests** in Settings.
+
+In the review, inspect **Resume comparison**, open **Why declined?** for skipped edits, and use the **Changes** tab to compare wording. **Regenerate a section** updates just the selected section and refreshes the letter. The app uses your configured default resume template. **ATS Standard** provides single-column formatting. Check for inaccurate claims before approval, especially new skills and responsibilities. Download PDF or DOCX and submit on the employer site yourself.
+
+**Account storage.** The API and worker use [OpenAI's local app flow](https://developers.openai.com/siwc/token-sharing-open-source) and store separate credentials under `~/.jobnavigator/chatgpt`, protected by Windows DPAPI or owner-only Unix permissions. **Disconnect** clears local tokens, attempts remote revocation and retains the registration for reconnection. If remote revocation fails, disconnect the app in ChatGPT settings as well.
+
+#### Choose models for your account
+
+**Free models only** is on by default for accounts without saved assignments. Previously saved assignments retain their routing until you change them. Turning the switch on clears incompatible picks to **Automatic**. Click **Save changes** to apply your choices. The worker reads them at the start of each FCC step. A request already in progress keeps its original selection.
+
+Free mode allows local Ollama models and explicitly free variants from supported routers. It filters both primary and backup models, including environment overrides. If no eligible route remains, the step stops. FCC advertises model IDs, not your account balance. Check provider limits and keep FCC Admin’s separate **Fallback Models** list empty or restricted to free models.
+
+The automatic free routes prefer GLM Flash for JD analysis, local Qwen for skills, DeepSeek Flash for ATS and review, and Mistral Medium for humanizing. The resume writer prefers OpenRouter Z.ai GLM 5.3 Free. The cover letter writer prefers OpenRouter INTELLECT-4 Free. With automatic fallback on, each can try the other model, followed by NaraRoute GLM 5.3 Flash Free and ZenMux GLM 4.7 Flash Free. The shared free backups start with OpenRouter Recursive Flint 1.1 Free and then local Qwen models. Unavailable routes are skipped. **Use suggested free models** selects the first available preference per agent and leaves backups automatic. Keeping all rows on **Automatic** lets the primary adapt when a model disappears.
+
+With the free filter off, **Use suggested models** fills six roles with available matches and leaves the Skills Agent unchanged. This mode can incur provider charges.
+
+- **Automatic** follows the server preferences below. A selected primary overrides those preferences. A selected fallback limits failover to that one model. **Automatic fallback** off keeps JobNavigator on the primary. FCC can still apply its own routing rules.
+- **Max review attempts** defaults to two and accepts one through five. The reviewer counts each request, including corrections and fallback calls, separately for the resume and letter. A successful review ends the attempts. A failed review still requires attention.
+- **Restore defaults** then **Save changes** clears your overrides. If a provider is offline, you can clear saved choices and change the review limit. New selections must be available in FCC.
+
+#### Server preferences with the free filter off
+
+| Agent | Preferred routes, in order | Environment override |
+| --- | --- | --- |
+| JD analyzer | Gemini Flash Lite, Cerebras GPT-OSS, Groq GPT-OSS | `FCC_MODEL_ANALYZE` |
+| Keyword extraction within JD analysis | Groq Llama, Groq GPT-OSS 20B or 120B, Ollama Qwen | `FCC_MODEL_KEYWORDS` |
+| Resume writer | NVIDIA Nemotron, TokenRouter Kimi, Groq Qwen | `FCC_MODEL_WRITE` |
+| ATS optimizer | ZenMux DeepSeek, Groq GPT-OSS | `FCC_MODEL_OPTIMIZE` |
+| Humanizer | NaraRoute Kimi, TokenRouter Kimi, Groq Qwen, NVIDIA Nemotron | `FCC_MODEL_HUMANIZE` |
+| Resume and letter reviewer | OrcaRouter DeepSeek, Cerebras GPT-OSS, Groq GPT-OSS | `FCC_MODEL_VERIFY` |
+| Cover letter writer | TokenRouter Kimi, NVIDIA Nemotron, xKiro Qwen, Groq Qwen | `FCC_MODEL_LETTER` |
+
+The Skills Agent uses the posting, the current resume and model suggestions to build **Skills in this draft**. It can add skills absent from the upload. Both match scores use the same posting terms discovered during this run, so they can differ from the initial estimate in Jobs. Your source resume stays unchanged.
+
+Enter an exact discovered model ID for any override. A task override takes precedence over `FCC_MODEL`, which replaces the built-in task preferences. The client then tries advertised entries from `FCC_FALLBACK_MODELS`, a comma-separated list. Its default order is OpenRouter Free, Kilo Auto Free, Groq GPT-OSS 120B, then Ollama Qwen 2.5 3B and Qwen 3.5 4B. Set it to an empty value to disable that extra list. FCC can also perform its own provider fallback. The progress screen shows the successful route requested by JobNavigator.
+
+**Privacy and checks.** FCC can forward job text, resume content and generated drafts to external providers. Check provider privacy and billing settings before using a real resume. New uploads are parsed by local Ollama. Use **Prepare application** in job details for local preparation. The resume reviewer checks wording, repetition and job relevance. JobNavigator does not verify generated resume claims against your upload. Check skills, duties and achievements yourself before approval. Cover letters have a separate sentence review. Approval exports the files and opens the application workspace. Submission stays on the employer site.
+
+**Accepted** and **declined** count proposed resume edits. JobNavigator keeps the current text when a suggestion repeats an existing line, loses a keyword, lowers the score or fails a wording or format check. **Reverted** counts earlier changes undone by the reviewer. A failed cover letter leaves the completed resume available.
+
+Each stage saves its result in MongoDB. Temporary failures retry twice. A rate-limited model cools down before reuse. After fixing a configuration or model issue, choose **Retry** to resume the saved step. Use **Continue without letter** if letter preparation fails and you only need the resume.
+
+### Local preparation
+
 1. Open a posting in **Jobs**, pick a resume or **My profile**, and choose **Prepare application**. Reopen work in **Applications → Application Autopilot**. You can pause preparation, retry a failed step or cancel a package.
-2. If the posting is incomplete, supply its full text when prompted. The writer creates an illustrative resume using the posting, your exact role titles and project names. A separate reviewer compares it with your selected source. Open **Illustrative resume and comparison** to inspect the example and decisions. For an older review, choose **Compare with an illustrative resume** to run these steps.
-3. If prompted, select skills you have used and confirm the sentence, or choose **Skip suggestions and continue**. The worker prepares a letter from the resulting draft unless the posting asks applicants to omit one. If letter generation keeps failing, you can continue without it. Review **Supported keyword coverage**, **Original match**, **Draft match**, **Resume quality**, changes, previews and the employer link. Use **Adjust resume wording** to revise the summary or restore original wording. Resume changes regenerate the letter. Saving answers alone keeps the documents.
+2. If the posting is incomplete, supply its full text when prompted. The writer drafts an example for the role. A separate reviewer proposes wording and skills for your draft. Open **Illustrative resume and comparison** to inspect the example and decisions.
+3. The worker prepares a letter unless the posting asks applicants to omit one. If letter generation fails, you can continue without it. Review **Draft keyword coverage**, **Original match**, **Draft match** and the document previews. Under **Edit skills, summary and bullets**, uncheck unwanted skills, correct the summary and edit or clear individual bullets. Select **Update resume** to refresh the preview and letter. Removing a skill from the skills list leaves mentions elsewhere in the resume, so check the other sections too.
 4. Complete any missing answers. The app looks for screening questions in the posting and can suggest contact details and verbatim experience examples. It leaves personal decisions to you. Check the actual form for additional questions.
 5. Select PDF or DOCX and whether to include the letter. **Approve and export** saves the package in Applications. The worker checks source and posting changes before attaching files. Replacing a resume keeps earlier files attached until the new package is approved.
 6. Download the files and finish on the employer site. Supported Greenhouse and Lever pages offer contact autofill. You attach the files, enter remaining answers and submit. For a missing receipt, choose **I submitted but have no confirmation**. Check your email or the employer account before attempting again. Record **Applied** only after confirmation.
 
 ### How the comparison works
 
-The writer and reviewer use separate requests to the configured local Ollama model. The worker assigns a distinct ID to each role, even for repeated titles. The example stays in the private application run. Its hypothetical accomplishments never count toward scores, answers, the letter or exported documents. The reviewer can expand an abbreviation in the same source field or restore a tool explicitly listed in an upload. A focused second pass is available for missed tools in recognized skill lists. After that, you can confirm additional skills yourself.
+The writer and reviewer use separate requests to the configured local Ollama model. Each role has its own ID, even for repeated titles. The example stays in the application run. The reviewer can apply relevant wording and skills directly to the draft without pausing for individual confirmation. Check the resulting draft for accuracy.
 
-Coverage counts each distinct required or core keyword group supported in the draft by your base or a confirmed addition. One alternative satisfies its group. Preferred groups and eligibility checks appear separately. **Draft match** weights skills, work, projects and other sections. For example, six of eight supported groups give 75% coverage even if the weighted match exceeds 80%. Seven of eight give 87.5%. You can finish below the target.
+**Draft keyword coverage** counts required and core keyword groups mentioned in the current draft. One alternative satisfies its group. Preferred groups and eligibility checks appear separately. **Draft match** weights skills, work, projects and other sections. A high score does not verify experience. You can finish below the target.
 
 The worker checks the posting and selected source again between steps. Changes invalidate the comparison and approval. If the writer is unavailable, new runs can use the earlier optimizer. If the comparison fails, review the retained draft manually or choose **Retry resume comparison**. Existing runs need no migration.
 
 See the [application architecture](APPLICATION_AUTOPILOT_PROPOSAL.md) and [comparison design](RESUME_COMPARISON_PROPOSAL.md) for checkpoints, recovery and integration limits.
 
-### Add skills omitted from the upload
+### Add more keywords during review
 
-In an open review, choose **Add experience missing from your resume**. Select up to eight terms you have used. **Summary and skills** keeps the statement separate from your employment history. Choose a specific job or project to add a bullet there instead. Each choice also adds new technical skills to the draft.
+In **Add job keywords to a section**, select up to eight terms. Choose **Summary and skills** or a specific job or project for a new bullet.
 
-Choose **Generate sentence**. Notes and resume quotes are optional. The preview can offer a matching example bullet for that specific role, fresh wording or an editable template. It shows projected coverage and weighted match. Edit the sentence as needed and choose **Confirm and add to draft**. The app recalculates the match, refreshes the letter and returns to review. **Undo last addition** removes the most recent group. If you skipped suggestions, use **Choose other skills manually** to revisit them. The base resume and original match remain unchanged.
-
-The 80% target is an internal estimate. The application does not assume which tools you used from a general description of your work. For example, a reference to web services leaves the choice of REST or SOAP to you.
+Choose **Generate sentence**. Notes are optional. Edit the proposed sentence and choose **Add to draft**. The app recalculates the match, refreshes the letter and returns to review. **Undo last addition** removes the most recent group. The base resume and original match stay unchanged.
 
 ## Individual document workflow
 
@@ -65,9 +129,9 @@ The percentage uses the same calculation as Autopilot before editing. Ollama rea
 
 Open **Jobs → Tailor resume**, choose an uploaded resume or a completed profile, and select **Start Autopilot**. You can also start from a draft in the editor. Apply any pending bullet edits first. Autopilot uses the draft shown in the preview.
 
-Ollama suggests changes to the summary, experience and projects. JobNavigator organizes relevant skills, checks the wording against your starting draft, and scores each proposed replacement. Changes appear in the same tab without asking for proof or individual approvals. The 80% target is JobNavigator’s internal match estimate. Employer scoring can differ.
+Ollama suggests changes to the summary, experience and projects. JobNavigator adds relevant skills from the posting, checks readability and scores each proposed replacement. Changes appear in the same tab without asking for proof or individual approvals. The 80% target is JobNavigator’s internal match estimate. Employer scoring can differ.
 
-If Autopilot runs out of direct keyword edits below the target, it asks Ollama to review the remaining wording and the resume watcher's suggestions. It also tries this review after two unsuccessful attempts on the same section. A wording fix can keep the same score if it clears a flagged issue and retains the original details. The log shows which fixes were saved and why other suggestions were skipped. Missing software names in the posting alone cannot establish that you used those tools.
+If Autopilot runs out of direct keyword edits below the target, it asks Ollama to review the remaining wording and the resume watcher's suggestions. It also tries this review after two unsuccessful attempts on the same section. A wording fix can keep the same score if it clears a flagged issue and keeps the draft’s keyword coverage. The log shows which fixes were saved and why other suggestions were skipped. Review suggested tools and wording before approval.
 
 The run stops at the target, when it has exhausted available edits and reviews, after three consecutive rounds without improvement, or after 15 rounds. Use **Pause** and **Resume Autopilot** to suspend and continue, or **Stop Autopilot** to keep the best saved draft and edit it yourself. **Restore best version** replaces subsequent manual edits with the saved result.
 
@@ -100,5 +164,5 @@ Discover filters → scrape session → local JobSpy search → listing metadata
 - The React form sends the chosen location to the API as a source-native search string. It uses an offline GeoNames snapshot of the United States, Canada and India, including provinces, states and territories and the populated places in the cities15000 dataset. The free dataset is attributed to [GeoNames](https://www.geonames.org/) and used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Source files were [cities15000.zip](https://download.geonames.org/export/dump/cities15000.zip) and [admin1CodesASCII.txt](https://download.geonames.org/export/dump/admin1CodesASCII.txt).
 - The API owns authenticated scrape sessions, deduplication and progress. It starts the local Python worker for searches and saved-posting retries. For LinkedIn, the worker checks each public listing for a `JobPosting` description or visible job-description markup. It uses the numeric job identifier on LinkedIn's public host and spaces detail requests. A `429` pauses both LinkedIn searches and description retries for the period in `Retry-After`, or five minutes when LinkedIn supplies no time. Saved postings display the retry time and can accept a pasted description during the cooldown. An existing complete description takes priority over a retry.
 - A missing, blocked or closed description stays explicit in the saved record. The paste fallback also updates description-derived requirements and skills. Both paths feed the same tailoring and ATS workflow.
-- The document pipeline derives concrete skills and role technologies from the uploaded resume. During review the browser keeps a draft of accepted suggestions and edits. The approved canonical snapshot is the source for export and for cover letters based on a reviewed resume. Cover-letter company references are resolved from the saved job and approved experience after generation.
+- The resume draft can include suggestions from the posting and AI models alongside the uploaded resume’s skills and technologies. During review the browser keeps a draft of accepted suggestions and edits. The approved canonical snapshot is the source for export and for cover letters based on a reviewed resume. Cover-letter company references are resolved from the saved job and approved experience after generation.
 - Assisted autofill uses a separate Chromium window on the computer running the API. It supports compatible hosted Greenhouse and Lever forms and pauses network requests while you review the filled fields. The browser session is temporary and the saved draft remains in Applications. If the form is unsupported or requires verification, use **Open posting** and complete it in your browser. Record the outcome manually.

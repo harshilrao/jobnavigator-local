@@ -4,6 +4,7 @@ import { containsJobKeyword, findJobKeywords, jobMatchVersion, normalizeResumeEd
 import { currentDerivedFields } from '../jobs/job-description';
 import type { JobView } from '../jobs/job.service';
 import { jobRankingBase } from '../resumes/tailor/resumeTailor.service';
+import { editable } from '../resumes/tailor/improveMatch';
 import { composeApplicationLetter } from '../resumes/tailor/coverLetterGenerate.service';
 import { GeneratedDocument } from '../resumes/resume.model';
 import { approveGeneratedDocument, buildHtml, exportGeneratedDocument, getCoverLetterTemplate,
@@ -11,7 +12,7 @@ import { approveGeneratedDocument, buildHtml, exportGeneratedDocument, getCoverL
 import { validateResume } from '../resumes/resumeValidation';
 import { ApplicationError, applicationDestination } from './application.service';
 import type { RunRecord, RunWork } from './run.model';
-import { suggestedTerms, supportedInDraft } from './run.coverage';
+import { suggestedTerms, supportedInDraft, termsFor } from './run.coverage';
 
 function digest(data: unknown) {
   return createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -92,17 +93,33 @@ export function packageDigest(run: RunRecord, work: RunWork, format: string, inc
 }
 
 function validate(work: RunWork) {
-  const { critical } = validateResume(work.draft, work.optimizer.baseline);
+  const { critical } = validateResume(work.draft);
   if (critical.length) throw new ApplicationError(critical.join(' '), 400);
 }
 
-export function editResume(work: RunWork, useOriginal: boolean, summary: string) {
+export function editResume(work: RunWork, useOriginal: boolean, summary: string,
+  { removeSkills = [], wording = [] }: { removeSkills?: number[]; wording?: { id: string; text: string }[] } = {}) {
   const switching = useOriginal !== work.useOriginal;
-  if (!switching && summary === (work.draft.basics.summary ?? '')) return false;
+  const editing = !!(removeSkills.length || wording.length);
+  if (!switching && !editing && summary === (work.draft.basics.summary ?? '')) return false;
+  if (switching && editing) throw new ApplicationError('Save your edits before switching drafts.', 400);
   if (switching && work.additions?.length) throw new ApplicationError('Undo your keyword additions before switching drafts.', 400);
   const next = structuredClone(switching ? (useOriginal ? work.optimizer.baseline : work.best) : work.draft);
-  // An applicant can supply details beyond the upload. Automatic edits still use the original fact checks.
   if (!switching) next.basics.summary = summary;
+  if (editing) {
+    const fields = editable(next);
+    for (const { id, text } of wording) {
+      const field = fields.get(id);
+      if (!field || id === 'summary') throw new ApplicationError('Refresh the draft before editing that field.', 409);
+      field.set(text);
+      fields.delete(id);
+    }
+    for (const entry of [...next.experience, ...next.projects]) {
+      entry.highlights = entry.highlights.filter(line => line.trim());
+    }
+    const removed = new Set(removeSkills);
+    next.skills = next.skills.filter((_, index) => !removed.has(index));
+  }
   work.useOriginal = useOriginal;
   if (digest(work.draft) === digest(next)) return false;
   work.draft = next;
@@ -136,12 +153,20 @@ export async function previewResume(ownerId: string, work: RunWork) {
     templateName: template.name, html: buildHtml(template, work.draft) };
 }
 
-export async function prepareLetter(ownerId: string, jobId: string, work: RunWork) {
+export async function prepareLetter(ownerId: string, jobId: string, work: RunWork, signal: AbortSignal) {
   validate(work);
   const supported = supportedInDraft(work, work.draft, work.additions ?? []);
-  const excluded = [...(work.comparison?.skipped ?? []), ...suggestedTerms(work)].filter(term => !supported(term));
+  const candidates = work.agents ? termsFor(work) : [...(work.comparison?.skipped ?? []), ...suggestedTerms(work)];
+  const excluded = candidates.filter(term => !supported(term));
   const { template, canonicalCoverLetter, htmlPreview } =
-    await composeApplicationLetter(ownerId, jobId, work.sourceId, work.draft, excluded);
+    await composeApplicationLetter(ownerId, jobId, work.sourceId, work.draft, excluded, work.agents && {
+      signal, freeOnly: work.agents.integrated,
+      onFallback: reason => { (work.agents!.fallbacks ??= {}).letter = reason; },
+      onChecked: (model, check) => {
+        work.agents!.models.letter = model;
+        work.agents!.letterCheck = check;
+      },
+    });
   work.letter = { id: new Types.ObjectId().toString(), templateId: template._id.toString(),
     templateName: template.name, html: htmlPreview, content: canonicalCoverLetter };
 }

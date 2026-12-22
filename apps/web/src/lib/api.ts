@@ -1,6 +1,7 @@
 import type { AutopilotAction, AutopilotEvent, AutopilotProgress, ResumeWatch } from '@jobnavigator/shared';
 import type { ResumeFactCorrection } from '@jobnavigator/shared';
 import type { MaintenanceAction, MaintenancePreview, MaintenanceResult } from '@jobnavigator/shared';
+import type { AiModelSettings, AiModelSettingsView } from '@jobnavigator/shared';
 import type { JobFilter, JobKeywordCoverage, MatchBreakdown, ResumeQuality, SourceCapabilityStatus } from '@jobnavigator/shared';
 
 export type { JobFilter, SourceCapabilityStatus } from '@jobnavigator/shared';
@@ -153,6 +154,25 @@ async function fetchJson<T>(path: string, init?: RequestInit, token?: string | n
 
 export function previewMaintenance() {
   return fetchJson<MaintenancePreview>('/api/settings/maintenance/preview');
+}
+
+const planPath = '/api/settings/chatgpt';
+export const getPlan = () => fetchJson<import('@jobnavigator/shared').PlanView>(planPath);
+export const getPlanModels = (id: string) =>
+  fetchJson<import('@jobnavigator/shared').PlanModel[]>(planPath + '/models?id=' + encodeURIComponent(id));
+export const startPlanSignIn = (id?: string) =>
+  fetchJson<{ url: string }>(planPath, { method: 'POST', body: JSON.stringify({ action: 'start', id }) });
+export const changePlan = (action: Exclude<import('@jobnavigator/shared').PlanAction, { action: 'start' }>) =>
+  fetchJson<import('@jobnavigator/shared').PlanView>(planPath, { method: 'POST', body: JSON.stringify(action) });
+
+export function getAiModelSettings() {
+  return fetchJson<AiModelSettingsView>('/api/settings/ai-models');
+}
+
+export function saveAiModelSettings(settings: AiModelSettings) {
+  return fetchJson<AiModelSettings>('/api/settings/ai-models', {
+    method: 'PUT', body: JSON.stringify(settings),
+  });
 }
 
 export function applyMaintenance(revision: string, actions: MaintenanceAction[]) {
@@ -741,8 +761,8 @@ export async function getProviders(): Promise<{ providers: AIProviderView[] }> {
 
 export async function getProviderHealth(
   providerId: AIProviderId,
-): Promise<AIProviderView> {
-  return fetchJson<AIProviderView>(
+): Promise<Omit<AIProviderView, 'id' | 'name' | 'enabled'>> {
+  return fetchJson<Omit<AIProviderView, 'id' | 'name' | 'enabled'>>(
     `/api/ai/health/${encodeURIComponent(providerId)}`,
     undefined,
     getAuthToken(),
@@ -1278,9 +1298,9 @@ export interface GmailApplicationStatus {
 
 export const getGmailApplicationStatus = () => fetchJson<GmailApplicationStatus>('/api/applications/gmail');
 const runPath = '/api/applications/runs';
-export const startApplicationRun = (jobId: string, resumeId: string) =>
+export const startApplicationRun = (jobId: string, resumeId: string, fcc?: true) =>
   fetchJson<import('@jobnavigator/shared').ApplicationRunView>(runPath, {
-    method: 'POST', body: JSON.stringify({ jobId, resumeId }),
+    method: 'POST', body: JSON.stringify({ jobId, resumeId, fcc }),
   });
 export const listApplicationRuns = () => fetchJson<import('@jobnavigator/shared').ApplicationRunSummary[]>(runPath);
 export const getApplicationRun = (id: string) =>

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { jobMatchVersion } from '@jobnavigator/shared';
+import { agentModelFor, defaultAiModelSettings, jobMatchVersion, type AiModelSettings } from '@jobnavigator/shared';
 import { z } from 'zod';
 import { getEnv } from '../../config/env';
-import { callLLMWithJson } from './llm/llmClient';
+import { callLLMWithJson, type LLMMessage } from './llm/llmClient';
+import { fccClient, FccError } from './fccClient';
 
 export type AIProviderId = 'ollama' | 'fcc-proxy';
 
@@ -162,151 +163,43 @@ export class OllamaProvider implements AIProvider {
 export class FccProxyProvider implements AIProvider {
   readonly id: AIProviderId = 'fcc-proxy';
   readonly name = 'Free Claude Code proxy';
-  private readonly baseUrl: string;
-  private readonly model: string;
-  private readonly enabled: boolean;
+  private readonly client = fccClient();
 
-  constructor() {
-    const env = getEnv();
-    this.enabled = env.FCC_PROXY_ENABLED === true;
-    this.baseUrl = env.FCC_BASE_URL?.replace(/\/$/, '') ?? 'http://127.0.0.1:8082/v1';
-    this.model = env.FCC_BASE_URL ? 'fcc-proxy-model' : '';
+  constructor(private readonly settings: AiModelSettings = defaultAiModelSettings()) {}
+
+  get modelName() {
+    return agentModelFor(this.settings, 'keywords').primary ?? this.client.candidates('keywords', this.settings.freeOnly)[0];
   }
 
-  get modelName(): string {
-    return this.model;
-  }
-
-  async healthCheck(): Promise<{ reachable: boolean; latencyMs?: number; error?: string }> {
-    if (!this.enabled) {
-      return { reachable: false, error: 'FCC proxy disabled by default' };
-    }
+  async healthCheck() {
     const start = Date.now();
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(`${this.baseUrl}/models`, { signal: controller.signal });
-      clearTimeout(timeout);
-      return {
-        reachable: res.ok,
-        latencyMs: Date.now() - start,
-        ...(res.ok ? {} : { error: `HTTP ${res.status}` }),
-      };
-    } catch (err) {
-      return { reachable: false, latencyMs: Date.now() - start, error: String(err) };
+      await this.client.models(undefined, true);
+      return { reachable: true, latencyMs: Date.now() - start };
+    } catch (error) {
+      return { reachable: false, error: error instanceof FccError ? error.message : 'Cannot reach FCC.' };
     }
   }
 
-  async listModels(): Promise<string[]> {
-    if (!this.enabled) return [];
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(`${this.baseUrl}/models`, { signal: controller.signal });
-      clearTimeout(timeout);
-      if (!res.ok) return [];
-      const data = await res.json();
-      return (data.data ?? []).map((m: { id?: string }) => m.id).filter(Boolean);
-    } catch {
-      return [];
-    }
+  listModels() {
+    return this.client.models().catch(() => []);
   }
 
-  async structuredChat<T>(
-    messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
-    schema: z.ZodSchema<T>,
-    options?: { temperature?: number; maxTokens?: number }
-  ): Promise<T> {
-    if (!this.enabled) {
-      throw new Error('FCC proxy is disabled. Enable FCC_PROXY_ENABLED=true to use it.');
-    }
-    const lastUser = messages[messages.length - 1]?.content ?? '';
-    const systemMsg = messages.find((m) => m.role === 'system')?.content ?? '';
-
-    const payload: Record<string, unknown> = {
-      model: this.model,
-      messages: [
-        { role: 'system', content: systemMsg },
-        { role: 'user', content: lastUser },
-      ],
-      response_format: { type: 'json_object' },
-      ...(options?.temperature !== undefined && { temperature: options.temperature }),
-      ...(options?.maxTokens !== undefined && { max_tokens: options.maxTokens }),
-    };
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 300000);
-    try {
-      const res = await fetch(`${this.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) {
-        throw new Error(`FCC proxy returned HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      const content = data.choices?.[0]?.message?.content ?? '';
-      return this.parseAndRepair(content, schema);
-    } catch (err) {
-      clearTimeout(timeout);
-      throw err;
-    }
+  async structuredChat<T>(messages: LLMMessage[], schema: z.ZodSchema<T>, options?: { temperature?: number; maxTokens?: number }) {
+    return (await this.client.json('keywords', messages, schema, { ...options, settings: this.settings })).value;
   }
 
-  private async parseAndRepair<T>(content: string, schema: z.ZodSchema<T>): Promise<T> {
-    try {
-      return schema.parse(JSON.parse(content));
-    } catch (parseErr) {
-      // Bounded repair via direct fetch to avoid infinite recursion
-      const repairPrompt = `Re-emit valid JSON only matching the schema:
-${content.slice(0, 2000)}`;
-
-      const payload: Record<string, unknown> = {
-        model: this.model,
-        messages: [
-          { role: 'system', content: 'Return only valid JSON matching the schema. No prose.' },
-          { role: 'user', content: repairPrompt },
-        ],
-        response_format: { type: 'json_object' },
-      };
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 180000);
-      try {
-        const res = await fetch(`${this.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
-        if (!res.ok) {
-          throw new Error(`FCC proxy repair returned HTTP ${res.status}`);
-        }
-        const data = await res.json();
-        const repairContent = data.choices?.[0]?.message?.content ?? '';
-        return schema.parse(JSON.parse(repairContent));
-      } catch (repairErr) {
-        clearTimeout(timeout);
-        throw parseErr;
-      }
-    }
-  }
-
-  capabilityInfo(): { structuredOutput: boolean; jsonMode: boolean } {
+  capabilityInfo() {
     return { structuredOutput: true, jsonMode: true };
   }
 }
 
-export function createProvider(id: AIProviderId): AIProvider {
+export function createProvider(id: AIProviderId, settings?: AiModelSettings): AIProvider {
   switch (id) {
     case 'ollama':
       return new OllamaProvider();
     case 'fcc-proxy':
-      return new FccProxyProvider();
+      return new FccProxyProvider(settings);
     default:
       throw new Error(`Unknown AI provider: ${id}`);
   }

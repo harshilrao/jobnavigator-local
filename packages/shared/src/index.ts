@@ -132,6 +132,7 @@ export {
   responsibilityTerms,
   containsJobKeyword,
   keywordEvidenceIn,
+  postingSkillLists,
   postingSections,
   jobKeywordSpellings,
   findJobKeywords,
@@ -146,4 +147,6 @@ export * from './summaryWatch';
 export * from './resumeMatch';
 export * from './resumeAutopilot';
 export * from './applicationRun';
+export * from './chatgpt';
+export * from './aiModelSettings';
 export * from './maintenance';

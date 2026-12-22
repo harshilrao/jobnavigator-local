@@ -1,23 +1,41 @@
 import { Types } from 'mongoose';
+import { getEnv } from '../../config/env';
 import {
-  ApplicationRunActionSchema, KeywordSuggestionSchema, StartApplicationRunSchema, matchTarget, resumeMatch, resumeQuality,
+  ApplicationRunActionSchema, KeywordSuggestionSchema, StartApplicationRunSchema, groupResumeSkills, matchTarget, resumeQuality,
+  scanAutoResume, resumeContributionKey, type CanonicalResume, type DraftMetrics, type MatchBreakdown,
   type ApplicationRunView, type ApplicationRunSummary, type ApplicationView,
 } from '@jobnavigator/shared';
 import { getJob, type JobView } from '../jobs/job.service';
 import { resumeChanges } from '../resumes/tailor/resumeChanges';
+import { editable } from '../resumes/tailor/improveMatch';
+import { fieldLabel } from '../resumes/autopilot/activity';
 import { validateResume } from '../resumes/resumeValidation';
 import { applicationFormUrl } from './application-form';
 import { Application } from './application.model';
 import { ApplicationError, applicationDestination, destinationKey, getApplicationWorkspace } from './application.service';
-import { ApplicationRun, type RunRecord } from './run.model';
+import { ApplicationRun, type RunRecord, type RunWork } from './run.model';
 import { editResume, loadInputs, normalizeReviewEducation, packageDigest, preparedAnswers, previewResume } from './run.package';
 import { keywordTargets, suggestKeywords, undoKeywords, withKeywords } from './run.keywords';
-import { baseSupport, eligibilityChecks, keywordCoverage, suggestedTerms } from './run.coverage';
+import { draftMatch, eligibilityChecks, keywordCoverage, suggestedTerms } from './run.coverage';
 
 function summary(run: RunRecord): ApplicationRunSummary {
   const { title, company, resumeId, assisted, destination, revision, step, status, message } = run;
   return { id: run._id.toString(), jobId: run.jobId.toString(), title, company, resumeId, assisted,
-    destination, revision, step, status, message, updatedAt: run.updatedAt.toISOString() };
+    destination, revision, step, status, message, fcc: run.fcc, updatedAt: run.updatedAt.toISOString() };
+}
+
+function metrics(work: RunWork, resume: CanonicalResume, match: MatchBreakdown): DraftMetrics {
+  const terms = match.keywords.filter(group => group.category !== 'preferred');
+  const warnings = scanAutoResume(resume, work.optimizer.progress.terms);
+  const lines = [...resume.experience, ...resume.projects].flatMap(entry => entry.highlights)
+    .map(resumeContributionKey).filter(Boolean);
+  return {
+    coverage: keywordCoverage(work, resume).percent,
+    relevance: terms.length ? Math.round(100 * terms.filter(group => group.applied).length / terms.length) : null,
+    duplicates: lines.length - new Set(lines).size,
+    wording: warnings.filter(issue => issue.level === 'review').length,
+    formatting: warnings.filter(issue => issue.level === 'error').length,
+  };
 }
 
 function view(run: RunRecord): ApplicationRunView {
@@ -29,17 +47,21 @@ function view(run: RunRecord): ApplicationRunView {
   const { optimizer, draft, resume, letter, approval } = work;
   result.sourceName = work.sourceName;
   result.original = work.original;
-  result.tailored = resumeMatch(draft, optimizer.description, optimizer.progress.terms);
+  result.tailored = draftMatch(work);
   result.quality = resumeQuality(draft);
   result.coverage = keywordCoverage(work);
   result.eligibility = eligibilityChecks(optimizer.description);
   result.optimizerMessage = optimizer.progress.message;
-  if (work.comparison) {
+  result.agents = work.agents;
+  if (work.agents) {
+    if (work.agents.models.keywords) result.skillGroups = groupResumeSkills(draft.skills);
+    result.optimizerMessage = undefined;
+  } else if (work.comparison) {
     const { fallback } = work.comparison;
     result.optimizerMessage = fallback === 'writer' ? 'Reference writer unavailable. Review the draft and add skills manually.'
       : fallback === 'reviewer' ? 'Comparison unavailable. The reference was kept separate. You can add skills manually.'
       : fallback === 'revision' ? 'The focused revision was unavailable. Kept the first comparison.'
-      : run.status === 'review' && run.step === 'review' ? 'Comparison complete. Review your draft and any confirmed additions before export.'
+      : run.status === 'review' && run.step === 'review' ? 'Comparison complete. Check all skills and statements before export.'
       : undefined;
   } else if (work.additions?.length || result.tailored.score !== optimizer.progress.score) {
     const score = result.tailored.score;
@@ -48,15 +70,20 @@ function view(run: RunRecord): ApplicationRunView {
       : 'Draft updated. ' + (matchTarget - score) + ' percentage points below the ' + matchTarget + '% target.';
   }
   if (run.status === 'review' && resume) {
+    result.metrics = { original: metrics(work, optimizer.baseline, work.original),
+      draft: metrics(work, draft, result.tailored) };
     result.review = {
       resumeHtml: resume.html, letterHtml: letter?.html, questions: work.questions, additional: work.additional,
+      skills: draft.skills.map(skill => skill.name),
+      wording: [...editable(draft)].filter(([id]) => id !== 'summary')
+        .map(([id, field]) => ({ id, text: field.text, label: fieldLabel(id) })),
       summary: draft.basics.summary ?? '', contact: { name: draft.basics.name, email: draft.basics.email, phone: draft.basics.phone },
       useOriginal: work.useOriginal,
       keywordTargets: keywordTargets(draft),
       comparison: work.comparison, suggestedTerms: suggestedTerms(work),
       additions: work.additions?.map(({ terms, target, sentence, confirmedAt, revision }) =>
         ({ terms, target, sentence, confirmedAt, revision })),
-      changes: resumeChanges(optimizer.baseline, draft), warnings: validateResume(draft, optimizer.baseline).warnings,
+      changes: resumeChanges(optimizer.baseline, draft), warnings: validateResume(draft).warnings,
     };
   }
   if (run.status === 'ready' && approval && resume) {
@@ -111,12 +138,18 @@ export async function getApplicationRun(ownerId: string, id: string) {
 export async function startApplicationRun(ownerId: string, input: unknown) {
   const parsed = StartApplicationRunSchema.safeParse(input);
   if (!parsed.success) throw new ApplicationError('Select a posting and base resume.', 400);
-  const { jobId, resumeId } = parsed.data;
+  const { jobId, resumeId, fcc } = parsed.data;
+  if (fcc && !getEnv().FCC_PROXY_ENABLED) {
+    throw new ApplicationError('Set FCC_PROXY_ENABLED=true in .env.local and restart the API and worker to use FCC Autopilot.', 400);
+  }
   const job = await getJob(ownerId, jobId);
   if (!job) throw new ApplicationError('Job not found.', 404);
   const target = runTarget(job);
   const find = () => ApplicationRun.findOne({ ownerId, active: true, $or: [{ jobId }, { target: target.target }] }).lean();
   const reopen = (run: RunRecord) => {
+    if (!!run.fcc !== !!fcc && run.status !== 'ready') {
+      throw new ApplicationError('This posting already has a package in progress. Open Applications to finish or cancel it before switching between FCC and local preparation.', 409);
+    }
     if (run.resumeId !== resumeId && run.status !== 'ready') {
       throw new ApplicationError('Another resume is in progress for this posting. Open Applications to finish or cancel it first.', 409);
     }
@@ -131,7 +164,7 @@ export async function startApplicationRun(ownerId: string, input: unknown) {
     if (hasOutcome(application) || job.isClosed) return reopen(current);
     const available = documents.some(doc => doc.id === current.work?.resume?.id) &&
       (!current.work?.approval?.includeLetter || documents.some(doc => doc.id === current.work?.letter?.id));
-    if (current.resumeId === resumeId && available && current.work?.inputHash === (await loadInputs(ownerId, job, resumeId)).inputHash) {
+    if (!!current.fcc === !!fcc && current.resumeId === resumeId && available && current.work?.inputHash === (await loadInputs(ownerId, job, resumeId)).inputHash) {
       return reopen(current);
     }
     // Leave the previous approved files attached until the replacement is reviewed.
@@ -140,7 +173,7 @@ export async function startApplicationRun(ownerId: string, input: unknown) {
   await checkApplication(ownerId, job);
   const message = 'Queued for the local application worker.';
   try {
-    const created = await ApplicationRun.create({ ownerId, jobId, resumeId, ...target, message, events: [{ at: new Date(), message }] });
+    const created = await ApplicationRun.create({ ownerId, jobId, resumeId, fcc, ...target, message, events: [{ at: new Date(), message }] });
     return view(created.toObject());
   } catch (error) {
     if ((error as { code?: number }).code !== 11000) throw error;
@@ -164,6 +197,11 @@ export async function previewApplicationKeywords(ownerId: string, id: string, in
 // commit after its lease is reclaimed, even if its model request finishes successfully.
 export async function checkpoint(run: RunRecord, changes: Partial<RunRecord>, message: string, worker = false) {
   const { work, ...fields } = changes;
+  if (work?.agents && fields.step === 'letter') {
+    delete work.agents.models.letter;
+    delete work.agents.letterCheck;
+    if (work.agents.fallbacks) delete work.agents.fallbacks.letter;
+  }
   const clearWork = 'work' in changes && !work;
   const saved = await ApplicationRun.findOneAndUpdate({
     ownerId: run.ownerId, _id: run._id, revision: run.revision, status: run.status,
@@ -208,14 +246,13 @@ export async function controlApplicationRun(ownerId: string, id: string, input: 
       work.comparison.skipped = suggestedTerms(work);
       return save({ work, status: 'running', step: 'letter' }, 'Skipped the remaining suggestions. Preparing your package.');
     }
-    if (work.comparison && !work.comparison.fallback) throw stale();
+    if (work.agents || (work.comparison && !work.comparison.fallback)) throw stale();
     const job = await getJob(ownerId, run.jobId.toString());
     if (!job) throw new ApplicationError('This posting was removed.', 409);
     const inputs = await loadInputs(ownerId, job, run.resumeId);
     if (inputs.inputHash !== work.inputHash) {
       return save({ work: undefined, status: 'running', step: 'check' }, 'Posting or source changed. Preparing a new review.');
     }
-    work.supportedTerms ??= baseSupport(work, inputs.base.originalText);
     work.comparison = { passes: [], skipped: work.comparison?.skipped ?? [] };
     delete work.focus;
     delete work.letter;
@@ -236,11 +273,25 @@ export async function controlApplicationRun(ownerId: string, id: string, input: 
     delete work.letter;
     delete work.approval;
     await previewResume(ownerId, work);
-    const message = action.action === 'addKeywords' ? 'Added your confirmed skills.' : 'Undid the last keyword addition.';
+    const message = action.action === 'addKeywords' ? 'Added your selected skills.' : 'Undid the last keyword addition.';
     return save({ work, status: 'running', step: 'letter' }, message + ' Updating the application package.');
   }
+  if (action.action === 'regenerate') {
+    if (!work.agents || run.step !== 'review') throw stale();
+    if (work.additions?.some(item => action.section === 'skills' || item.target.startsWith(action.section))) {
+      throw new ApplicationError('Undo manual keyword additions to this section before regenerating it.', 400);
+    }
+    if (action.section !== 'skills' && ![...editable(work.draft).keys()].some(id => id.startsWith(action.section))) {
+      throw new ApplicationError('There are no entries to rewrite in this section.', 400);
+    }
+    // Keep the reviewed snapshot intact until the replacement is ready.
+    work.regenerate = action.section;
+    delete work.approval;
+    return save({ work, status: 'running', step: action.section === 'skills' ? 'keywords' : 'write' },
+      'Regenerating ' + action.section + ' and refreshing the cover letter.');
+  }
   if (action.action === 'edit') {
-    if (editResume(work, action.useOriginal, action.summary)) {
+    if (editResume(work, action.useOriginal, action.summary, action)) {
       await previewResume(ownerId, work);
       return save({ work, status: 'running', step: 'letter' }, 'Resume updated. Preparing a new letter for this version.');
     }

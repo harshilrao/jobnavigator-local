@@ -4,7 +4,7 @@ import { LiveResumeWatcher, AutoResumeWatcher } from '../components/AutoResumeWa
 import { ResumeAutopilot } from '../components/ResumeAutopilot';
 import { AutopilotLog } from '../components/AutopilotLog';
 import { matchTarget, type AutopilotAction } from '@jobnavigator/shared';
-import { type ResumeWatch, type SummaryContext, reviewResumeFacts, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
+import { type ResumeWatch, type SummaryContext, findJobKeywords, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeSummary, resumeText, uniqueResumeSkills } from '@jobnavigator/shared';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getJob,
@@ -244,8 +244,6 @@ function ResumeStudio({ jobId }: { jobId: string }) {
       education: normalizeResumeEducation(education),
     };
   }, [state.draft]);
-  const corrections = useMemo(() => state.originalResume && reviewedResume
-    ? reviewResumeFacts(state.originalResume, reviewedResume).corrections : [], [state.originalResume, reviewedResume]);
   const postingKeywords = useMemo(() => findJobKeywords(job?.description ?? '', job?.derivedSkills ?? []), [job]);
   const reviewKeywords = useMemo(() => state.pilot?.progress.terms ?? [...new Set([
     ...postingKeywords, ...(state.stages?.keywordCoverage?.keywords.map(item => item.keyword) ?? []),
@@ -494,7 +492,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
     setState(prev => ({ ...prev, loading: true, error: null }));
 
     try {
-      const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume, corrections);
+      const approved = await approveGeneratedDocument(state.generatedDocId, reviewedResume);
       if (localStorage.getItem(pilotKey) === state.generatedDocId) localStorage.removeItem(pilotKey);
       const saved = 'basics' in approved.canonicalContent ? approved.canonicalContent : reviewedResume;
       setState(prev => ({
@@ -594,7 +592,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
           {reviewSection || state.activeTab !== 'changes'
             ? <button className={primary} disabled={state.loading} onClick={() => selectSection(null)}>Review &amp; finish</button>
             : <button className={primary} disabled={state.loading || (profileSource && !reviewedResume?.basics.name.trim())} onClick={handleApprove}>
-              {state.loading ? 'Saving…' : corrections.length ? 'Approve corrected resume' : 'Approve resume'}
+              {state.loading ? 'Saving…' : 'Approve resume'}
             </button>}
         </div>}
       </header>
@@ -675,7 +673,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
         {state.activeTab === 'revisions' && history}
         {starter && !pilotActive && state.draft && state.activeTab === 'changes' && <section className={panel + ' space-y-3'}>
           <h2 className="font-semibold">Job description draft</h2>
-          <p className={muted}>Add your details and select only skills you have used. The posting supplies the target role and career objective.</p>
+          <p className={muted}>The draft includes skills from the posting. Add your details and remove any skills you don’t want to include.</p>
           {!state.draft.basics.name.trim() && <p className="text-sm font-medium">Enter your name in Contact details to enable approval.</p>}
           <div className="flex flex-wrap gap-2">
             <button className={button} onClick={() => selectSection('contact')}>Contact details</button>
@@ -778,11 +776,7 @@ function ResumeStudio({ jobId }: { jobId: string }) {
               <ResumeKeywordGuide jdText={job?.description} keywords={reviewKeywords} draft={reviewedResume} education={job?.derivedEducation} />
             </details>
           </section>}
-          <p className={muted}>Check the details below before approving. Choose Edit to change any section.</p>
-          {!!corrections.length && <section className={panel}>
-            <h2 className="font-semibold">Source details you corrected</h2>
-            {corrections.map(change => <p className="break-words" key={change.field}>{change.field} · {change.before} → {change.after}</p>)}
-          </section>}
+          <p className={muted}>Review all skills and statements for accuracy before approving. Choose Edit to change any section.</p>
           {!!checks.length && <section className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
             <h2 className="font-semibold">{state.autoTailor ? 'Notes from generation' : 'Items to check'}</h2>
             <ul className="list-disc pl-5">{checks.map((warning, index) => <li key={index}>{warning}</li>)}</ul>

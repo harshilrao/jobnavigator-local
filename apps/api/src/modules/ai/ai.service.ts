@@ -7,6 +7,7 @@ import { reviewMatch } from './matchReport';
 import { jobRankingBase } from '../resumes/tailor/resumeTailor.service';
 import { postingMatch } from '../resumes/baseMatch';
 import { getEnv } from '../../config/env';
+import { getAiModelSettings } from '../settings/aiModelSettings';
 import {
   createProvider,
   type AIProvider,
@@ -55,7 +56,7 @@ export async function scoreJob(
   const jdChecksum = textChecksum(jdText);
 
   // Try cache first: same owner, job, resume, model, prompt version, same checksums.
-  const provider = createProvider(providerId);
+  const provider = createProvider(providerId, providerId === 'fcc-proxy' ? await getAiModelSettings(ownerId) : undefined);
   const modelName = provider.modelName;
 
   const cached = await MatchReport.findOne({

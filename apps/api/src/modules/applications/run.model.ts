@@ -1,5 +1,5 @@
 import mongoose, { Schema, type Types } from 'mongoose';
-import type { ApplicationRunStatus, ApplicationRunStep, CanonicalResume, KeywordAddition, MatchBreakdown, ResumeComparison } from '@jobnavigator/shared';
+import type { AgentReport, ApplicationRunStatus, ApplicationRunStep, CanonicalResume, KeywordAddition, MatchBreakdown, ResumeComparison } from '@jobnavigator/shared';
 import type { AutopilotRun } from '../resumes/autopilot/optimizer';
 import type { CanonicalCoverLetter } from '../resumes/resume.model';
 
@@ -11,6 +11,10 @@ interface Preview {
 }
 
 export interface RunWork {
+  agents?: AgentReport;
+  suggestions?: { id: string; text: string }[];
+  regenerate?: import('@jobnavigator/shared').DraftSection;
+  skillCategories?: { name: string; category: string }[];
   inputHash: string;
   scoreVersion: number;
   sourceId: string;
@@ -42,6 +46,7 @@ export interface RunRecord {
   target: string;
   destination?: string;
   assisted: boolean;
+  fcc?: boolean;
   active: boolean;
   revision: number;
   status: ApplicationRunStatus;
@@ -61,7 +66,7 @@ const schema = new Schema<RunRecord>({
   jobId: { type: Schema.Types.ObjectId, required: true },
   resumeId: { type: String, required: true },
   title: String, company: String, target: { type: String, required: true }, destination: String,
-  assisted: Boolean, active: { type: Boolean, default: true },
+  assisted: Boolean, fcc: Boolean, active: { type: Boolean, default: true },
   revision: { type: Number, default: 0 },
   step: { type: String, default: 'check' }, status: { type: String, default: 'running' },
   dueAt: { type: Date, default: Date.now }, retries: { type: Number, default: 0 },
