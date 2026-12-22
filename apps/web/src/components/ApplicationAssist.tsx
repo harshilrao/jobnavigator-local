@@ -6,9 +6,11 @@ const contactLabels = { fullName: 'Full name', email: 'Email', phone: 'Phone' };
 const contactFields = Object.keys(contactLabels) as Array<keyof ApplicationContact>;
 const button = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50 dark:border-slate-600';
 
-export function ApplicationAssist({ jobId, url, ready }: { jobId: string; url: string; ready: boolean }) {
+export function ApplicationAssist({ jobId, url, ready, resumeContact }: {
+  jobId: string; url: string; ready: boolean; resumeContact?: ApplicationContact;
+}) {
   const [session, setSession] = useState<ApplicationAssistView>();
-  const [profile, setProfile] = useState<ApplicationContact>();
+  const [profile, setProfile] = useState<ApplicationContact | undefined>(resumeContact);
   const [selected, setSelected] = useState<ApplicationContact>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -72,7 +74,7 @@ export function ApplicationAssist({ jobId, url, ready }: { jobId: string; url: s
         </>
       ) : ready ? (
         <>
-          <p className="text-sm text-slate-600 dark:text-slate-400">Choose contact details to fill on the employer form. Screening and eligibility answers are entered manually.</p>
+          <p className="text-sm text-slate-600 dark:text-slate-400">Choose contact details {profile && profile === resumeContact ? 'from the approved resume ' : ''}to fill on the employer form. Enter screening answers manually.</p>
           {!profile ? (
             <button type="button" className={button} disabled={busy} onClick={() => void run(async () => {
               const saved = await getApplicantProfile();
@@ -96,7 +98,9 @@ export function ApplicationAssist({ jobId, url, ready }: { jobId: string; url: s
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={button} disabled={busy || !Object.values(selected).some(Boolean)}
                   onClick={() => browserAction('start')}>Open and fill selected details</button>
-                <button type="button" className={button} disabled={busy} onClick={() => { setProfile(undefined); setSelected({}); }}>Reload contact details</button>
+                <button type="button" className={button} disabled={busy} onClick={() => { setProfile(undefined); setSelected({}); }}>
+                  {profile === resumeContact ? 'Use saved profile' : 'Reload contact details'}
+                </button>
               </div>
             </>
           )}

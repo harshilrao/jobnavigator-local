@@ -1,21 +1,11 @@
 import mongoose from 'mongoose';
-import { z } from 'zod';
-import { reviewResumeFacts, type ResumeFactCorrection, CanonicalResumeSchema, experienceHeading, findJobKeywords, groupResumeSkills, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
+import { type ResumeFactCorrection, experienceHeading, groupResumeSkills, normalizeResumeEducation, renderDocumentTemplate, resumeEntry, resumeExperienceEntry, resumeSummary, resumeText, type JobKeywordCoverage } from '@jobnavigator/shared';
 import { Resume, ResumeTemplate, CoverLetterTemplate, GeneratedDocument, type ResumeTemplateDoc, type CoverLetterTemplateDoc, type GeneratedDocumentDoc, type ResumeDoc, type CanonicalResume, type CanonicalCoverLetter, DEFAULT_RESUME_TEMPLATE, DEFAULT_COVER_LETTER_TEMPLATE, PROFESSIONAL_RESUME_TEMPLATE, TECHNICAL_RESUME_TEMPLATE, selectableResumeTemplates } from './resume.model';
-import { OriginalDocument } from '../documents/document.model';
 import { Job } from '../jobs/job.model';
-import { MatchReport } from '../ai/ai.model';
-import { getEnv } from '../../config/env';
-import { createProvider, type AIProvider, buildScoringMessages, sanitizeJDText, type MatchReportOutput } from '../ai/ai.provider';
-import { getBucket, readResumeSource } from '../documents/document.service';
-import { getSetting, getAccountIdFromOwner } from '../settings/settings.service';
-import { SETTING_KEYS } from '../settings/settings.model';
+import type { MatchReportOutput } from '../ai/ai.provider';
+import { getBucket } from '../documents/document.service';
 import { exportHtmlToPdf } from './pdfExport';
 import { ResumeIntegrityError, validateResume } from './resumeValidation';
-import { addTracerLinksToDocument } from './tracerLinks';
-import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, suggestSourceSummary } from './tailor/sourceResumeFacts';
-import { isGroundedRewrite, summaryInstructions } from './tailor/resumeRewritePolicy';
-import { resumeChanges } from './tailor/resumeChanges';
 
 /** View types for API responses */
 export interface ResumeTemplateView {
@@ -41,6 +31,8 @@ export interface CoverLetterTemplateView {
 }
 
 export interface GeneratedDocumentView {
+  hasAutopilot?: boolean;
+  autopilotLog?: GeneratedDocumentDoc['autopilotLog'];
   id: string;
   ownerId: string;
   jobId: string;
@@ -465,137 +457,6 @@ export function applyCanonicalResumeDefaults(resume: RawCanonicalResume): Canoni
   };
 }
 
-/** Extract canonical resume from original resume text using AI */
-async function extractCanonicalResume(
-  provider: AIProvider,
-  resumeText: string,
-): Promise<CanonicalResume> {
-  const systemPrompt = `You are an expert resume parser. Extract structured, factual information from the resume text.
-NEVER invent degrees, dates, companies, achievements, skills, or work authorizations.
-Copy full employer and school names exactly. Use one education entry per documented qualification and period. Put the school name only in institution. Use degree for the qualification and fieldOfStudy only for a specialization that is not already in the degree. Do not repeat the school or qualification in highlights.
-${resumeSkillExtractionInstructions}
-${resumeSectionInstructions}
-If information is not present in the resume text, omit the field or use empty arrays.
-Return ONLY valid JSON matching the CanonicalResume schema.
-
-Schema:
-{
-  "basics": { "name": "string", "headline": "string?", "email": "string?", "phone": "string?", "location": "string?", "linkedin": "string?", "github": "string?", "website": "string?", "summary": "string?" },
-  "skills": [{ "name": "string", "category": "string?", "level": "beginner|intermediate|advanced|expert?", "evidence": "string?" }],
-  "experience": [{ "company": "string", "title": "string", "location": "string?", "startDate": "string (ISO)", "endDate": "string? (ISO or 'present')", "current": "boolean", "description": "string", "highlights": "string[]", "technologies": "string[]" }],
-  "education": [{ "institution": "string", "degree": "string", "fieldOfStudy": "string?", "location": "string?", "startDate": "string?", "endDate": "string?", "gpa": "string?", "highlights": "string[]" }],
-  "projects": [{ "name": "string", "description": "string", "highlights": "string[]", "technologies": "string[]", "url": "string?" }],
-  "certifications": [{ "name": "string", "issuer": "string", "date": "string?", "url": "string?" }],
-  "awards": [{ "name": "string", "description": "string?", "issuer": "string", "date": "string?", "url": "string?" }],
-  "languages": [{ "language": "string", "proficiency": "native|fluent|conversational|basic?" }]
-}`;
-
-  const userPrompt = `RESUME TEXT:
----
-${resumeText}
----
-Extract the canonical resume JSON.`;
-
-  const messages = [
-    { role: 'system' as const, content: systemPrompt },
-    { role: 'user' as const, content: userPrompt },
-  ];
-
-  console.log('[API] Calling extractCanonicalResume (structuredChat)...');
-  const extractionSchema = CanonicalResumeSchema.extend({
-    experience: z.array(CanonicalResumeSchema.shape.experience.removeDefault().element.extend({
-      company: z.string().nullish().transform(value => value ?? ''),
-    })).default([]),
-  });
-  const result = await provider.structuredChat(messages, extractionSchema, { temperature: 0.1, maxTokens: 4000 });
-  console.log('[API] extractCanonicalResume complete');
-  const canonical = CanonicalResumeSchema.parse(applyCanonicalResumeDefaults(result));
-  if (canonical.experience.some(role => role.company.trim() && !sourcePhrasePattern(role.company).test(resumeText))) {
-    throw new Error('The extracted employer names do not match the uploaded resume. Try generating again.');
-  }
-  return sourceResumeFacts(canonical, resumeText);
-}
-
-/** Tailor canonical resume for a specific job using match report */
-async function tailorCanonicalResume(
-  provider: AIProvider,
-  canonicalResume: CanonicalResume,
-  jobDescription: string,
-  matchReport: MatchReportOutput,
-  originalText: string,
-  instructions?: string
-): Promise<{ canonicalResume: CanonicalResume; changes: TailoredResumeResponse['changes']; warnings: string[] }> {
-  const systemPrompt = `You are a career coach tailoring a resume for a specific job.
-You have a canonical resume (factual, extracted from the original) and a match report comparing it to the job description.
-${summaryInstructions}
-Your task: rephrase the summary and work experience to emphasize documented qualifications. Leave the skills section as supplied.
-NEVER invent facts, degrees, dates, companies, or achievements.
-Only rephrase, reorder, emphasize, or suggest additions that the user must verify.
-Return JSON with the tailored canonicalResume, a changes array explaining each edit, and warnings.`;
-
-  const userPrompt = `CANONICAL RESUME:
----
-${JSON.stringify(canonicalResume, null, 2)}
----
-
-JOB DESCRIPTION:
----
-${sanitizeJDText(jobDescription)}
----
-
-MATCH REPORT:
----
-Fit: ${matchReport.fitSummary}
-Required skills: ${JSON.stringify(matchReport.requiredSkills, null, 2)}
-Relevant keywords: ${matchReport.relevantKeywords.join(', ')}
-Cautions: ${matchReport.cautions.join('; ')}
-Suggested improvements: ${matchReport.suggestedImprovements.join('; ')}
----
-${instructions ? `USER INSTRUCTIONS: ${instructions}` : ''}
-
-Propose a tailored resume. For each change, include: section, field, original (if changed), proposed, reason, isNew (true for additions).`;
-
-  const { RawTailoredResumeResponseSchema, TailoredResumeResponseSchema } = await import('@jobnavigator/shared');
-  console.log('[API] Calling tailorCanonicalResume (structuredChat)...');
-  const rawResult = await provider.structuredChat(
-    [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    RawTailoredResumeResponseSchema,
-    { temperature: 0.2, maxTokens: 4000 }
-  );
-  console.log('[API] tailorCanonicalResume complete');
-  // Normalize: accept multiple field names that AI might return
-  const canonicalResumeInput = rawResult.canonicalResume ?? rawResult.tailoredResume ?? rawResult.tailoredCanonicalResume;
-  if (!canonicalResumeInput) throw new Error('The model did not return a tailored resume. Try again.');
-  // Apply defaults to nested fields
-  const canonicalResumeResult = applyCanonicalResumeDefaults(canonicalResumeInput);
-  if (!canonicalResumeResult.basics.name.trim()) throw new Error('The tailored resume is missing the candidate name. Try again.');
-  const keywords = findJobKeywords(jobDescription, [...matchReport.relevantKeywords, ...matchReport.requiredSkills.map(item => item.skill)]);
-  const grounded = (before: string | null | undefined, after: string | null | undefined, evidence: string[], field: 'entry' | 'summary' = 'entry') =>
-    after && isGroundedRewrite(before ?? '', after, keywords, evidence, originalText, field) ? after : before;
-  const experience = canonicalResume.experience.map(role => {
-    const edit = canonicalResumeResult.experience.find(item => item.company === role.company && item.title === role.title && item.startDate === role.startDate);
-    if (!edit) return role;
-    const evidence = [role.title, ...role.technologies];
-    return {
-      ...role, description: grounded(role.description, edit.description, evidence),
-      highlights: role.highlights.map((bullet, index) => grounded(bullet, edit.highlights[index], evidence) ?? bullet),
-    };
-  });
-  const summary = canonicalResumeResult.basics.summary?.trim() || canonicalResume.basics.summary
-    || suggestSourceSummary(canonicalResume, originalText);
-  const proposed = { ...canonicalResume, basics: { ...canonicalResume.basics, summary }, experience };
-  const changes = resumeChanges(canonicalResume, proposed);
-  const validation = validateResume(proposed, canonicalResume);
-  if (validation.critical.length) throw new ResumeIntegrityError(validation.critical);
-  const warnings = [...(rawResult.warnings ?? []), ...validation.warnings];
-  // Validate final result against strict schema
-  const validated = TailoredResumeResponseSchema.parse({ canonicalResume: proposed, changes, warnings });
-  return validated;
-}
-
 /** Build HTML from template and canonical data. */
 export function buildHtml(
   template: Pick<ResumeTemplateDoc, 'htmlTemplate' | 'cssTemplate'>,
@@ -937,176 +798,36 @@ async function exportCanonicalCoverLetterToDocx(letter: CanonicalCoverLetter, op
   return Packer.toBuffer(doc);
 }
 
-/** Main function: Tailor resume for a job */
-export async function tailorResume(
-  ownerId: string,
-  input: { originalResumeId: string; jobId: string; matchReportId?: string; templateId?: string; instructions?: string }
-): Promise<TailoredResumeResponse> {
-  console.log('[API] tailorResume start');
-  const env = getEnv();
-  const provider = createProvider(env.AI_PROVIDER as 'ollama' | 'fcc-proxy');
-
-  // Fetch original resume
-  console.log('[API] Fetching original resume...');
-  const originalDoc = await OriginalDocument.findOne({ _id: input.originalResumeId, ownerId, documentType: 'resume', deletedAt: { $exists: false } });
-  if (!originalDoc) throw new Error('Original resume not found');
-  const originalText = await readResumeSource(originalDoc);
-  if (!originalText.trim()) {
-    throw new Error('Resume text not extracted or incomplete');
-  }
-  console.log('[API] Original resume found, text length:', originalText.length);
-
-  // Fetch job
-  console.log('[API] Fetching job...');
-  const job = await Job.findOne({ _id: input.jobId, ownerId });
-  if (!job) throw new Error('Job not found');
-  if (!job.description || job.descriptionStatus === 'missing') {
-    throw new Error('Job description is missing');
-  }
-  console.log('[API] Job found:', job.title);
-
-  // Fetch match report if provided
-  let matchReport: MatchReportOutput | undefined;
-  if (input.matchReportId) {
-    console.log('[API] Fetching match report...');
-    const report = await MatchReport.findOne({ _id: input.matchReportId, ownerId });
-    if (report) matchReport = report.matchReport as MatchReportOutput;
-    console.log('[API] Match report found:', !!matchReport);
-  }
-
-  // If no match report, create a basic one from scoring
-  if (!matchReport) {
-    console.log('[API] No match report provided, scoring job...');
-    const scored = await provider.structuredChat(
-      buildScoringMessages(originalText, job.description),
-      (await import('../ai/ai.provider')).MatchReportSchema,
-      { temperature: 0.1 }
-    );
-    matchReport = scored;
-    console.log('[API] Job scored, matchScore:', matchReport.matchScore);
-  }
-
-  // Extract canonical resume from original
-  console.log('[API] Extracting canonical resume...');
-  const canonicalResume = await extractCanonicalResume(provider, originalText);
-  console.log('[API] Canonical resume extracted');
-
-  // Tailor it for the job
-  console.log('[API] Tailoring canonical resume...');
-  const { canonicalResume: tailoredResume, changes, warnings } = await tailorCanonicalResume(
-    provider,
-    canonicalResume,
-    job.description,
-    matchReport,
-    originalText,
-    input.instructions
-  );
-  console.log('[API] Resume tailored, changes:', changes.length);
-
-  // Get template
-  console.log('[API] Fetching template...');
-  let template: ResumeTemplateDoc;
-  if (input.templateId) {
-    const t = await getResumeTemplate(ownerId, input.templateId);
-    if (!t) throw new Error('Template not found');
-    template = t;
-  } else {
-    template = await getDefaultResumeTemplate(ownerId);
-  }
-  console.log('[API] Template found:', template.name);
-
-  // Build HTML preview
-  console.log('[API] Building HTML preview...');
-  const htmlPreview = buildHtml(template, tailoredResume);
-  console.log('[API] HTML preview built, length:', htmlPreview.length);
-
-  // Store as draft
-  console.log('[API] Storing generated document...');
-  const generated = await GeneratedDocument.create({
-    ownerId: new mongoose.Types.ObjectId(ownerId),
-    jobId: new mongoose.Types.ObjectId(input.jobId),
-    originalResumeId: new mongoose.Types.ObjectId(input.originalResumeId),
-    matchReportId: input.matchReportId ? new mongoose.Types.ObjectId(input.matchReportId) : undefined,
-    type: 'resume',
-    status: 'draft',
-    canonicalContent: canonicalResume,
-    sourceFacts: canonicalResume,
-    templateId: template._id,
-    templateName: template.name,
-  });
-  console.log('[API] Generated document stored:', generated._id);
-
-  console.log('[API] tailorResume complete');
-
-  // Auto-score after tailoring if enabled
-  let autoScore: MatchReportOutput | undefined;
-  try {
-    const autoScoreSetting = await getSetting(getAccountIdFromOwner(ownerId), SETTING_KEYS.TAILOR_AUTO_QUICK_SCORE);
-    if (autoScoreSetting !== 'off') {
-      console.log('[API] Auto-scoring tailored resume...', { setting: autoScoreSetting });
-      autoScore = await provider.structuredChat(
-        buildScoringMessages(
-          JSON.stringify(tailoredResume, null, 2),
-          job.description
-        ),
-        (await import('../ai/ai.provider')).MatchReportSchema,
-        { temperature: 0.1 }
-      );
-      console.log('[API] Auto-score complete:', autoScore.matchScore);
-    }
-  } catch (scoreErr) {
-    console.warn('[API] Auto-scoring failed:', scoreErr);
-    // Don't fail the tailoring if scoring fails
-  }
-
-  // Add tracer links
-  let tracerLinks: Record<string, string> = {};
-  try {
-    tracerLinks = await addTracerLinksToDocument(ownerId, {
-      jobId: input.jobId,
-      documentId: generated._id.toString(),
-    });
-  } catch (tracerErr) {
-    console.warn('[API] Tracer link generation failed:', tracerErr);
-  }
-
-  return {
-    canonicalResume: tailoredResume,
-    originalCanonicalResume: canonicalResume,
-    originalText,
-    htmlPreview,
-    changes,
-    warnings,
-    generatedDocumentId: generated._id.toString(),
-    autoScore,
-    tracerLinks,
-  };
-}
-
 /** Approve a draft and optionally save the resume content selected during review. */
 export async function approveGeneratedDocument(
   ownerId: string, documentId: string, canonicalResume?: CanonicalResume, confirmedCorrections: ResumeFactCorrection[] = [],
 ): Promise<GeneratedDocumentView | null> {
   let sourceFacts: CanonicalResume | undefined;
+  let autopilotLog: GeneratedDocumentDoc['autopilotLog'];
   if (canonicalResume) {
-    const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts');
+    const draft = await GeneratedDocument.findOne({ _id: documentId, ownerId, status: 'draft', type: 'resume' }).select('+sourceFacts +autopilot');
+    autopilotLog = draft?.autopilot?.progress.activity;
     canonicalResume = { ...canonicalResume, education: normalizeResumeEducation(canonicalResume.education) };
     if (draft?.sourceFacts) {
       sourceFacts = { ...draft.sourceFacts, education: normalizeResumeEducation(draft.sourceFacts.education) };
     }
-    const baseline = sourceFacts && reviewResumeFacts(sourceFacts, canonicalResume, confirmedCorrections).baseline;
-    const { critical } = validateResume(canonicalResume, baseline);
+    const { critical } = validateResume(canonicalResume);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const doc = await GeneratedDocument.findOneAndUpdate(
-    { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter' },
-    { $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}),
+    { _id: documentId, ownerId, status: 'draft', type: canonicalResume ? 'resume' : 'cover-letter',
+      'autopilot.progress.status': { $nin: ['running', 'paused'] } },
+    { $unset: { autopilot: 1 }, $set: { status: 'approved', ...(canonicalResume ? { canonicalContent: canonicalResume, confirmedCorrections } : {}),
+      ...(autopilotLog ? { autopilotLog } : {}),
       ...(sourceFacts ? { sourceFacts } : {}) } },
     { new: true },
   );
   if (doc) return mapGeneratedDocument(doc);
 
-  const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  const existing = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+autopilot');
+  if (existing?.autopilot && ['running', 'paused'].includes(existing.autopilot.progress.status)) {
+    throw new Error('Stop Autopilot before approving this draft.');
+  }
   if (existing?.status === 'draft' && existing.type === 'resume') {
     throw new Error('Review the tailored resume and submit the approved content before saving.');
   }
@@ -1137,13 +858,12 @@ export async function exportGeneratedDocument(
   documentId: string,
   options: DocumentPageOptions & { format: 'pdf' | 'docx' | 'html' }
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+sourceFacts +confirmedCorrections');
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
   if (!doc) throw new Error('Generated document not found');
   if (doc.status === 'draft') throw new Error('Document must be approved before export');
   if (doc.type === 'resume') {
     const resume = doc.canonicalContent as CanonicalResume;
-    const baseline = doc.sourceFacts && reviewResumeFacts(doc.sourceFacts, resume, doc.confirmedCorrections).baseline;
-    const { critical } = validateResume(resume, baseline);
+    const { critical } = validateResume(resume);
     if (critical.length) throw new ResumeIntegrityError(critical);
   }
   const pageOptions = doc.type === 'resume' && !options.margins
@@ -1199,13 +919,13 @@ export async function exportGeneratedDocument(
 export async function listGeneratedDocuments(ownerId: string, jobId?: string): Promise<GeneratedDocumentView[]> {
   const query: Record<string, unknown> = { ownerId };
   if (jobId) query.jobId = jobId;
-  const docs = await GeneratedDocument.find(query).sort({ createdAt: -1 });
+  const docs = await GeneratedDocument.find(query).select('+autopilot').sort({ createdAt: -1 });
   return docs.map(mapGeneratedDocument);
 }
 
 /** Get a single generated document */
 export async function getGeneratedDocument(ownerId: string, documentId: string): Promise<GeneratedDocumentView | null> {
-  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId });
+  const doc = await GeneratedDocument.findOne({ _id: documentId, ownerId }).select('+autopilotLog');
   return doc ? mapGeneratedDocument(doc) : null;
 }
 
@@ -1218,6 +938,8 @@ export async function deleteGeneratedDocument(ownerId: string, documentId: strin
 /** Map DB document to view */
 function mapGeneratedDocument(doc: GeneratedDocumentDoc): GeneratedDocumentView {
   return {
+    ...(doc.autopilot ? { hasAutopilot: true } : {}),
+    ...(doc.autopilotLog ? { autopilotLog: doc.autopilotLog } : {}),
     id: doc._id.toString(),
     ownerId: doc.ownerId.toString(),
     jobId: doc.jobId.toString(),
@@ -1251,6 +973,14 @@ export interface ResumeRevisionView {
   canonicalResume?: CanonicalResume;
 }
 
+// A manual draft starts with the original. Autopilot persists its best version in the generated document.
+export async function savedResumeContent(ownerId: string, resumeId: string) {
+  const doc = await GeneratedDocument.findOne({ ownerId, resumeId, type: 'resume',
+    $or: [{ status: { $in: ['approved', 'exported'] } }, { 'autopilot.progress.id': { $exists: true } }] })
+    .select('canonicalContent').sort({ updatedAt: -1 }).lean();
+  return doc?.canonicalContent as CanonicalResume | undefined;
+}
+
 /** Get revision history for a tailored resume (follows parentId chain) */
 export async function getResumeRevisions(ownerId: string, resumeId: string): Promise<ResumeRevisionView[]> {
   const revisions: ResumeRevisionView[] = [];
@@ -1263,10 +993,9 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
     const resume = await Resume.findOne({ _id: currentId, ownerId }).lean() as ResumeDoc | null;
     if (!resume) break;
 
-    const [job, approved] = await Promise.all([
+    const [job, saved] = await Promise.all([
       resume.jobId ? Job.findOne({ _id: resume.jobId, ownerId }).select('title').lean() : null,
-      GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
-        .select('canonicalContent').sort({ updatedAt: -1 }).lean(),
+      savedResumeContent(ownerId, currentId),
     ]);
 
     revisions.push({
@@ -1278,7 +1007,7 @@ export async function getResumeRevisions(ownerId: string, resumeId: string): Pro
       createdAt: resume.createdAt.toISOString(),
       isCurrent,
       changesCount: resume.suggestedBullets?.length,
-      canonicalResume: approved?.canonicalContent as CanonicalResume | undefined ?? resume.jsonData,
+      canonicalResume: saved ?? resume.jsonData,
     });
 
     currentId = resume.parentId?.toString();

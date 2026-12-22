@@ -8,7 +8,7 @@ export function resumeChanges(original: CanonicalResume, proposed: CanonicalResu
     if ((before ?? '') === (after ?? '')) return;
     changes.push({
       section, field, original: before, proposed: after ?? '', isNew: !before,
-      reason: section === 'skills' ? 'Prioritizes skills supported by your resume and relevant to the job.' : 'Highlights relevant experience from your resume.',
+      reason: section === 'skills' ? 'Groups skills by relevance to the posting for your review.' : 'Tailors the wording to the role.',
     });
   };
   compare('summary', 'summary', original.basics.summary, proposed.basics.summary);
@@ -17,9 +17,9 @@ export function resumeChanges(original: CanonicalResume, proposed: CanonicalResu
       const edit = proposed[section][index];
       if (!edit) return;
       compare(section, `${section}[${index}].description`, entry.description, edit.description);
-      entry.highlights.forEach((bullet, position) =>
-        compare(section, `${section}[${index}].highlights[${position}]`, bullet, edit.highlights[position]),
-      );
+      for (let position = 0; position < Math.max(entry.highlights.length, edit.highlights.length); position++) {
+        compare(section, `${section}[${index}].highlights[${position}]`, entry.highlights[position], edit.highlights[position]);
+      }
     });
   }
   original.education.forEach((entry, index) => entry.highlights.forEach((line, position) =>

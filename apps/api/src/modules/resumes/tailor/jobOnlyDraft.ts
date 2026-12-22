@@ -1,5 +1,6 @@
 import { containsJobKeyword, findJobKeywords, jobKeywordSpellings, scanAutoResume, type ResumeWatch } from '@jobnavigator/shared';
 import { z } from 'zod';
+import { draftSkills } from './draftSkills';
 import { callLLMWithJson, type LLMConfig } from '../../ai/llm/llmClient';
 import type { CanonicalResume } from '../resume.model';
 
@@ -12,7 +13,7 @@ const planSchema = z.object({
   })).max(20),
 });
 
-// Keep posting requirements outside the applicant's record until explicitly selected.
+// Populate a draft for the applicant to review without modifying their profile.
 export async function jobOnlyDraft(source: CanonicalResume, job: { jdText: string; jobTitle: string; jobId?: string },
   terms: string[], config: LLMConfig, progress: (message: string, watch?: ResumeWatch) => void, warnings: string[]) {
   const watch: ResumeWatch = { checked: ['Contact details'], findings: scanAutoResume(source, [], 'contact') };
@@ -39,7 +40,7 @@ export async function jobOnlyDraft(source: CanonicalResume, job: { jdText: strin
     goals.length ? 'Seeking ' + role + ' to ' + goals.join(' and ') + '.' : 'Targeting ' + role + '.',
     focus.length ? 'Areas of interest include ' + new Intl.ListFormat('en').format(focus) + '.' : '',
   ].filter(Boolean).join(' ');
-  const draft = { ...source, basics: { ...source.basics, headline: source.basics.headline || title, summary } };
+  const draft = { ...source, skills: draftSkills(skills, keywords, job.jdText), basics: { ...source.basics, headline: source.basics.headline || title, summary } };
   watch.checked.push('Job priorities', 'Professional summary');
   watch.excerpt = summary;
   watch.findings = scanAutoResume(draft, keywords);

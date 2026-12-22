@@ -7,7 +7,9 @@
   "main": "./dist/src/server.js",
   "types": "./dist/src/server.d.ts",
   "scripts": {
+    "db:review": "tsx scripts/review-database.ts",
     "dev": "tsx watch src/server.ts",
+    "worker": "tsx src/applicationWorker.ts",
     "start": "node dist/src/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --ext .ts",

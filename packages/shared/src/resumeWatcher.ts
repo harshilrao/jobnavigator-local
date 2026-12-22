@@ -108,8 +108,6 @@ export function scanAutoResume(draft: WatchResume, terms: string[], only?: Watch
       const missing = relevant.filter(term => !containsJobKeyword(text, term));
       if (relevant.length - missing.length < Math.min(3, relevant.length))
         add('summary', 'Connect a contribution to relevant terms such as ' + missing.slice(0, 3).join(', ') + '.');
-      const unsupported = terms.filter(term => containsJobKeyword(text, term, true) && !relevant.includes(term));
-      if (unsupported.length) add('summary', 'Terms used only in the summary — ' + unsupported.join(', ') + '.');
     }
   }
   return findings.sort((a, b) => Number(b.level === 'error') - Number(a.level === 'error'));

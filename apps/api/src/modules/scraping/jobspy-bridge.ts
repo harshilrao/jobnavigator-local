@@ -61,6 +61,7 @@ const workerOutputSchema = z.object({
     source: z.enum(JOBSPY_SOURCES),
     jobType: z.enum(['fulltime', 'parttime', 'contract', 'internship', 'temporary']).nullable().optional(),
     isRemote: z.boolean().nullable().optional(),
+    workArrangement: z.enum(['remote', 'hybrid', 'onsite']).nullable().optional(),
     emails: z.array(z.string()).nullable().optional(),
   })),
   hasMore: z.boolean(),
@@ -69,7 +70,7 @@ const workerOutputSchema = z.object({
   linkedinRetryAfterSeconds: z.number().int().positive().max(10_000_000_000).optional(),
   detail: z.object({
     description: z.string(),
-    descriptionStatus: z.enum(['complete', 'missing', 'blocked', 'closed']),
+    descriptionStatus: z.enum(['complete', 'partial', 'missing', 'blocked', 'closed']),
   }).optional(),
 });
 export type JobSpyWorkerOutput = z.infer<typeof workerOutputSchema>;

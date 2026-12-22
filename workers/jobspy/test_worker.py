@@ -4,14 +4,66 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from worker import fetch_linkedin_description, linkedin_description, linkedin_job_id, process_request, retry_after_seconds, scrape_source
+from worker import (
+    description_text, fetch_linkedin_description, hybrid_key, linkedin_description, linkedin_job_id,
+    normalize_job, process_request, retry_after_seconds, scrape_source,
+)
+
+
+class PostingTest(unittest.TestCase):
+    @patch("jobspy.indeed.create_session")
+    def test_indeed_preserves_the_posting_name_and_structured_description(self, session):
+        # Exercise the installed JobSpy parser and DataFrame conversion, without network requests.
+        raw = {
+            "key": "example", "title": "Salesforce Developer", "dateOnIndeed": 1700000000000,
+            "sourceEmployerName": "Example Inc.", "employer": {"name": "Example Group"},
+            "location": {"city": "Toronto", "admin1Code": "ON", "countryCode": "CA"},
+            "attributes": [{"key": hybrid_key}], "recruit": {"viewJobUrl": None},
+            "compensation": {"baseSalary": None, "currencyCode": None, "estimated": None},
+            "description": {"html": """
+                <p><strong>What you bring</strong></p>
+                <ul><li><p>3+ years of <b>Salesforce</b> development</p></li>
+                <li>Strong Apex, LWC &amp; SOQL skills</li></ul>
+                <p>Work Location: Remote</p>
+            """},
+        }
+        response = session.return_value.post.return_value
+        response.status_code = 200
+        response.json.return_value = {"data": {"jobSearch": {
+            "results": [{"job": raw}, {"job": {**raw, "key": "other", "sourceEmployerName": None}}],
+            "pageInfo": {"nextCursor": None},
+        }}}
+        jobs, _, error, _, _ = scrape_source("indeed", {"query": "salesforce", "country": "CAN"}, 2)
+        self.assertFalse(error)
+        self.assertEqual([job["company"] for job in jobs], ["Example Inc.", "Example Group"])
+        self.assertEqual(jobs[0]["description"],
+                         "What you bring\n• 3+ years of Salesforce development\n"
+                         "• Strong Apex, LWC & SOQL skills\nWork Location: Remote")
+        self.assertEqual(jobs[0]["descriptionStatus"], "complete")
+        self.assertEqual(jobs[0]["workArrangement"], "hybrid")
+
+    def test_description_preserves_plain_text_and_excludes_hidden_markup(self):
+        self.assertEqual(description_text("Skills: SQL\nPay: $100"), "Skills: SQL\nPay: $100")
+        self.assertEqual(description_text(
+            "<div>Build <b>Apex</b> classes<br>Design <i>Flows</i>.</div>"
+            "<style>ignore</style><!-- hidden --><script>ignore()</script>"),
+            "Build Apex classes\nDesign Flows.")
+
+    def test_marks_missing_and_truncated_descriptions(self):
+        for value, status in [("<div></div>", "missing"), ("Develop apps…", "partial"),
+                              ("Full details... Show more", "partial"), ("a" * 50001, "partial"),
+                              ("Develop apps.", "complete")]:
+            job = normalize_job({"job_url": "https://example.org/job", "title": "Developer",
+                                 "description": value}, "indeed")
+            self.assertEqual(job["descriptionStatus"], status)
+            self.assertLessEqual(len(job["description"]), 50000)
 
 
 class LinkedInDescriptionTest(unittest.TestCase):
     def test_parses_structured_and_visible_descriptions(self):
         structured = {"@graph": [{"@type": "JobPosting", "description": "<p>Build dashboards.</p><ul><li>TypeScript</li></ul>"}]}
         html = f'<script type="application/ld+json">{json.dumps(structured)}</script>'
-        self.assertEqual(linkedin_description(html), "Build dashboards.\nTypeScript")
+        self.assertEqual(linkedin_description(html), "Build dashboards.\n• TypeScript")
         self.assertEqual(linkedin_description('<div class="show-more-less-html__markup"><p>Maintain pipelines.</p></div>'), "Maintain pipelines.")
         self.assertEqual(linkedin_description("<h1>Sign in to view jobs</h1>"), "")
 

@@ -466,6 +466,91 @@ it('shows live checks only for Auto Tailor and routes final findings to the edit
   expect(api.tailorResumeAsync).toHaveBeenCalledTimes(1);
 });
 
+it('starts Autopilot from the current editor, follows the saved result and restores it after manual edits', async () => {
+  const original: api.CanonicalResume = {
+    basics: { name: 'Morgan', email: 'm@example.com', summary: 'Built dashboards.' },
+    experience: [], projects: [], skills: [{ name: 'SQL' }], education: [], certifications: [], languages: [],
+  };
+  const template = { id: 'layout', ownerId: 'owner', name: 'Standard', isDefault: true, isSystem: true,
+    createdAt: '', updatedAt: '', htmlTemplate: '<main>{{basics.summary}}</main>', cssTemplate: '' };
+  vi.spyOn(api, 'getJob').mockResolvedValue({ id: 'pilot', title: 'Developer', description: 'Required: SQL' } as api.JobView);
+  vi.spyOn(api, 'getDocuments').mockResolvedValue([{
+    id: 'file', ownerId: 'owner', originalFilename: 'resume.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    documentType: 'resume', textExtractionStatus: 'complete', size: 100, checksum: '', createdAt: '',
+  }]);
+  vi.spyOn(api, 'listResumeTemplates').mockResolvedValue([template]);
+  vi.spyOn(api, 'getResumeTemplate').mockResolvedValue(template);
+  vi.spyOn(api, 'tailorResumeAsync').mockResolvedValue({ runId: 'run', deduplicated: false });
+  vi.spyOn(api, 'getTailorResult').mockResolvedValue({ status: 'completed', runId: 'run', result: {
+    canonicalResume: original, originalCanonicalResume: original, htmlPreview: '', warnings: [], generatedDocumentId: 'pilot-doc', changes: [],
+  } });
+  const starting = { ...original, basics: { ...original.basics, summary: 'Built sales dashboards.' } };
+  const snapshot: api.AutopilotSnapshot = {
+    jobId: 'pilot', generatedDocumentId: 'pilot-doc', templateId: 'layout',
+    canonicalResume: starting, originalCanonicalResume: original,
+    progress: { id: 'run', status: 'running', score: 65, initialScore: 65, terms: ['SQL'], focus: ['SQL'],
+      section: 'summary', history: [], message: 'Optimizing your summary…',
+      activity: [{ at: new Date().toISOString(), kind: 'queued', message: 'Queued a rewrite.' }] },
+  };
+  const activity = [...snapshot.progress.activity!,
+    { at: new Date().toISOString(), kind: 'request' as const, round: 1, message: 'Looking for SQL in the summary.' }];
+  const finished: api.AutopilotSnapshot = {
+    ...snapshot, canonicalResume: { ...starting, basics: { ...starting.basics, summary: 'Built SQL sales dashboards.' } },
+    progress: { ...snapshot.progress, status: 'target', score: 82, message: 'Best draft saved.',
+      activity: [...activity,
+        { at: new Date().toISOString(), kind: 'accepted', round: 1, message: 'Summary · 65% → 82%.' },
+        { at: new Date().toISOString(), kind: 'scan', message: 'Final checks · 0 errors · 1 review suggestion.' },
+        { at: new Date().toISOString(), kind: 'finished', message: 'Final match 82% · Target met.' }],
+      history: [{ section: 'summary', score: 82, edits: 1 }] },
+  };
+  let polls = 0;
+  const pilot = vi.spyOn(api, 'resumeAutopilot').mockImplementation(async (_id, command) => {
+    if (!command && !polls++) return { ...snapshot, progress: { ...snapshot.progress, activity } };
+    if (!command) return finished;
+    if (command.action === 'pause') return { ...snapshot, progress: { ...snapshot.progress, status: 'paused' } };
+    return snapshot;
+  });
+  const view = <MemoryRouter initialEntries={['/jobs/pilot/tailor?resume=file']}>
+    <Routes><Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} /></Routes>
+  </MemoryRouter>;
+  const mounted = render(view);
+  const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+  await click('Open resume editor');
+  const summary = await screen.findByLabelText('Professional summary');
+  fireEvent.change(summary, { target: { value: starting.basics.summary } });
+  await click('Start Autopilot');
+  await screen.findByText('Optimizing your summary…');
+  expect(pilot).toHaveBeenCalledWith('pilot-doc', expect.objectContaining({
+    action: 'start', draft: expect.objectContaining({ basics: expect.objectContaining({ summary: starting.basics.summary }) }),
+  }));
+  expect(screen.getByLabelText('Edit section').hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Review & finish' }).hasAttribute('disabled')).toBe(true);
+  await click('Pause');
+  await click('Resume Autopilot');
+  await screen.findByText(/Waiting for Ollama/, {}, { timeout: 2500 });
+  expect(screen.getByText('Looking for SQL in the summary.')).toBeTruthy();
+  await screen.findByText('Best draft saved.', {}, { timeout: 3500 });
+  expect(screen.queryByText(/Waiting for Ollama/)).toBeNull();
+  expect(screen.getByText(/No automatic edits are running/)).toBeTruthy();
+  expect(screen.getByText('Summary · 65% → 82%.')).toBeTruthy();
+  await click('Show all (5)');
+  expect(screen.getByText('Queued a rewrite.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Download log' })).toBeTruthy();
+  expect(screen.getByTitle('Live resume preview').getAttribute('srcdoc')).toContain('SQL');
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('82');
+  fireEvent.change(screen.getByLabelText('Professional summary'), { target: { value: 'Temporary manual change.' } });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await click('Restore best version');
+  expect(screen.getByDisplayValue('Built SQL sales dashboards.')).toBeTruthy();
+  mounted.unmount();
+  render(view);
+  await click('Reopen Autopilot draft');
+  expect(await screen.findByDisplayValue('Built SQL sales dashboards.')).toBeTruthy();
+  expect(screen.getByText('Final match 82% · Target met.')).toBeTruthy();
+  expect(api.tailorResumeAsync).toHaveBeenCalledTimes(1);
+  localStorage.removeItem(['resume-autopilot', api.getCurrentUser()?.id, 'pilot'].join(':'));
+}, 10000);
+
 it('starts with no uploads and lets the applicant confirm skills and add the first role', async () => {
   const draft: api.CanonicalResume = {
     basics: { name: '', summary: 'Targeting the designer role.' }, experience: [], projects: [],

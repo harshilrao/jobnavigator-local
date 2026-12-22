@@ -227,10 +227,16 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
   const replies: unknown[] = [];
   const prompts: string[] = [];
   let nextModelStatus = 200;
+  let holdModel: Promise<void> | undefined;
   const model = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     prompts.push(Buffer.concat(chunks).toString());
+    if (holdModel) {
+      await holdModel;
+      res.end(JSON.stringify({ message: { content: '{"edits":[]}' } }));
+      return;
+    }
     res.statusCode = nextModelStatus;
     nextModelStatus = 200;
     res.setHeader('Content-Type', 'application/json');
@@ -271,6 +277,86 @@ describe.runIf(Boolean(process.env.MONGODB_URI))('Resume generation API', () => 
     }
     throw new Error('Resume job did not finish');
   }
+
+  it('runs Autopilot on a saved job, protects active drafts and resumes from the best saved content', async () => {
+    const job = await request('/api/jobs', { title: 'Web Developer', description: 'Required: HTML, Quality assurance' });
+    const { job: { id: jobId } } = await job.json();
+    const bullet = 'Built HTML storefronts and tested checkout changes.';
+    const replacement = 'Built HTML storefronts and performed quality assurance on checkout changes.';
+    const source = {
+      ...sampleResume, basics: { ...sampleResume.basics, summary: 'Developer building storefronts with HTML.' },
+      skills: [{ name: 'HTML', category: 'Web' }], projects: [],
+      experience: [{ ...sampleResume.experience[0], technologies: [], highlights: [bullet] }],
+    };
+    const base = await Resume.create({ ownerId, name: 'Autopilot test', template: 'Standard', jsonData: source });
+    const input = { baseResumeId: base.id, jobId, autopilot: true };
+    expect((await request('/api/resumes/tailor/async', { ...input, editorOnly: true })).status).toBe(400);
+    let release!: () => void;
+    holdModel = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const launch = await request('/api/resumes/tailor/async', input);
+      expect(launch.status).toBe(202);
+      const result = await poll((await launch.json()).runId);
+      expect(result.error).toBeUndefined();
+      const path = '/api/resumes/generated/' + result.result.generatedDocumentId;
+      const pilot = path + '/autopilot';
+      const get = async () => (await request(pilot)).json();
+      const { progress } = await get();
+      expect(progress.status).toBe('running');
+      await vi.waitFor(async () => expect((await get()).progress.activity.at(-1)).toMatchObject({
+        kind: 'request', message: expect.stringContaining('Quality assurance'),
+      }));
+      expect((await request(pilot, undefined, otherToken)).status).toBe(404);
+      const command = { runId: progress.id, action: 'pause' };
+      expect((await request(pilot, command, otherToken)).status).toBe(404);
+      expect((await request(pilot, { action: 'start', draft: source })).status).toBe(409);
+      expect((await request(pilot, command)).status).toBe(200);
+      expect((await get()).progress.status).toBe('paused');
+      expect((await request(path + '/approve', { canonicalResume: source })).status).toBe(409);
+      expect((await request(pilot, { ...command, action: 'resume' })).status).toBe(200);
+      expect((await request(pilot, { ...command, action: 'stop' })).status).toBe(200);
+      expect((await get()).progress.status).toBe('stopped');
+      const stopped = (await get()).progress.activity;
+      expect(stopped.map((entry: { kind: string }) => entry.kind)).toEqual(expect.arrayContaining(['paused', 'resumed']));
+      expect(stopped.at(-1).kind).toBe('stopped');
+      holdModel = undefined;
+      release();
+      replies.push({ bad: 'Do not include this raw response' }, { edits: [{ id: 'experience0.0', text: replacement }] });
+      const current = { ...source, basics: { ...source.basics, location: 'Hamilton, ON' } };
+      const started = await request(pilot, { action: 'start', draft: current });
+      expect(started.status).toBe(200);
+      expect((await request(pilot, command)).status).toBe(404);
+      await vi.waitFor(async () => expect((await get()).progress.status).not.toBe('running'), { timeout: 4000 });
+      const final = await get();
+      expect(final.progress.status).toBe('target');
+      expect(final.progress.activity.at(-1).kind).toBe('finished');
+      expect(final.progress.activity).toContainEqual(expect.objectContaining({ kind: 'retry' }));
+      expect(JSON.stringify(final.progress.activity)).not.toContain('Do not include this raw response');
+      expect(final.progress.score).toBeGreaterThanOrEqual(80);
+      expect(final.originalCanonicalResume.experience[0].highlights).toEqual([bullet]);
+      expect(final.canonicalResume.basics.location).toBe('Hamilton, ON');
+      expect(final.canonicalResume.experience[0].highlights).toEqual([replacement]);
+      expect((await Resume.findById(base.id))?.jsonData).toEqual(source);
+      const stored = await GeneratedDocument.findById(result.result.generatedDocumentId);
+      expect(stored?.status).toBe('draft');
+      expect(stored?.canonicalContent).toEqual(final.canonicalResume);
+      expect(stored?.autopilot).toBeUndefined();
+      const list = await (await request('/api/resumes/generated?jobId=' + jobId)).json();
+      expect(list[0].hasAutopilot).toBe(true);
+      expect(list[0]).not.toHaveProperty('autopilot');
+      const { revisions } = await (await request('/api/resumes/revisions/' + final.resumeId)).json();
+      expect(revisions[0].canonicalResume).toEqual(final.canonicalResume);
+      expect((await request(path + '/approve', { canonicalResume: final.canonicalResume,
+        confirmedCorrections: [{ field: 'basics.location', before: source.basics.location, after: 'Hamilton, ON' }] })).status).toBe(200);
+      expect((await request(pilot, { action: 'start', draft: current })).status).toBe(404);
+      expect((await (await request(path)).json()).autopilotLog).toEqual(final.progress.activity);
+      expect((await request(path, undefined, otherToken)).status).toBe(404);
+    } finally {
+      holdModel = undefined;
+      release();
+      replies.length = 0;
+    }
+  }, 12000);
 
   it('opens the source for editing, reuses the parse across jobs and invalidates it after replacing the file', async () => {
     const upload = async (line: string) => {

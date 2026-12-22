@@ -1,9 +1,11 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
+import { JobFilterSchema } from '@jobnavigator/shared';
 import { requireAuth } from '../auth/auth.middleware';
 import {
   listJobs,
   getJob,
+  getJobMatch,
   updateJobDescription,
   refreshLinkedInJobDescription,
   addJob,
@@ -134,6 +136,35 @@ jobsRouter.get('/', requireAuth, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+const objectId = z.string().regex(/^[a-f0-9]{24}$/i);
+// A first-time ranking can extract and cache the selected upload with local Ollama.
+jobsRouter.post('/rank', requireAuth, validateBody(z.object({
+  filter: JobFilterSchema,
+  resumeId: z.union([objectId, z.literal('persona')]).optional(),
+  sessionId: objectId.optional(),
+  onlyMatches: z.boolean().optional(),
+})), async (req, res, next) => {
+  try {
+    const { filter, ...ranking } = req.body;
+    const ownerId = (req as { user?: { id: string } }).user!.id;
+    res.json(await listJobs(ownerId, filter, ranking));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Return the ranking evidence only for the posting the user opened.
+jobsRouter.post('/:id/match', requireAuth, validateBody(z.object({
+  resumeId: z.union([objectId, z.literal('persona')]),
+})), async (req, res, next) => {
+  try {
+    const ownerId = (req as { user?: { id: string } }).user!.id;
+    const result = await getJobMatch(ownerId, req.params.id, req.body.resumeId);
+    if (!result) res.status(404).json({ error: 'not_found', message: 'Job not found' });
+    else res.json(result);
+  } catch (err) { next(err); }
 });
 
 // GET /api/jobs/:id — detail

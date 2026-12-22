@@ -53,7 +53,7 @@ export function validateResume(value: unknown, source?: CanonicalResume, options
     }
   }
   resume.education.forEach((entry, index) => {
-    if (!entry.institution.trim()) warnings.push(`Verify the institution for education entry ${index + 1} against the original resume.`);
+    if (!entry.institution.trim()) warnings.push(`Enter the institution for education entry ${index + 1}.`);
   });
   const validDate = /^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$/;
   resume.experience.forEach((entry, index) => {

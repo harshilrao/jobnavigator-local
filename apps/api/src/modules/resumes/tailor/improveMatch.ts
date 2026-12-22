@@ -3,7 +3,6 @@ import {
   containsJobKeyword, matchTarget, resumeMatch, scanAutoResume, unfinishedWording, resumeContributionKey,
 } from '@jobnavigator/shared';
 import type { CanonicalResume } from '../resume.model';
-import { preservesResumeClaims } from './resumeRewritePolicy';
 
 export const matchEdits = z.object({
   edits: z.array(z.object({ id: z.string(), text: z.string().trim().min(1).max(1600) })).max(6),
@@ -17,7 +16,7 @@ type Request = {
   fields: { id: string; text: string; context: string }[];
 };
 
-function editable(draft: CanonicalResume) {
+export function editable(draft: CanonicalResume) {
   const fields = new Map<string, { text: string; context: string; set: (text: string) => void }>();
   fields.set('summary', { text: draft.basics.summary ?? '', context: draft.basics.headline ?? '',
     set: text => { draft.basics.summary = text; } });
@@ -57,7 +56,6 @@ export async function improveMatch(draft: CanonicalResume, description: string, 
       const field = fields.get(id);
       if (!field || changed.has(id) || seen.has(resumeContributionKey(text)) || unfinishedWording.test(text)
         || /[\r\n<>]/.test(text) || (id === 'summary' && text.split(/\s+/).length > 65)
-        || !preservesResumeClaims(field.text, '', text)
         || terms.some(term => containsJobKeyword(field.text, term) && !containsJobKeyword(text, term))) continue;
       // A weak suggestion must not cost the other entries their improvements.
       const before = scanAutoResume(candidate, terms);

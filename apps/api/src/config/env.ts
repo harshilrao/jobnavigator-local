@@ -10,7 +10,17 @@ const envSchema = z.object({
   OLLAMA_MODEL: z.string().default('qwen2.5:3b'),
   AI_PROVIDER: z.enum(['ollama', 'fcc-proxy']).default('ollama'),
   FCC_PROXY_ENABLED: z.string().default('false').transform((val) => val === 'true'),
-  FCC_BASE_URL: z.string().url().optional(),
+  FCC_BASE_URL: z.string().url().default('http://127.0.0.1:8082/v1'),
+  FCC_API_KEY: z.string().trim().optional(),
+  FCC_MODEL: z.string().trim().optional(),
+  FCC_MODEL_ANALYZE: z.string().trim().optional(),
+  FCC_MODEL_KEYWORDS: z.string().trim().optional(),
+  FCC_MODEL_WRITE: z.string().trim().optional(),
+  FCC_MODEL_OPTIMIZE: z.string().trim().optional(),
+  FCC_MODEL_HUMANIZE: z.string().trim().optional(),
+  FCC_MODEL_VERIFY: z.string().trim().optional(),
+  FCC_MODEL_LETTER: z.string().trim().optional(),
+  FCC_FALLBACK_MODELS: z.string().optional(),
   UPLOAD_MAX_BYTES: z.coerce.number().default(10485760),
 });
 

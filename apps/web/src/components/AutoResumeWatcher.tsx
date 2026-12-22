@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { matchTarget, resumeMatch, scanAutoResume, type SummaryContext, type ResumeWatch, type WatchSection } from '@jobnavigator/shared';
+import { matchTarget, resumeMatch, resumeQuality, scanAutoResume, type SummaryContext, type ResumeWatch, type WatchSection } from '@jobnavigator/shared';
+import { ResumeQualityDetails } from './ResumeQualityDetails';
 import type { CanonicalResume } from '../lib/api';
 import { resumeReviewSections } from './resumeReviewSections';
 
@@ -28,6 +29,7 @@ export function AutoResumeWatcher({ draft, terms, edit, context, description = '
   const [run, setRun] = useState(0);
   const findings = useMemo(() => scanAutoResume(draft, terms, undefined, undefined, context), [draft, terms, context, run]);
   const { score, parts, missing } = useMemo(() => resumeMatch(draft, description, terms), [draft, description, terms]);
+  const quality = useMemo(() => resumeQuality(draft), [draft]);
   const errors = findings.filter(item => item.level === 'error').length;
   return <section aria-label="Resume watcher" className={panel}>
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -55,6 +57,7 @@ export function AutoResumeWatcher({ draft, terms, edit, context, description = '
       {missing.length ? 'Review experience and projects for ' + missing.slice(0, 3).join(' · ') + '. Include only work you did.'
         : 'Open the score breakdown to review remaining gaps.'}
     </p>}
+    <div className="text-sm"><ResumeQualityDetails quality={quality} showGaps={!open} /></div>
     {open && <div className="mt-3 space-y-3">
       <p className={muted} role="status">Scan {run} complete. Results update as you edit.</p>
       <ul className="space-y-2">

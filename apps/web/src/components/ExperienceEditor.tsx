@@ -11,6 +11,7 @@ export const blankRole = (): Role => ({
 });
 
 type Props = {
+  initialField?: string;
   allowRoleChanges?: boolean;
   resume: CanonicalResume;
   keywordAction: Ref<(term: string) => void>;
@@ -25,10 +26,12 @@ const control = 'mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 tex
 const button = 'rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50';
 const heading = (role: Role) => Object.values(experienceHeading(role.title, role.company)).filter(Boolean).join(', ');
 
-export function ExperienceEditor({ allowRoleChanges, keywordAction, resume, documentId, keywords, jdText, disabled, onChange }: Props) {
-  const [index, setIndex] = useState(allowRoleChanges ? resume.experience.length - 1 : 0);
-  const [position, setPosition] = useState(-1);
-  const [text, setText] = useState('');
+export function ExperienceEditor({ initialField, allowRoleChanges, keywordAction, resume, documentId, keywords, jdText, disabled, onChange }: Props) {
+  const target = /^experience(\d+)(?:\.(\d+))?$/.exec(initialField ?? '');
+  const [index, setIndex] = useState(target && resume.experience[Number(target[1])] ? Number(target[1])
+    : allowRoleChanges ? resume.experience.length - 1 : 0);
+  const [position, setPosition] = useState(target?.[2] === undefined ? -1 : Number(target[2]));
+  const [text, setText] = useState(resume.experience[index].highlights[position] ?? '');
   const [suggestion, setSuggestion] = useState<{ keyword?: string; notes: string }>();
   const selection = useKeywordSelection();
   const [busy, setBusy] = useState(false);
@@ -36,7 +39,7 @@ export function ExperienceEditor({ allowRoleChanges, keywordAction, resume, docu
   const request = useRef<AbortController>();
   useEffect(() => () => request.current?.abort(), []);
   const role = resume.experience[index];
-  const [expandNewRole] = useState(!role.company && !role.title);
+  const [expandNewRole] = useState((!role.company && !role.title) || (!!target && position < 0));
   const original = role.highlights[position] ?? '';
   const { coverage, otherTools } = useMemo(() => sectionKeywords(jdText ?? '', keywords, resume),
     [resume, keywords, jdText]);

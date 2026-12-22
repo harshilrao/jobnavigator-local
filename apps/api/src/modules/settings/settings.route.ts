@@ -1,11 +1,70 @@
 import { Router } from 'express';
+import { chatgptRouter } from '../ai/chatgpt/routes';
 import { z } from 'zod';
 import { getSetting, setSetting, deleteSetting, getSettings, getAllSettings, rememberTemplate } from './settings.service';
 import { SETTING_KEYS, SETTING_DEFAULTS, type SettingKey } from './settings.model';
-import { requireAuth } from '../auth/auth.middleware';
+import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
+import { aiModelSettingsSchema, maintenanceActions } from '@jobnavigator/shared';
+import { FccError } from '../ai/fccClient';
+import { aiModelSettingsView, saveAiModelSettings } from './aiModelSettings';
+import { applyMaintenance, previewMaintenance } from './maintenance';
 
 const router = Router();
 router.use(requireAuth);
+router.use('/chatgpt', chatgptRouter);
+
+router.get('/ai-models', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store').json(await aiModelSettingsView(req.user!.id));
+  } catch (error) { next(error); }
+});
+
+router.put('/ai-models', async (req: AuthenticatedRequest, res, next) => {
+  const parsed = aiModelSettingsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0].message });
+    return;
+  }
+  try {
+    if (!await saveAiModelSettings(req.user!.id, parsed.data)) {
+      res.status(409).json({ error: 'A selected model is no longer available. Refresh the list and choose another model.' });
+      return;
+    }
+    res.json(parsed.data);
+  } catch (error) {
+    if (error instanceof FccError) res.status(503).json({ error: error.message });
+    else next(error);
+  }
+});
+
+router.get('/maintenance/preview', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await previewMaintenance(req.user!.id));
+  } catch (error) { next(error); }
+});
+
+const maintenanceRequest = z.object({
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  actions: z.array(z.enum(maintenanceActions)).min(1).max(maintenanceActions.length),
+  confirmed: z.literal(true),
+}).strict();
+
+router.post('/maintenance/apply', async (req: AuthenticatedRequest, res, next) => {
+  const parsed = maintenanceRequest.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ message: 'Preview and confirm the selected maintenance actions.' });
+    return;
+  }
+  try {
+    const result = await applyMaintenance(req.user!.id, parsed.data.revision, parsed.data.actions);
+    if (!result) {
+      res.status(409).json({ message: 'Records have changed. Preview again before applying changes.' });
+      return;
+    }
+    res.json(result);
+  } catch (error) { next(error); }
+});
 
 /** Get a single setting */
 router.get('/:key', async (req, res) => {
@@ -49,6 +108,9 @@ router.post('/', async (req, res) => {
     return res.status(400).json({ error: parse.error.flatten() });
   }
   const { key, value } = parse.data;
+  if (key === SETTING_KEYS.AI_MODELS) {
+    return res.status(400).json({ error: 'Use the AI model settings endpoint.' });
+  }
   if (!Object.values(SETTING_KEYS).includes(key as SettingKey)) {
     return res.status(400).json({ error: 'Unknown setting key' });
   }

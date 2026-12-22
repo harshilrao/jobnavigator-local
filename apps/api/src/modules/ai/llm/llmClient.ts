@@ -111,9 +111,11 @@ export async function callLLM(
   messages: LLMMessage[],
   config: LLMConfig,
   options?: {
+    signal?: AbortSignal;
     temperature?: number;
     maxTokens?: number;
     jsonMode?: boolean;
+    ollamaFormat?: Record<string, unknown>;
     cachedPrefix?: string; // For Claude API prompt caching
   }
 ): Promise<LLMResponse> {
@@ -141,9 +143,11 @@ async function callProvider(
   providerConfig: LLMFeatureConfig,
   messages: LLMMessage[],
   options?: {
+    signal?: AbortSignal;
     temperature?: number;
     maxTokens?: number;
     jsonMode?: boolean;
+    ollamaFormat?: Record<string, unknown>;
     cachedPrefix?: string;
   }
 ): Promise<LLMResponse> {
@@ -169,7 +173,7 @@ async function callProvider(
 async function callOllama(
   config: LLMFeatureConfig,
   messages: LLMMessage[],
-  options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean }
+  options?: { temperature?: number; maxTokens?: number; jsonMode?: boolean; signal?: AbortSignal; ollamaFormat?: Record<string, unknown> }
 ): Promise<LLMResponse> {
   const baseUrl = config.baseUrl || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
   const url = `${baseUrl}/api/chat`;
@@ -185,7 +189,7 @@ async function callOllama(
   };
 
   if (options?.jsonMode) {
-    payload.format = 'json';
+    payload.format = options.ollamaFormat ?? 'json';
   }
 
   let response: Response;
@@ -194,7 +198,7 @@ async function callOllama(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(180_000),
+      signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(180_000)]) : AbortSignal.timeout(180_000),
     });
   } catch {
     throw new LLMError('Ollama did not respond. Check that it is running and that the configured URL and model are available.', 'ollama', config.model, true);
@@ -528,13 +532,16 @@ export async function callLLMWithJson<T>(
   messages: LLMMessage[],
   config: LLMConfig,
   options?: {
+    signal?: AbortSignal;
+    onRetry?: () => Promise<void>;
     temperature?: number;
     maxTokens?: number;
     cachedPrefix?: string;
     schema?: ZodType<T, ZodTypeDef, unknown>;
+    ollamaFormat?: Record<string, unknown>;
   },
 ): Promise<T> {
-  const { schema, ...requestOptions } = options ?? {};
+  const { schema, onRetry, ...requestOptions } = options ?? {};
   const parse = (reply: string): T => {
     const json = requireModelJson<T>(reply);
     if (!schema) return json;
@@ -546,6 +553,8 @@ export async function callLLMWithJson<T>(
   try {
     return parse(response.content);
   } catch {
+    options?.signal?.throwIfAborted();
+    await onRetry?.();
     const retryResponse = await callLLM([
       ...messages,
       { role: 'user', content: `${JSON_ONLY_NUDGE} Include the fields and types specified above.` },

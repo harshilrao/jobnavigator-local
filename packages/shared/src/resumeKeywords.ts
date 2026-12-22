@@ -41,6 +41,9 @@ const skillNames = [
   'React', 'Reconciliation', 'Redis', 'Regression testing', 'Risk management', 'Ruby', 'Rust', 'Salesforce',
   'SAP', 'Scrum', 'Selenium', 'Spark', 'SQL', 'Stakeholder management', 'Supply chain', 'Swift', 'Tableau',
   'TensorFlow', 'Terraform', 'TypeScript', 'Unit testing', 'User research', 'Visual design', 'Vue', 'WCAG',
+  'DevOps', 'Apex', 'SOQL', 'Sales Cloud', 'Service Cloud', 'Experience Cloud', 'Data Cloud',
+  'CPQ', 'Copado', 'Gearset', 'Nuxt', 'Spring', 'Rails', 'Laravel', 'TDD', 'BDD',
+  'Pandas', 'Hadoop', 'dbt', 'RabbitMQ',
 ];
 
 export const responsibilityTerms = [
@@ -69,6 +72,7 @@ const equivalents = [
   ['CI/CD', 'continuous integration and delivery', 'continuous integration and deployment'],
   ['CRM', 'customer relationship management'],
   ['Electronic health records', 'EHR'],
+  ['Express.js', 'Express JS'],
   ['Google Cloud', 'GCP', 'Google Cloud Platform'],
   ['Go', 'Golang', 'Go programming', 'Go language'],
   ['Kubernetes', 'K8s'],
@@ -78,6 +82,8 @@ const equivalents = [
   ['.NET', 'dotnet'],
   ['PostgreSQL', 'Postgres'],
   ['REST API', 'REST APIs', 'RESTful API', 'RESTful APIs'],
+  ['SOAP API', 'SOAP APIs'],
+  ['Salesforce Flow', 'Salesforce Flows', 'Flow Builder'],
   ['Security clearance', 'security-cleared'],
   ['UX design', 'user experience design'],
 ];
@@ -140,6 +146,20 @@ export function containsJobKeyword(text: string, keyword: string, requireEvidenc
   return hasKeyword(key(text), keyword, requireEvidence);
 }
 
+// Reuse the normalized text for all terms. A negation must not carry across sentences.
+export function keywordEvidenceIn(text: string) {
+  const passages = text.split(/[\r\n]+|(?<=[.!?])\s+/).map(key).filter(Boolean);
+  return (term: string) => passages.some(passage => hasKeyword(passage, term, true));
+}
+
+/** Older imports lost the line breaks around section headings. Leave the stored JD intact. */
+export function postingSections(description: string) {
+  return description.replace(
+    /\b(what you bring|what you['’]ll do|what we offer|nice[- ]to[- ]haves?|must[- ]haves?|preferred (?:qualifications|skills)|required (?:skills(?:\s*\/\s*experience)?|qualifications)|minimum qualifications|key responsibilities|job requirements)\b[ \t]*:?[ \t]*/gi,
+    (_, heading: string) => '\n' + heading.replace(/-/g, ' ') + ':\n',
+  ).replace(/[ \t]+(?=(?:job type|type|pay|work location|compensation):)/gi, '\n');
+}
+
 // Structured posting lists can introduce terminology outside the synonym index.
 export function postingSkillLists(description: string) {
   const lists: { label: string; names: string[] }[] = [];
@@ -161,6 +181,16 @@ export function postingSkillLists(description: string) {
 export function findJobKeywords(description: string, hints: string[] = []): string[] {
   const descriptionKey = key(description);
   const detected = keywords.filter(keyword => hasKeyword(descriptionKey, keyword.label)).map(keyword => keyword.label);
+  // A posting can share the "APIs" suffix between protocols. Avoid matching
+  // everyday words such as "rest of the team" or "cash flow".
+  if (!detected.includes('REST API') && /\bREST\b/.test(description)) detected.push('REST');
+  if (!detected.includes('SOAP API') && /\bSOAP\b/.test(description)) detected.push('SOAP');
+  if (!detected.includes('Artificial intelligence') && /\bAI\b/.test(description)) detected.push('AI');
+  if (!detected.includes('Express.js') && /\bExpress\b/.test(description) && detected.includes('Node.js')) detected.push('Express');
+  if (!detected.includes('Salesforce Flow') && detected.includes('Salesforce')) {
+    if (/\bFlow\b/.test(description)) detected.push('Flow');
+    else if (/\bFlows\b/.test(description)) detected.push('Flows');
+  }
   for (const hint of [...hints, ...postingSkillLists(description).flatMap(list => list.names)]) {
     const trimmed = hint.trim();
     const hintKey = key(trimmed);
@@ -168,48 +198,51 @@ export function findJobKeywords(description: string, hints: string[] = []): stri
     const label = knownKeywords.get(hintKey)?.label ?? trimmed;
     if (hasKeyword(descriptionKey, label)) detected.push(label);
   }
-  return [...new Map(detected.map(label => [key(label), label])).values()]
+  return [...new Map(detected.reverse().map(label => [key(label), label])).values()]
     .sort((left, right) => left.localeCompare(right));
 }
 
 const priorities: JobKeywordPriority[] = ['Critical', 'High', 'Medium', 'Low'];
 const priorityCues = [
-  /\b(?:required|mandatory|must have|must possess|minimum qualifications?|essential)\b/i,
+  /\b(?:required|mandatory|must haves?|must possess|minimum qualifications?|essential|what you bring)\b/i,
   /\b(?:preferred|strongly desired|highly desirable)\b/i,
   /\b(?:responsibilities|duties|qualifications|requirements)\b/i,
-  /\b(?:nice to have|bonus|optional|a plus|an asset)\b/i,
+  /\b(?:nice to haves?|bonus|optional|a plus|an asset)\b/i,
 ];
 
 export function classifyJobKeywords(description: string, terms: string[], required: string[] = []) {
   let section = -1;
   // Imported listings often flatten every heading onto a single line.
   const alternatives = description.match(/\(any language\b[^)]*\)/gi) ?? [];
-  const passages = description.replace(/\s+(?=(?:nice to have\s*:|required skills\s*\/\s*experience\b))/gi, '\n').split(/\r?\n/).flatMap(line => {
-    const [heading, content] = line.trim().split(/:(.*)/s);
+  const passages = postingSections(description).split(/\r?\n/).flatMap(line => {
+    const [heading, content] = line.trim().replace(/^[-•*]\s*/, '').split(/:(.*)/s);
     const headingPriority = priorityCues.findIndex(cue => cue.test(heading));
     if (/^required skills\s*\/\s*experience$/i.test(heading.trim())) {
       section = headingPriority;
       line = content ?? '';
-    } else if (/^[\p{L}\s-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
+    } else if (/^[\p{L}\s'’-]{1,60}$/u.test(heading.trim()) && (content !== undefined ||
       /^(?:required skills|required qualifications|requirements|minimum qualifications|preferred skills|preferred qualifications|nice to have|responsibilities|duties)$/i.test(heading))) {
-      section = headingPriority;
+      if (headingPriority !== -1 || /^(?:what we offer|what you['’]ll do|type|pay|work location|benefits|about us)$/i.test(heading)) {
+        section = headingPriority;
+      }
       line = content ?? '';
     }
     return line.split(/;|(?<=[.!?])\s+/).map(text => {
       const cue = priorityCues.findIndex(pattern => pattern.test(text));
-      return { text, priority: cue === -1 ? (section === -1 ? 2 : section) : cue };
+      return { text: key(text), priority: cue === -1 ? (section === -1 ? 2 : section) : cue };
     });
   });
   return new Map(terms.map(term => {
-    const matches = passages.filter(passage => containsJobKeyword(passage.text, term));
+    const matches = passages.filter(passage => hasKeyword(passage.text, term));
     // A language listed as one of several examples is not individually mandatory.
     if (alternatives.some(group => containsJobKeyword(group, term))
         && !containsJobKeyword(description.replace(/\(any language\b[^)]*\)/gi, ''), term)) {
       return [term, 'High'] as const;
     }
-    const optional = matches.length > 0 && matches.every(passage => passage.priority === 3);
+    const core = matches.filter(passage => passage.priority === 0 || passage.priority === 2);
+    const optional = matches.length > 0 && !core.length;
     const priority = !optional && required.some(hint => containsJobKeyword(hint, term))
-      ? 0 : matches.reduce((best, passage) => Math.min(best, passage.priority), 3);
+      ? 0 : (optional ? matches : core).reduce((best, passage) => Math.min(best, passage.priority), matches.length ? 3 : 2);
     return [term, priorities[priority]] as const;
   }));
 }

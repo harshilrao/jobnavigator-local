@@ -1,9 +1,13 @@
 import { Router, type RequestHandler } from 'express';
 import { ApplicationContactSchema, ApplicationDraftSchema, RecordApplicationStatusSchema } from '@jobnavigator/shared';
 import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
-import { ApplicationError, getApplicationWorkspace, listApplications, recordApplicationStatus, saveApplicationDraft } from './application.service';
+import { ApplicationError, getApplicationWorkspace, listApplications, recordApplicationStatus, recordUnconfirmedAttempt, saveApplicationDraft } from './application.service';
+import { getBucket } from '../documents/document.service';
+import { GeneratedDocument } from '../resumes/resume.model';
+import { Types } from 'mongoose';
 import { continueApplicationAssist, getApplicationAssist, startApplicationAssist, stopApplicationAssist } from './application-assist.service';
 import { getEnv } from '../../config/env';
+import { controlApplicationRun, getApplicationRun, listApplicationRuns, previewApplicationKeywords, startApplicationRun } from './run.service';
 import { beginGmailConnection, checkGmail, completeGmailConnection, confirmGmailReply, disconnectGmail, dismissGmailReply, gmailOAuthCookie, gmailStatus, setGmailSchedule } from './gmail.service';
 
 export const applicationRouter = Router();
@@ -39,6 +43,11 @@ function endpoint(handler: (req: AuthenticatedRequest) => Promise<unknown>, stat
 }
 
 applicationRouter.get('/', endpoint(req => listApplications(req.user!.id)));
+applicationRouter.get('/runs', endpoint(req => listApplicationRuns(req.user!.id)));
+applicationRouter.post('/runs', endpoint(req => startApplicationRun(req.user!.id, req.body)));
+applicationRouter.get('/runs/:id', endpoint(req => getApplicationRun(req.user!.id, req.params.id)));
+applicationRouter.post('/runs/:id/keywords', endpoint(req => previewApplicationKeywords(req.user!.id, req.params.id, req.body)));
+applicationRouter.post('/runs/:id', endpoint(req => controlApplicationRun(req.user!.id, req.params.id, req.body)));
 applicationRouter.get('/gmail', endpoint(req => gmailStatus(req.user!.id)));
 applicationRouter.put('/gmail/schedule', endpoint(req => {
   if (typeof req.body?.enabled !== 'boolean') throw new ApplicationError('Choose whether to enable Gmail checks.', 400);
@@ -62,6 +71,26 @@ applicationRouter.post('/gmail/replies/:replyId/confirm', endpoint(async req => 
 }));
 applicationRouter.delete('/gmail', endpoint(req => disconnectGmail(req.user!.id)));
 applicationRouter.get('/jobs/:jobId', endpoint(req => getApplicationWorkspace(req.user!.id, req.params.jobId)));
+applicationRouter.post('/jobs/:jobId/unconfirmed', endpoint(req => {
+  if (req.body?.attempted !== true) throw new ApplicationError('Confirm that you attempted submission.', 400);
+  return recordUnconfirmedAttempt(req.user!.id, req.params.jobId);
+}));
+applicationRouter.get('/jobs/:jobId/files/:id', async (req, res, next) => {
+  try {
+    const { jobId, id } = req.params;
+    const ownerId = (req as AuthenticatedRequest).user!.id;
+    const doc = Types.ObjectId.isValid(id) && Types.ObjectId.isValid(jobId) &&
+      await GeneratedDocument.findOne({ _id: id, ownerId, jobId, status: 'exported' }).lean();
+    if (!doc || !doc.gridFsFileId || !doc.fileName || !/\.(pdf|docx)$/.test(doc.fileName)) {
+      res.status(404).json({ error: 'Export unavailable.' });
+      return;
+    }
+    res.set('Cache-Control', 'no-store').attachment(doc.fileName);
+    getBucket().openDownloadStream(doc.gridFsFileId).on('error', next).pipe(res);
+  } catch (error) {
+    next(error);
+  }
+});
 applicationRouter.get('/jobs/:jobId/assist', endpoint(async req => getApplicationAssist(req.user!.id, req.params.jobId)));
 applicationRouter.post('/jobs/:jobId/assist', endpoint(async req => {
   const contact = ApplicationContactSchema.safeParse(req.body);

@@ -1,27 +1,36 @@
+import { draftSkills } from './draftSkills';
 import { jobOnlyDraft } from './jobOnlyDraft';
 import { autoTailor } from './autoTailor';
+import { ollamaConfig, startAutopilot } from '../autopilot/service';
+import { event } from '../autopilot/activity';
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Resume, GeneratedDocument, type CanonicalResume } from '../resume.model';
 import { Persona } from '../../persona/persona.model';
 import { Job } from '../../jobs/job.model';
+import { currentDerivedFields } from '../../jobs/job-description';
 import { OriginalDocument } from '../../documents/document.model';
 import { readResumeSource } from '../../documents/document.service';
 import { MatchReport } from '../../ai/ai.model';
+import { PROMPT_VERSION, textChecksum } from '../../ai/ai.provider';
+import { buildMatchReport } from '../../ai/matchReport';
+import { baseMatch, resumeEvidenceText } from '../baseMatch';
+import { addTracerLinksToDocument } from '../tracerLinks';
+import type { TailorResumeInput as UploadInput } from '@jobnavigator/shared';
 import { getSetting } from '../../settings/settings.service';
 import { SETTING_DEFAULTS, SETTING_KEYS } from '../../settings/settings.model';
 import { getActiveJobsForOwner, launchBackgroundJob } from '../../jobs/monitor';
 import { callLLMWithJson, getLLMConfig, type LLMMessage, type LLMConfig } from '../../ai/llm/llmClient';
 import {
-  type ResumeWatch, normalizeResumeEducation, summaryFocus, auditJobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
+  type ResumeWatch, normalizeResumeEducation, summaryFocus, type JobKeywordCoverage, CanonicalResumeSchema, classifyJobKeywords, findJobKeywords, groupResumeSkills, jobKeywordSpellings, resumeEntry, resumeKeywordEvidence,
 } from '@jobnavigator/shared';
 import { fence } from './promptUtils';
-import { isGroundedRewrite, summaryInstructions } from './resumeRewritePolicy';
+import { summaryInstructions } from './resumeRewritePolicy';
 import { resumeChanges } from './resumeChanges';
 import { validateResume } from '../resumeValidation';
 import { resumeSectionInstructions, resumeSkillExtractionInstructions, sourcePhrasePattern, sourceResumeFacts, selectSummarySentences, suggestSourceSummary } from './sourceResumeFacts';
-import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, type TailoredResumeResponse } from '../resume.service';
+import { applyCanonicalResumeDefaults, buildHtml, getDefaultResumeTemplate, getResumeTemplate, savedResumeContent, type TailoredResumeResponse } from '../resume.service';
 
 const texts = z.array(z.string().trim().min(1));
 const rewriteSchema = z.object({
@@ -79,6 +88,7 @@ const correctionSchema = z.object({
 });
 
 interface TailorResumeInput {
+  autopilot?: boolean;
   editorOnly?: boolean;
   autoTailor?: boolean;
   baseResumeId: string;
@@ -90,13 +100,13 @@ interface TailorResumeInput {
   ownerId: string;
 }
 
-async function getBaseResumeContent(ownerId: string, baseResumeId: string, automatic = false) {
+async function getBaseResumeContent(ownerId: string, baseResumeId: string, automatic = false, originalsOnly = false) {
   if (automatic && baseResumeId === 'job-description') return { resume: { basics: { name: '' } }, name: 'Job description' };
   if (baseResumeId === 'persona') {
     const persona = await Persona.findOne({ ownerId }).lean();
     if (automatic) {
       const basics = persona?.resumeContent?.basics;
-      return { name: 'Profile', resume: { ...persona?.resumeContent, basics: {
+      return { name: 'Profile', profileId: persona?._id, resume: { ...persona?.resumeContent, basics: {
         ...basics, name: basics?.name || persona?.fullName || '', email: basics?.email || persona?.email || undefined,
         phone: basics?.phone || persona?.phone,
       } } };
@@ -120,11 +130,11 @@ async function getBaseResumeContent(ownerId: string, baseResumeId: string, autom
     return { originalText, sourceHash, cached, originalDocumentId: document._id, name: document.originalFilename };
   }
 
+  if (originalsOnly) throw new Error('Original upload unavailable');
   const resume = await Resume.findOne({ _id: baseResumeId, ownerId }).lean();
   if (!resume) throw new Error('Base resume not found');
-  const approved = await GeneratedDocument.findOne({ ownerId, resumeId: resume._id, type: 'resume', status: { $in: ['approved', 'exported'] } })
-    .select('canonicalContent').sort({ updatedAt: -1 }).lean();
-  return { resume: approved?.canonicalContent ?? resume.jsonData, originalDocumentId: resume.originalDocumentId, parentId: resume._id, name: resume.name };
+  const saved = await savedResumeContent(ownerId, baseResumeId);
+  return { resume: saved ?? resume.jsonData, originalDocumentId: resume.originalDocumentId, parentId: resume._id, name: resume.name };
 }
 
 /**
@@ -143,7 +153,7 @@ async function getJobDescription(
     jdText: description,
     jobTitle: job ? job.title : 'Custom Job',
     jobId,
-    derivedSkills: job ? job.derivedSkills ?? [] : [],
+    derivedSkills: job ? currentDerivedFields(job).derivedSkills : [],
   };
 }
 
@@ -184,43 +194,36 @@ function buildStageMessages(
   ];
 }
 
-/** Keep source facts and only apply edits that pass the same checks as ATS corrections. */
+function draftCoverage(terms: string[], draft: CanonicalResume): JobKeywordCoverage {
+  const matches = resumeKeywordEvidence(draft, terms);
+  return { keywords: terms.map(keyword => ({ keyword, source: null, draft: matches.get(keyword) ?? null })) };
+}
+
+// Map text to existing entries by position. Keep structured identifiers intact.
 function applyTailoredOutput(
   baseResume: CanonicalResume,
   output: TailoredResumeOutput,
   jobKeywords: string[],
-  originalText?: string,
   requiredKeywords?: string[],
 ) {
-  let blockedEdits = 0;
-  const keepGrounded = (source: string | null | undefined, proposed: string | null | undefined, evidence: string[], field: 'entry' | 'summary' = 'entry') => {
-    if (!proposed || source === proposed) return source;
-    if (isGroundedRewrite(source ?? '', proposed, jobKeywords, evidence, originalText, field)) return proposed;
-    blockedEdits += 1;
-    return source;
-  };
-
   const experience = baseResume.experience.map((role, index) => {
     const edit = output.experience[index];
-    if (!edit || (edit.company && edit.company !== role.company) || (edit.title && edit.title !== role.title)) {
-      return role;
-    }
-    const roleEvidence = [role.title, ...role.technologies];
+    if (!edit) return role;
     return resumeEntry({
       ...role,
-      description: keepGrounded(role.description, edit.description, roleEvidence),
-      highlights: role.highlights.map((bullet, bulletIndex) => keepGrounded(bullet, edit.bullets[bulletIndex], roleEvidence) ?? bullet),
+      description: edit.description?.trim() || role.description,
+      highlights: role.highlights.map((bullet, bulletIndex) => edit.bullets[bulletIndex] || bullet),
     }, true);
   });
 
   const projects = baseResume.projects.map((project, index) => {
     const edit = output.projects?.[index];
-    if (!edit || edit.name !== project.name) return project;
+    if (!edit) return project;
     return resumeEntry({
       ...project,
-      description: keepGrounded(project.description, edit.description, project.technologies) ?? '',
+      description: edit.description?.trim() || project.description || '',
       highlights: project.highlights.map((bullet, position) =>
-        keepGrounded(bullet, edit.bullets[position], project.technologies) ?? bullet),
+        edit.bullets[position] || bullet),
     }, true);
   });
 
@@ -244,18 +247,18 @@ function applyTailoredOutput(
     basics: {
       ...baseResume.basics,
       summary: conciseSummary
-        ?? suggestSourceSummary({ experience: baseResume.experience, skills }, originalText),
+        ?? baseResume.basics.summary ?? suggestSourceSummary({ experience: baseResume.experience, skills }),
     },
     experience,
     projects,
     skills,
   };
-  return { resume, blockedEdits };
+  return resume;
 }
 
 async function stage3ATSScan(
   ownerId: string, resume: CanonicalResume, jdText: string, config: LLMConfig,
-  jobKeywords: string[], supportedKeywords: string[],
+  jobKeywords: string[],
 ): Promise<ResumeScan | undefined> {
   const prompt = await getStagePrompt(ownerId, 'ats');
   const schemaInstructions = 'Return formatScore, keywordScore and semanticScore as numbers from 0 to 100, flags as an array, and recommendations as an array of strings.';
@@ -264,11 +267,11 @@ async function stage3ATSScan(
       buildStageMessages(resume, jdText, `${prompt}
 
 ${schemaInstructions}
-Base semanticScore on distinct, demonstrated qualifications and responsibilities. Repeated terms and restated claims add no credit. Flag awkward or incomplete summary sentences, grammatical errors, near-duplicate bullets or descriptions, and excessive keyword repetition. Identify the affected section and suggest a specific correction.`),
+Base semanticScore on job relevance and clarity. Repeated terms and restated claims add no credit. Flag awkward or incomplete summary sentences, grammatical errors, near-duplicate bullets or descriptions, and excessive keyword repetition. Identify the affected section and suggest a specific correction.`),
       config,
       { temperature: 0.1, maxTokens: 3000, schema: atsSchema },
     );
-    const matched = resumeKeywordEvidence(resume, supportedKeywords).size;
+    const matched = resumeKeywordEvidence(resume, jobKeywords).size;
     const keywordScore = jobKeywords.length ? Math.round(100 * matched / jobKeywords.length) : 0;
     return {
       ...scan,
@@ -285,7 +288,7 @@ const actionable = (scan: ResumeScan) =>
 
 async function correctResume(
   ownerId: string, current: CanonicalResume, jdText: string, scan: ResumeScan, config: LLMConfig,
-  jobKeywords: string[], supportedKeywords: string[], originalText?: string,
+  jobKeywords: string[],
 ) {
   const issues = actionable(scan).map(flag => `- ${flag.type}: ${flag.message} (${flag.location})`).join('\n');
   const prompt = await getStagePrompt(ownerId, 'ats_correction');
@@ -294,15 +297,15 @@ async function correctResume(
     config,
     { temperature: 0.1, maxTokens: 4000, schema: correctionSchema },
   );
-  const { resume, blockedEdits } = applyTailoredOutput(current, {
+  const resume = applyTailoredOutput(current, {
     summary: response.resume.basics?.summary,
     experience: response.resume.experience.map(role => ({
       ...role, bullets: role.highlights,
     })),
-  }, jobKeywords, originalText);
+  }, jobKeywords);
   // Keep comparisons and corrections tied to the actual text candidates.
-  const rescanned = await stage3ATSScan(ownerId, resume, jdText, config, jobKeywords, supportedKeywords);
-  return rescanned && { resume, blockedEdits, scan: rescanned };
+  const rescanned = await stage3ATSScan(ownerId, resume, jdText, config, jobKeywords);
+  return rescanned && { resume, scan: rescanned };
 }
 
 /**
@@ -369,16 +372,65 @@ function parseResume(data: unknown) {
   }
 }
 
-const rewriteInstructions = `Keep source roles, projects and their order. Copy employer names, role titles and project names exactly. Preserve distinct facts and documented metrics. ${summaryInstructions} Start bullets with concrete verbs. Explain what changed and how, using outcomes only where documented. Vary sentence structure. State every contribution once per entry. A description is optional and only provides context missing from the bullets. Leave it empty if it repeats an accomplishment. Each bullet must describe a different action, scope or outcome. A synonym or paraphrase of another line is a duplicate. Never fill space with a repeated claim or repeat a contribution verbatim across sections. Return only documented responsibilities, outcomes, qualifications and tools.`;
-const keywordInstructions = `Use job posting terminology only when equivalent to documented facts. Use supported keywords naturally where each mention adds distinct evidence. Avoid keyword stuffing and repeated wording. Treat unsupported mandatory terms as skill gaps.`;
+const rewriteInstructions = `Keep role and project order. Copy employer names, role titles and project names exactly. ${summaryInstructions} Start bullets with concrete verbs. Explain what changed and how. Vary sentence structure. Keep each contribution once. Omit a description if it repeats a bullet.`;
+const keywordInstructions = `Use relevant posting terms and missing skills naturally throughout the draft. Avoid keyword stuffing and repetition. The applicant will review accuracy.`;
 
-async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void): Promise<TailoredResumeResponse> {
+type BaseSource = Awaited<ReturnType<typeof getBaseResumeContent>>;
+
+async function parseBase(ownerId: string, source: BaseSource, parser: () => Promise<LLMConfig>) {
+  if (!source.originalText) {
+    const parsed = parseResume(source.resume);
+    return parsed.success ? sourceResumeFacts(parsed.data) : undefined;
+  }
+  if (source.cached) return source.cached;
+  const content = await extractCanonicalResume(await parser(), source.originalText);
+  await OriginalDocument.updateOne(
+    { _id: source.originalDocumentId, ownerId, extractedText: source.originalText, deletedAt: { $exists: false } },
+    { $set: { parsedResume: { sourceHash: source.sourceHash, content } } },
+    { ignoreUndefined: true },
+  );
+  return content;
+}
+
+function normalizeBase(resume: CanonicalResume) {
+  return {
+    ...resume,
+    experience: resume.experience.map(entry => resumeEntry(entry)),
+    projects: resume.projects.map(entry => resumeEntry(entry)),
+    education: resume.education.map(entry => ({ ...entry, highlights: resumeEntry(entry).highlights })),
+  };
+}
+
+// A burst of scrape events can arrive while Ollama is reading a new upload.
+const pendingBases = new Map<string, Promise<CanonicalResume | undefined>>();
+export async function jobRankingBase(ownerId: string, id: string) {
+  const source = await getBaseResumeContent(ownerId, id, true, true);
+  const key = [ownerId, id, source.sourceHash].join(':');
+  let pending = pendingBases.get(key);
+  if (!pending) {
+    pending = parseBase(ownerId, source, () => ollamaConfig(ownerId)).finally(() => pendingBases.delete(key));
+    pendingBases.set(key, pending);
+  }
+  const base = await pending;
+  if (!base?.basics.name.trim() || !(base.skills.length || base.experience.length || base.projects.length)) return;
+  return { resume: CanonicalResumeSchema.parse(normalizeBase(base)), originalText: source.originalText,
+    sourceId: (source.originalDocumentId ?? source.profileId)?.toString(), sourceName: source.name };
+}
+
+/** Older clients expect the finished draft and optional quick review in one response. */
+export function tailorUploadedResume(ownerId: string, { originalResumeId, ...input }: UploadInput) {
+  return tailorResumeImpl({ ...input, ownerId, baseResumeId: originalResumeId }, () => {}, 'sync');
+}
+
+async function tailorResumeImpl(input: TailorResumeInput, progress: (message: string, watch?: ResumeWatch) => void,
+  mode: 'async' | 'sync' = 'async'): Promise<TailoredResumeResponse> {
   const { baseResumeId, ownerId } = input;
+  const setup = input.autopilot ? [event('started', 'Reading the source resume and job description.')] : [];
   const [source, job, template, config] = await Promise.all([
-    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor),
+    getBaseResumeContent(ownerId, baseResumeId, input.autoTailor || input.autopilot, mode === 'sync'),
     getJobDescription(ownerId, input.jobId, input.jdText),
     input.templateId ? getResumeTemplate(ownerId, input.templateId) : getDefaultResumeTemplate(ownerId),
-    input.editorOnly ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
+    input.editorOnly || input.autopilot ? undefined : getLLMConfig(ownerId, 'cv_tailor'),
   ]);
   if (!template) throw new Error('Resume template not found');
   const selectedTemplate = template;
@@ -389,47 +441,41 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   if (input.matchReportId) {
     if (!job.jobId || !source.originalDocumentId) throw new Error('A match report requires an uploaded resume and a saved job');
     const report = await MatchReport.findOne({
+      archivedAt: { $exists: false },
       _id: input.matchReportId,
       ownerId,
       jobId: job.jobId,
       resumeId: source.originalDocumentId || baseResumeId,
       status: 'complete',
+      ...(mode === 'sync' && { promptVersion: PROMPT_VERSION,
+        jdChecksum: textChecksum(job.jdText), resumeChecksum: textChecksum(source.originalText ?? '') }),
     }).lean();
     if (!report) throw new Error('Match report not found for this resume and job');
     matchContext = fence(JSON.stringify(report.matchReport).slice(0, 4000), 'MATCH REPORT');
     const match = z.object({
       relevantKeywords: z.array(z.string()).optional(),
-      requiredSkills: z.array(z.object({ skill: z.string() })).optional(),
+      requiredSkills: z.array(z.object({ skill: z.string(), requirement: z.string().optional() })).optional(),
     }).safeParse(report.matchReport);
     if (match.success) {
       reportedKeywords = match.data.relevantKeywords ?? [];
-      reportedRequiredSkills = match.data.requiredSkills?.map(requirement => requirement.skill) ?? [];
+      reportedRequiredSkills = match.data.requiredSkills?.filter(item => item.requirement === 'required').map(item => item.skill) ?? [];
     }
   }
 
-  let parsedResume: CanonicalResume | undefined;
-  if (source.originalText) {
-    parsedResume = source.cached;
-    if (!parsedResume) {
-      parsedResume = await extractCanonicalResume(config ?? await getLLMConfig(ownerId, 'cv_tailor'), source.originalText);
-      await OriginalDocument.updateOne(
-        { _id: source.originalDocumentId, ownerId, extractedText: source.originalText, deletedAt: { $exists: false } },
-        { $set: { parsedResume: { sourceHash: source.sourceHash, content: parsedResume } } },
-        { ignoreUndefined: true },
-      );
-    }
-  } else {
-    const parsed = parseResume(source.resume);
-    if (parsed.success) parsedResume = sourceResumeFacts(parsed.data);
+  if (source.originalText && input.autopilot) {
+    const message = source.cached ? 'Reused the previous resume extraction.' : 'Extracting the uploaded resume with Ollama…';
+    setup.push(event('scan', message));
+    progress(message);
   }
+  const parsedResume = await parseBase(ownerId, source, async () =>
+    input.autopilot ? ollamaConfig(ownerId) : config ?? getLLMConfig(ownerId, 'cv_tailor'));
   const profile = input.autoTailor && (baseResumeId === 'job-description' || baseResumeId === 'persona');
+  if (input.autopilot && baseResumeId === 'persona' && (!parsedResume?.basics.name.trim()
+    || !(parsedResume.skills.length || parsedResume.experience.length || parsedResume.projects.length))) {
+    throw new Error('Add your name and skills or experience to your profile, or choose an uploaded resume for Autopilot.');
+  }
   if (!parsedResume || (!profile && !parsedResume.basics.name.trim())) throw new Error('Could not identify the name on the base resume.');
-  const workingResume = {
-    ...parsedResume,
-    experience: parsedResume.experience.map(entry => resumeEntry(entry)),
-    projects: parsedResume.projects.map(entry => resumeEntry(entry)),
-    education: parsedResume.education.map(entry => ({ ...entry, highlights: resumeEntry(entry).highlights })),
-  };
+  const workingResume = normalizeBase(parsedResume);
 
   const warnings: string[] = [];
   const stages: NonNullable<TailoredResumeResponse['stages']> = {};
@@ -468,15 +514,21 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
   ]);
   let priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
   if (!config) {
-    stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText);
+    stages.keywordCoverage = draftCoverage(jobKeywords, workingResume);
     for (const item of stages.keywordCoverage.keywords) item.priority = priorities.get(item.keyword);
-    return saveDraft(workingResume, []);
+    if (input.autopilot) {
+      workingResume.education = normalizeResumeEducation(workingResume.education);
+      progress('Saving the starting draft and checking job terms…');
+    }
+    const response = await saveDraft(workingResume, []);
+    if (input.autopilot) await startAutopilot(ownerId, response.generatedDocumentId, undefined, jobKeywords, setup, source.originalText);
+    return response;
   }
 
   if (profile && !workingResume.basics.summary?.trim() && !workingResume.experience.length &&
     !workingResume.skills.length && !workingResume.projects.length && !workingResume.education.length) {
     const { draft, keywords, options } = await jobOnlyDraft(workingResume, job, jobKeywords, config, progress, warnings);
-    stages.keywordCoverage = auditJobKeywordCoverage(keywords, workingResume, draft);
+    stages.keywordCoverage = draftCoverage(keywords, draft);
     const response = await saveDraft(draft, []);
     return { ...response, suggestedJobSkills: options };
   }
@@ -492,14 +544,13 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
       jobKeywords = findJobKeywords(job.jdText, [...jobKeywords, ...discovered]);
       priorities = classifyJobKeywords(job.jdText, jobKeywords, requiredHints);
     }
-    const response = await finish(draft, 0);
+    const response = await finish(draft);
     await clear().catch(() => undefined); // TTL also expires abandoned runs.
     return response;
   }
 
-  const supportedKeywords = auditJobKeywordCoverage(jobKeywords, workingResume, workingResume, source.originalText)
-    .keywords.filter(item => item.source).map(item => item.keyword);
-  const requiredKeywords = supportedKeywords.filter(term => priorities.get(term) === 'Critical');
+  const draftBase = { ...workingResume, skills: draftSkills(workingResume.skills, jobKeywords, job.jdText) };
+  const requiredKeywords = jobKeywords.filter(term => priorities.get(term) === 'Critical');
 
   const summaryTerms = summaryFocus(job.jdText, jobKeywords).focus;
   const customRewrite = useMultiStage
@@ -509,19 +560,19 @@ async function tailorResumeImpl(input: TailorResumeInput, progress: (message: st
     matchContext,
     summaryTerms.length > 0 && fence(summaryTerms.join(', '), 'SUMMARY FOCUS TERMS'),
     input.instructions && fence(input.instructions, 'TAILORING INSTRUCTIONS'),
-    supportedKeywords.length > 0 && fence(
-      supportedKeywords.map(term => `${priorities.get(term)}: ${term}`).join('\n'),
-      'JOB TERMS SUPPORTED BY THE ORIGINAL RESUME',
+    jobKeywords.length > 0 && fence(
+      jobKeywords.map(term => `${priorities.get(term)}: ${term}`).join('\n'),
+      'PRIORITY JOB TERMS',
     ),
   ].filter(Boolean).join('\n\n');
 
   const rewrite = await callLLMWithJson(
     buildStageMessages(
-      workingResume, job.jdText,
+      draftBase, job.jdText,
       `${customRewrite}
 
 ${rewriteInstructions}
-In the summary, choose relevant SUMMARY FOCUS TERMS from the posting. Where a skill is new, describe it as a career goal rather than prior experience. Omit unrelated durations or technology lists. Do not attribute a listed skill to a particular job without evidence.
+Use relevant SUMMARY FOCUS TERMS from the posting. Omit unrelated durations or technology lists.
 ${keywordInstructions}
 Leave the skills section as supplied. Return JSON with summary, experience [{ company, title, description, bullets }], and projects [{ name, description, bullets }].`,
       guidance,
@@ -529,25 +580,22 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
     config,
     { schema: rewriteSchema, temperature: 0.2, maxTokens: 6000 },
   );
-  const initial = applyTailoredOutput(workingResume, rewrite, jobKeywords, source.originalText, requiredKeywords);
-  let finalResume = initial.resume;
-  let blockedEdits = initial.blockedEdits;
+  let finalResume = applyTailoredOutput(draftBase, rewrite, jobKeywords, requiredKeywords);
 
   if (useMultiStage) {
-    stages.ats = await stage3ATSScan(ownerId, finalResume, job.jdText, config, jobKeywords, supportedKeywords);
+    stages.ats = await stage3ATSScan(ownerId, finalResume, job.jdText, config, jobKeywords);
     if (!stages.ats) warnings.push('ATS scoring was unavailable for this draft.');
     if (stages.ats && atsCorrection === 'true' && actionable(stages.ats).length) {
       try {
-        const corrected = await correctResume(ownerId, finalResume, job.jdText, stages.ats, config, jobKeywords, supportedKeywords, source.originalText);
+        const corrected = await correctResume(ownerId, finalResume, job.jdText, stages.ats, config, jobKeywords);
         if (corrected) {
           const fewerFlags = actionable(corrected.scan).length < actionable(stages.ats).length;
           const betterScore = corrected.scan.overallScore > stages.ats.overallScore;
-          const previousEvidence = resumeKeywordEvidence(finalResume, supportedKeywords);
-          const correctedEvidence = resumeKeywordEvidence(corrected.resume, supportedKeywords);
+          const previousEvidence = resumeKeywordEvidence(finalResume, jobKeywords);
+          const correctedEvidence = resumeKeywordEvidence(corrected.resume, jobKeywords);
           const retainsTerms = [...previousEvidence.keys()].every(term => correctedEvidence.has(term));
           const improvesReview = (fewerFlags && corrected.scan.overallScore >= stages.ats.overallScore)
             || (betterScore && actionable(corrected.scan).length <= actionable(stages.ats).length);
-          blockedEdits += corrected.blockedEdits;
           const changesMade = corrected.resume.experience.flatMap((role, index) => {
             const previous = finalResume.experience[index];
             const changedRole = previous.description !== role.description
@@ -571,11 +619,11 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
     }
   }
 
-  return finish(finalResume, blockedEdits);
+  return finish(finalResume);
 
-  async function finish(finalResume: CanonicalResume, blockedEdits: number) {
-    stages.keywordCoverage = auditJobKeywordCoverage(jobKeywords, workingResume, finalResume, source.originalText);
-    const validation = validateResume(finalResume, workingResume, { allowMissingDraftName: !!profile });
+  async function finish(finalResume: CanonicalResume) {
+    stages.keywordCoverage = draftCoverage(jobKeywords, finalResume);
+    const validation = validateResume(finalResume, undefined, { allowMissingDraftName: !!profile });
     if (validation.critical.length) throw new Error(validation.critical.join(' '));
     warnings.push(...validation.warnings);
     for (const entry of stages.keywordCoverage.keywords) entry.priority = priorities.get(entry.keyword);
@@ -588,9 +636,6 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
       })),
       skills: Object.fromEntries(groupResumeSkills(finalResume.skills).map(({ category, names }) => [category || 'Skills', names])),
     };
-    if (blockedEdits > 0) {
-      warnings.push('Some proposed edits were left out to preserve job terms and claims supported by your resume.');
-    }
 
     const changes = resumeChanges(workingResume, finalResume);
 
@@ -633,8 +678,7 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
       throw error;
     });
 
-    // Return full TailoredResumeResponse structure
-    return {
+    const response: TailoredResumeResponse = {
       canonicalResume: finalResume,
       originalCanonicalResume: workingResume,
       originalText: source.originalText,
@@ -645,6 +689,18 @@ Leave the skills section as supplied. Return JSON with summary, experience [{ co
       resumeId: tailored._id.toString(),
       stages,
     };
+    if (mode === 'sync' && job.jobId) {
+      const setting = await getSetting(ownerId, SETTING_KEYS.TAILOR_AUTO_QUICK_SCORE).catch(() => 'off');
+      if (setting !== 'off') {
+        const draft = CanonicalResumeSchema.parse(finalResume);
+        const match = baseMatch(draft, job.jdText, job.derivedSkills);
+        response.autoScore = buildMatchReport(match, resumeEvidenceText(draft), job.jdText);
+      }
+      response.tracerLinks = await addTracerLinksToDocument(ownerId, {
+        jobId: job.jobId, documentId: response.generatedDocumentId,
+      }).catch(() => ({}));
+    }
+    return response;
   }
 }
 

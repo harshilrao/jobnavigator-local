@@ -1,6 +1,6 @@
 import { containsJobKeyword, findJobKeywords } from '@jobnavigator/shared';
 
-export const summaryInstructions = `Write the summary in the candidate's voice, in up to three short sentences (55 words total). Lead with the documented role and relevant background. Choose one specific contribution or promotion and explain a problem the candidate solved or how they did the work. First person is welcome where natural. Use fewer sentences when evidence is thin. Avoid generic praise, keyword lists and claims about the target employer. Omit irrelevant durations. Copy any numbers you use exactly and never estimate experience or outcomes.`;
+export const summaryInstructions = `Write up to three short sentences (55 words total). Lead with the target role, use relevant terms from the posting, and explain a concrete contribution. Avoid generic praise, keyword lists and invented metrics. Omit irrelevant durations.`;
 
 const connectiveWords = new Set('a an and as at by for from in into of on or the to using via with'.split(' '));
 const negation = /\b(?:no|not|never|without|lacked?|unable)\b/i;

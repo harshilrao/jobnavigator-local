@@ -1,6 +1,6 @@
 import { useTabActive } from '@/layout/WorkspaceTabs';
 import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   listGeneratedDocuments,
   getGeneratedDocument,
@@ -15,6 +15,7 @@ import {
   type ResumeRevisionView,
 } from '@/lib/api';
 import { DocumentPreview } from '../components/TemplatePreview';
+import { AutopilotLog } from '../components/AutopilotLog';
 import { WorkspaceDialog } from '@/components/WorkspaceDialog';
 import { WorkspaceIcon } from '@/layout/WorkspaceIcon';
 
@@ -280,6 +281,10 @@ export function GeneratedDocuments() {
                               >
                                 Preview
                               </button>
+                              {doc.hasAutopilot && doc.status === 'draft' && (
+                                <Link className="rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                                  to={'/jobs/' + doc.jobId + '/tailor?autopilot=' + doc.id}>Open Autopilot</Link>
+                              )}
                               {doc.status === 'draft' && doc.type === 'cover-letter' && (
                                 <button
                                   onClick={() => handleApprove(doc.id)}
@@ -323,6 +328,7 @@ export function GeneratedDocuments() {
                     <tr role="row" className="bg-slate-50 dark:bg-slate-800/50">
                       <td role="cell" colSpan={7} className="workspace-record-detail p-4">
                         <div className="space-y-4">
+                          {expandedContent.autopilotLog && <AutopilotLog events={expandedContent.autopilotLog} />}
                           {expandedContent.type === 'resume' && (
                             <div className="prose dark:prose-invert max-w-none">
                               <h3 className="text-lg font-semibold">Tailored Resume</h3>

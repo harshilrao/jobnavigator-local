@@ -25,6 +25,7 @@ export const Setting: Model<SettingDoc> =
 
 /** Setting keys used by the application */
 export const SETTING_KEYS = {
+  AI_MODELS: 'ai_models',
   // LLM Provider settings (primary)
   LLM_PROVIDER: 'llm_provider',
   LLM_MODEL: 'llm_model',
@@ -75,6 +76,7 @@ export type SettingKey = typeof SETTING_KEYS[keyof typeof SETTING_KEYS];
 
 /** Default values for settings */
 export const SETTING_DEFAULTS: Record<SettingKey, string> = {
+  [SETTING_KEYS.AI_MODELS]: '',
   [SETTING_KEYS.LLM_PROVIDER]: 'ollama',
   [SETTING_KEYS.LLM_MODEL]: 'qwen2.5:3b',
   [SETTING_KEYS.LLM_EFFORT]: '',
@@ -111,7 +113,7 @@ Return ONLY valid JSON with this schema:
   ],
   "analysis": "string"
 }`,
-  [SETTING_KEYS.CV_TAILOR_REWRITE_PROMPT]: `Rewrite my experience section using relevant keywords that are supported by the base resume. Use direct, varied action verbs. Explain the work and how it was done. Include results or metrics only when documented. Never invent achievements.
+  [SETTING_KEYS.CV_TAILOR_REWRITE_PROMPT]: `Rewrite my experience using job-specific terminology, including relevant missing skills. Use direct, varied action verbs. Explain the work and how it was done. Avoid invented metrics.
 
 Return ONLY valid JSON with this schema:
 {
@@ -144,7 +146,7 @@ Allowed values:
 - severity: "critical" | "warning" | "info"
 
 Scores are 0-100 integers. overallScore = weighted average (format 20%, keyword 40%, semantic 40%).`,
-  [SETTING_KEYS.CV_TAILOR_ATS_CORRECTION_PROMPT]: `You are an expert resume editor. Fix the following ATS issues in the resume while maintaining authenticity. Do NOT invent experience, skills, or facts not present in the original resume.
+  [SETTING_KEYS.CV_TAILOR_ATS_CORRECTION_PROMPT]: `You are an expert resume editor. Fix the following ATS issues in the draft. Use job-specific wording and integrate relevant missing skills naturally for the applicant to review.
 
 ISSUES TO FIX:
 {{issues}}

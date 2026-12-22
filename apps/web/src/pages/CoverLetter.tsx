@@ -205,7 +205,7 @@ function CoverLetterWorkspace({ jobId }: { jobId: string }) {
               <label className={label}><span>Match report</span>
                 <select value={matchId} onChange={event => setMatchId(event.target.value)} className={control}>
                   <option value="">Use job description only</option>
-                  {eligibleReports.map(report => <option key={report.id} value={report.id}>{report.matchScore}/100 · {new Date(report.generatedAt).toLocaleDateString()}</option>)}
+                  {eligibleReports.map(report => <option key={report.id} value={report.id}>{report.matchScore == null ? 'Unscored' : report.matchScore + '% ATS'} · {new Date(report.generatedAt).toLocaleDateString()}</option>)}
                 </select>
               </label>
             )}

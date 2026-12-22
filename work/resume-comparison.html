@@ -1,0 +1,186 @@
+<div id="jn-resume-comparison">
+<style>
+#jn-resume-comparison{--rule:color-mix(in srgb,var(--foreground) 21%,var(--background));--edge:color-mix(in srgb,var(--foreground) 46%,var(--background));--side:color-mix(in srgb,var(--foreground) 6%,var(--background));--base:var(--viz-series-1);--idea:var(--viz-series-2);display:grid;gap:16px}
+#jn-resume-comparison .route{display:grid;grid-template-columns:minmax(0,1fr) 58px minmax(0,1fr) 58px minmax(0,1fr);align-items:center;row-gap:6px}
+#jn-resume-comparison .glyph{width:100%;display:block}
+#jn-resume-comparison .caption{text-align:center;align-self:start}
+#jn-resume-comparison .caption strong{display:block;font-weight:500}
+#jn-resume-comparison .caption{grid-row:2}
+#jn-resume-comparison .c1{grid-column:1}
+#jn-resume-comparison .c2{grid-column:3}
+#jn-resume-comparison .c3{grid-column:5}
+#jn-resume-comparison hr{width:100%;margin:0;box-sizing:border-box}
+#jn-resume-comparison .lane{width:100%;display:block;height:18px;color:color-mix(in srgb,var(--foreground) 65%,var(--background))}
+#jn-resume-comparison .lane .down{display:none}
+#jn-resume-comparison .base{stroke:var(--base)}
+#jn-resume-comparison .idea{stroke:var(--idea)}
+#jn-resume-comparison .merge{stroke:var(--green)}
+#jn-resume-comparison .mark{width:10px;height:10px;border-radius:2px;display:inline-block;margin-right:5px}
+#jn-resume-comparison .meters{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr))}
+#jn-resume-comparison .measure{display:grid;gap:7px}
+#jn-resume-comparison .numberline{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px}
+#jn-resume-comparison .choices{display:grid;gap:10px}
+#jn-resume-comparison .value{font-size:1.25em;font-weight:500}
+@media(max-width:560px){
+#jn-resume-comparison .route{grid-template-columns:42% minmax(0,1fr);column-gap:16px;row-gap:0}
+#jn-resume-comparison .lane{grid-column:1;height:30px}
+#jn-resume-comparison .glyph{grid-column:1}
+#jn-resume-comparison .glyph[data-drawing="writer"]{grid-row:1}
+#jn-resume-comparison .glyph[data-drawing="reviewer"]{grid-row:3}
+#jn-resume-comparison .glyph[data-drawing="merged"]{grid-row:5}
+#jn-resume-comparison .lane .across{display:none}
+#jn-resume-comparison .lane .down{display:inline}
+#jn-resume-comparison .caption{grid-column:2;text-align:left;align-self:center}
+#jn-resume-comparison .c1{grid-row:1}
+#jn-resume-comparison .c2{grid-row:3}
+#jn-resume-comparison .c3{grid-row:5}
+#jn-resume-comparison .glyph{max-width:165px;justify-self:center}
+}
+</style>
+<div>
+<h3>Two resumes, one application</h3>
+<div class="viz-row text-small">
+<span><i class="mark" style="background:var(--base)"></i>Base facts</span>
+<span><i class="mark" style="background:var(--idea)"></i>AI proposals</span>
+<span><i class="mark" style="background:var(--green)"></i>Confirmed additions</span>
+</div>
+</div>
+<div class="route">
+<svg class="glyph" data-drawing="writer" aria-hidden="true"></svg>
+<svg class="lane" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+<defs><marker id="jn-compare-head" orient="auto" markerUnits="userSpaceOnUse" refX="8" refY="5" markerWidth="10" markerHeight="10"><path d="M1 1L8 5 1 9" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<line class="across" x1="0" y1="50%" x2="99%" y2="50%" marker-end="url(#jn-compare-head)"/>
+<line class="down" x1="50%" y1="0" x2="50%" y2="98%" marker-end="url(#jn-compare-head)"/>
+</svg>
+<svg class="glyph" data-drawing="reviewer" aria-hidden="true"></svg>
+<svg class="lane" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+<line class="across" x1="0" y1="50%" x2="99%" y2="50%" marker-end="url(#jn-compare-head)"/>
+<line class="down" x1="50%" y1="0" x2="50%" y2="98%" marker-end="url(#jn-compare-head)"/>
+</svg>
+<svg class="glyph" data-drawing="merged" aria-hidden="true"></svg>
+<div class="caption c1"><strong>Writer</strong><span class="text-small text-muted">Job + exact role titles</span></div>
+<div class="caption c2"><strong>Reviewer</strong><span class="text-small text-muted">Compare each claim</span></div>
+<div class="caption c3"><strong>Application draft</strong><span class="text-small text-muted">Base + accepted changes</span></div>
+</div>
+<hr>
+<div class="choices">
+<div><h3>Salesforce Developer · what if?</h3>
+<div class="text-small text-muted">Simulated additions to one work entry</div></div>
+<div class="viz-row" role="group" aria-label="Hypothetical skills in the work entry">
+<label class="form-check"><input type="checkbox" class="form-check-input" value="Flow"><span class="form-check-label">Flow</span></label>
+<label class="form-check"><input type="checkbox" class="form-check-input" value="REST"><span class="form-check-label">REST</span></label>
+<label class="form-check"><input type="checkbox" class="form-check-input" value="SOAP API"><span class="form-check-label">SOAP API</span></label>
+<label class="form-check"><input type="checkbox" class="form-check-input" value="DevOps"><span class="form-check-label">DevOps</span></label>
+</div>
+</div>
+<div class="meters tabular-nums" aria-live="polite">
+<div class="measure">
+<div class="numberline"><span>Core keyword coverage</span><span class="value" data-coverage>50%</span></div>
+<div class="progress" role="progressbar" aria-label="Supported required and core groups" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><div class="progress-bar" style="width:50%"></div></div>
+<div class="text-small" data-count>4 of 8 groups · 3 more to reach 80%</div>
+</div>
+<div class="measure">
+<div class="numberline"><span>Weighted draft match</span><span class="value" data-match>67%</span></div>
+<div class="progress" role="progressbar" aria-label="Weighted draft match" aria-valuemin="0" aria-valuemax="100" aria-valuenow="67"><div class="progress-bar" style="width:67%"></div></div>
+<div class="text-small" data-delta>Starting draft · 67%</div>
+</div>
+</div>
+</div>
+<script>
+(()=>{
+const host=document.getElementById('jn-resume-comparison')
+const choices=[...host.querySelectorAll('input')]
+const scenarios=[67,79,71,83,71,83,75,87,71,83,75,87,75,87,79,91]
+const svgs=[...host.querySelectorAll('.glyph')]
+const bars=host.querySelectorAll('.progress')
+function shape(tag,parent,attributes){
+  const element=document.createElementNS('http://www.w3.org/2000/svg',tag)
+  Object.entries(attributes).forEach(([key,value])=>element.setAttribute(key,String(value)))
+  parent.appendChild(element)
+  return element
+}
+function draw(svg){
+  const width=svg.getBoundingClientRect().width
+  if(width<1)return
+  const scale=Math.min(1.22,width/193)
+  const height=Math.ceil(scale*126)
+  svg.setAttribute('viewBox','0 0 '+width+' '+height)
+  svg.setAttribute('height',height)
+  svg.replaceChildren()
+  const scene=shape('g',svg,{transform:'translate('+((width-193*scale)/2)+' 0) scale('+scale+')','stroke-linejoin':'round','stroke-linecap':'round'})
+  function path(g,d,stroke='var(--rule)',sw=1.5,fill='none'){
+    shape('path',g,{d,stroke,'stroke-width':sw,fill,'vector-effect':'non-scaling-stroke'})
+  }
+  function sheet(x,y,w,h){
+    const g=shape('g',scene,{transform:'matrix(1 .22 -.45 .72 '+x+' '+y+')'})
+    path(g,'M0 '+h+'h'+w+'V0l2 3v'+h+'H2Z','var(--edge)',.8,'var(--side)')
+    path(g,'M0 0h'+w+'v'+h+'H0Z','var(--edge)',.9,'var(--background)')
+    return g
+  }
+  const base='var(--base)',idea='var(--idea)',green='var(--green)'
+  function resume(g,ink){
+    path(g,'M12 14H52',ink,3)
+    path(g,'M12 22H73 M12 29H67 M12 36H84')
+    path(g,'M12 47H46',ink,2.5)
+    path(g,'M12 56H88 M12 63H79 M12 70H84')
+    path(g,'M12 81H40',ink,2.5)
+    path(g,'M12 90H82 M12 97H69 M12 104H81')
+  }
+  if(svg.dataset.drawing==='writer'){
+    resume(sheet(57,5,97,116),base)
+    const g=sheet(86,18,97,116)
+    resume(g,idea)
+    path(g,'M12 14H52 M12 47H46 M12 81H40',base,2.5)
+    path(g,'M12 63H67 M12 97H59',idea,2)
+  }else if(svg.dataset.drawing==='reviewer'){
+    const g=sheet(54,7,128,113)
+    path(g,'M11 10H117V103H11Z M53 10V103 M96 10V103 M11 28H117 M11 47H117 M11 66H117 M11 85H117','var(--rule)',.9)
+    path(g,'M18 19H43',base,3)
+    path(g,'M60 19H85',idea,3)
+    for(let i=0;i<4;i++){
+      const y=37+i*19
+      path(g,'M18 '+y+'h24',base,2.3)
+      path(g,'M60 '+y+'h28',idea,2.3)
+      if(choices[i].checked)path(g,'M101 '+y+'l4 4 7 -9',green,2.1)
+      else shape('circle',g,{cx:106,cy:y,r:4,fill:'none',stroke:idea,'stroke-width':1.5})
+    }
+  }else{
+    const g=sheet(72,5,105,127)
+    resume(g,base)
+    for(let i=0;i<4;i++)if(choices[i].checked)path(g,'M12 '+(56+7*i)+'h'+(i%2?60:74),green,2.3)
+    path(g,'M12 115H64',base,1.9)
+  }
+}
+function update(){
+  const mask=choices.reduce((m,c,i)=>m+(c.checked?1<<i:0),0)
+  const count=4+choices.filter(c=>c.checked).length
+  const coverage=100*count/8
+  const match=scenarios[mask]
+  host.querySelector('[data-coverage]').textContent=coverage+'%'
+  host.querySelector('[data-match]').textContent=match+'%'
+  host.querySelector('[data-count]').textContent=count+' of 8 groups · '+(count>=7?'Target reached':(7-count)+' more to reach 80%')
+  host.querySelector('[data-delta]').textContent=mask?'+'+(match-67)+' percentage points':'Starting draft · 67%'
+  bars.forEach((bar,i)=>{
+    const value=i?match:coverage
+    bar.setAttribute('aria-valuenow',value)
+    bar.firstElementChild.style.width=value+'%'
+  })
+  svgs.forEach(draw)
+}
+function restore(state){
+  const picked=state?.privateContent?.simulated
+  choices.forEach(c=>c.checked=Array.isArray(picked)&&picked.includes(c.value))
+  update()
+}
+host.addEventListener('change',()=>{
+  update()
+  window.openai?.setWidgetState?.({privateContent:{simulated:choices.filter(c=>c.checked).map(c=>c.value)}}).catch(()=>{})
+})
+window.addEventListener('openai:set_globals',e=>{
+  if(e.detail?.globals&&'widgetState' in e.detail.globals)restore(e.detail.globals.widgetState)
+})
+restore(window.openai?.widgetState)
+const observer=new ResizeObserver(()=>svgs.forEach(draw))
+observer.observe(host)
+})()
+</script>

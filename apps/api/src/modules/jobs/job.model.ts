@@ -75,6 +75,7 @@ export interface JobDoc extends Document {
   title: string;
   normalizedTitle?: string;
   description?: string;
+  descriptionEdited?: boolean;
   descriptionStatus: DescriptionStatus;
   descriptionRetryAt?: Date;
   location: JobLocation;
@@ -88,9 +89,6 @@ export interface JobDoc extends Document {
   qualityStatus: JobQualityStatus;
   isClosed: boolean;
   savedState: SavedState;
-  aiScore?: number;
-  aiScoreProvider?: string;
-  aiScoredAt?: Date;
 
   // Phase 6A: JobSpy-specific fields (may be unavailable for some sources)
   jobType?: 'fulltime' | 'parttime' | 'contract' | 'internship' | 'temporary';
@@ -98,6 +96,7 @@ export interface JobDoc extends Document {
   postedAt?: Date;
   emails?: string[];
   // Extracted/derived fields from description (clearly labelled as derived)
+  keywordExtractionVersion?: number;
   derivedSkills?: string[];
   derivedExperienceYears?: string;
   derivedEducation?: string;
@@ -172,6 +171,7 @@ const jobSchema = new Schema<JobDoc>(
     title: { type: String, required: true },
     normalizedTitle: { type: String },
     description: { type: String, default: undefined },
+    descriptionEdited: Boolean,
     descriptionStatus: {
       type: String,
       enum: ['complete', 'partial', 'missing', 'blocked', 'closed'],
@@ -219,9 +219,6 @@ const jobSchema = new Schema<JobDoc>(
       required: true,
       index: true,
     },
-    aiScore: { type: Number },
-    aiScoreProvider: { type: String },
-    aiScoredAt: { type: Date },
 
     // Phase 6A: JobSpy-specific fields
     jobType: {
@@ -235,6 +232,7 @@ const jobSchema = new Schema<JobDoc>(
     postedAt: { type: Date },
     emails: [{ type: String }],
     // Extracted/derived fields from description (clearly labelled as derived)
+    keywordExtractionVersion: Number,
     derivedSkills: [{ type: String }],
     derivedExperienceYears: { type: String },
     derivedEducation: { type: String },
@@ -372,62 +370,3 @@ userJobSchema.index({ ownerId: 1, jobId: 1 }, { unique: true });
 
 export const UserJob: Model<UserJobDoc> =
   mongoose.models.UserJob ?? mongoose.model<UserJobDoc>('UserJob', userJobSchema);
-
-export interface SavedSearchDoc extends Document {
-  ownerId: mongoose.Types.ObjectId;
-  name: string;
-  keywords?: string[];
-  includeTitles?: string[];
-  excludeTitles?: string[];
-  includeCompanies?: string[];
-  excludeCompanies?: string[];
-  locations?: string[];
-  remoteTypes?: RemoteType[];
-  employmentTypes?: EmploymentType[];
-  seniorities?: Seniority[];
-  salaryMin?: number;
-  salaryMax?: number;
-  postingAgeDays?: number;
-  sources?: JobSource[];
-  isScheduled: boolean;
-  lastRunAt?: Date;
-  nextRunAt?: Date;
-  status: 'active' | 'paused' | 'error';
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-const savedSearchSchema = new Schema<SavedSearchDoc>(
-  {
-    ownerId: { type: Schema.Types.ObjectId, required: true, index: true },
-    name: { type: String, required: true },
-    keywords: [{ type: String }],
-    includeTitles: [{ type: String }],
-    excludeTitles: [{ type: String }],
-    includeCompanies: [{ type: String }],
-    excludeCompanies: [{ type: String }],
-    locations: [{ type: String }],
-    remoteTypes: [{ type: String, enum: ['remote', 'hybrid', 'onsite', 'unspecified'] }],
-    employmentTypes: [{ type: String }],
-    seniorities: [{ type: String }],
-    salaryMin: { type: Number },
-    salaryMax: { type: Number },
-    postingAgeDays: { type: Number },
-    sources: [{ type: String }],
-    isScheduled: { type: Boolean, default: false, required: true },
-    lastRunAt: { type: Date },
-    nextRunAt: { type: Date },
-    status: {
-      type: String,
-      enum: ['active', 'paused', 'error'],
-      default: 'active',
-      required: true,
-    },
-  },
-  { timestamps: true }
-);
-
-savedSearchSchema.index({ ownerId: 1, status: 1 });
-
-export const SavedSearch: Model<SavedSearchDoc> =
-  mongoose.models.SavedSearch ?? mongoose.model<SavedSearchDoc>('SavedSearch', savedSearchSchema);

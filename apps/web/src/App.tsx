@@ -13,6 +13,7 @@ import { Scrape } from '@/pages/Scrape';
 import { ResumeTailorPage } from '@/pages/ResumeTailor';
 import { CoverLetterPage } from '@/pages/CoverLetter';
 import { Applications } from '@/pages/Applications';
+import { ApplicationAutopilot } from '@/pages/ApplicationAutopilot';
 import { GeneratedDocuments } from '@/pages/GeneratedDocuments';
 import {
   getCurrentUser,
@@ -102,6 +103,7 @@ export function App() {
                 <Route path="/jobs" element={<Jobs />} />
                 <Route path="/jobs/:jobId" element={<Jobs />} />
                 <Route path="/applications" element={<Applications />} />
+                <Route path="/applications/runs/:runId" element={<ApplicationAutopilot />} />
                 <Route path="/applications/:jobId" element={<Applications />} />
                 <Route path="/jobs/:jobId/tailor" element={<ResumeTailorPage />} />
                 <Route path="/jobs/:jobId/cover-letter" element={<CoverLetterPage />} />
