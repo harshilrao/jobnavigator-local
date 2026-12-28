@@ -35,6 +35,12 @@ function AgentProgress({ run }: { run: ApplicationRunView }) {
   const active = !report?.integrated && run.step === 'keywords' ? 'analyze' : run.step;
   const pipeline = report?.integrated ? planStages : agents;
   const model = (key: AgentStep) => report?.models[key];
+  const fallbackSteps = new Map<string, string[]>();
+  for (const [step, reason] of Object.entries({ ...report?.fallbacks, letterCheck: report?.letterCheck?.fallback })) {
+    if (!reason) continue;
+    const label = step === 'letterCheck' ? 'Letter check' : stages[step as AgentStep];
+    fallbackSteps.set(reason, [...(fallbackSteps.get(reason) ?? []), label]);
+  }
   return <>
     {(report?.integrated || report?.models.letter?.startsWith('ChatGPT')) && <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-sm font-medium">Strategy and writing · ATS suggestions · Final revision</span>
@@ -64,8 +70,8 @@ function AgentProgress({ run }: { run: ApplicationRunView }) {
         </li>;
       })}
     </ol>
-    {report?.fallbacks && Object.entries(report.fallbacks).map(([step, reason]) =>
-      <p className="text-sm text-amber-800 dark:text-amber-300" key={step}>{stages[step as AgentStep]} · {reason} Used {model(step as AgentStep)}.</p>)}
+    {[...fallbackSteps].map(([reason, steps]) =>
+      <p className="text-sm text-amber-800 dark:text-amber-300" key={reason}>{reason} Fallback used for {steps.join(', ')}.</p>)}
     {(report?.strategy || report?.feedback) && <div className="grid gap-4 rounded-xl bg-slate-50 p-4 sm:grid-cols-2 dark:bg-slate-800/60">
       {report.strategy && <div><h3 className="mb-1 text-sm font-semibold">Resume strategy</h3><p className={text}>{report.strategy}</p></div>}
       {report.feedback && <div><h3 className="mb-1 text-sm font-semibold">Final review</h3><p className={text}>{report.feedback}</p></div>}

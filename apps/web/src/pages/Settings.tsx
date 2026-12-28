@@ -159,7 +159,7 @@ export function Settings({
           AI provider
         </h3>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-          Autopilot uses FCC alongside your optional ChatGPT connection. Local preparation uses Ollama.
+          Autopilot can use ChatGPT and free FCC backups. Local preparation uses Ollama.
         </p>
         {providersLoading ? (
           <div className="text-sm text-slate-500">Loading providers…</div>

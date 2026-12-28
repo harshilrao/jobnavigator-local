@@ -5,7 +5,7 @@ import {
 } from '@jobnavigator/shared';
 import { activePlan, agentJson } from '../ai/chatgpt/inference';
 import { fieldLabel } from '../resumes/autopilot/activity';
-import { fccClient, FccError } from '../ai/fccClient';
+import { FccError } from '../ai/fccClient';
 import { event, record } from '../resumes/autopilot/activity';
 import { validateResume } from '../resumes/resumeValidation';
 import { editable, matchEdits } from '../resumes/tailor/improveMatch';
@@ -71,7 +71,7 @@ function applyEdits(work: RunWork, offered: Set<string>, edits: z.infer<typeof m
 export async function runAgent(step: Preparation, work: RunWork, signal: AbortSignal, settings: AiModelSettings, upload?: string, owner?: string) {
   const report = work.agents!;
   const { baseline, description, progress } = work.optimizer;
-  const plan = owner && await activePlan(owner);
+  const plan = owner ? await activePlan(owner) : undefined;
   if (plan && (step === 'analyze' || step === 'write') && !work.regenerate) report.integrated = true;
   if (report.integrated || plan) settings = { ...settings, freeOnly: true };
   const ask = async <T>(system: string, input: unknown, schema: z.ZodType<T, z.ZodTypeDef, unknown>) => {
@@ -82,9 +82,8 @@ export async function runAgent(step: Preparation, work: RunWork, signal: AbortSi
     const options = { signal, settings, maxTokens: step === 'keywords' ? 4000 : step === 'write' ? 5200 : undefined,
       temperature: step === 'write' || step === 'humanize' ? 0.3 : 0 };
     if (report.fallbacks) delete report.fallbacks[step];
-    const answer = owner && (step === 'write' || step === 'verify')
-      ? await agentJson(owner, step, [...messages], schema, options, reason => { (report.fallbacks ??= {})[step] = reason; })
-      : await fccClient().json(step, [...messages], schema, options);
+    const answer = await agentJson(plan, step, [...messages], schema, options,
+      reason => { (report.fallbacks ??= {})[step] = reason; });
     report.models[step] = answer.model;
     return answer.value;
   };
@@ -114,7 +113,7 @@ export async function runAgent(step: Preparation, work: RunWork, signal: AbortSi
       'Return {"edits":[{"id":"fieldId","text":"complete replacement"}]}. Use only supplied field ids.',
     ].join(' '), { ...brief, fields, checks }, matchEdits).catch(error => {
       signal.throwIfAborted();
-      if (!(error instanceof FccError) || !settings.automaticFallback) throw error;
+      if (!(error instanceof FccError) || !settings.automaticFallback || plan?.profile.options.astraFirst) throw error;
       (report.fallbacks ??= {}).optimize = 'ATS suggestions unavailable. Used local keyword and readability checks.';
       report.models.optimize = 'Local scoring';
       return { edits: [] };

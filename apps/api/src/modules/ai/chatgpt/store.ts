@@ -19,7 +19,8 @@ export interface Profile {
   subject?: string;
   email?: string;
   session?: Session;
-  paused?: string;
+  // Older profiles and access errors store a plain message.
+  paused?: string | { usageLimit: true; message: string };
   options: PlanOptions;
 }
 export interface Accounts {

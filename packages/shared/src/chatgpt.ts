@@ -7,6 +7,8 @@ export const usageUrl = 'https://chatgpt.com/settings/usage';
 const model = z.string().trim().max(200).regex(/^[A-Za-z0-9._:/-]*$/).nullable();
 export const planOptions = z.object({
   enabled: z.boolean(),
+  // Keep the per-role preferences intact when switching back from Astra.
+  astraFirst: z.boolean().optional(),
   models: z.object({ write: model, verify: model, letter: model }).strict(),
 }).strict();
 export type PlanOptions = z.infer<typeof planOptions>;
@@ -25,3 +27,8 @@ export type PlanAction =
   | { action: 'save'; id: string; options: PlanOptions };
 
 export type PlanModel = { slug: string; display_name: string };
+
+// Use the account's catalog order and model IDs, including versioned Astra models.
+export function firstAstraModel(models: PlanModel[]) {
+  return models.find(({ slug, display_name }) => /(?:^|[^a-z0-9])astra(?:$|[^a-z0-9])/i.test(slug + ' ' + display_name));
+}

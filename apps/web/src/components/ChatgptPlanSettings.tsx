@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { planRoles, usageUrl, type PlanModel, type PlanOptions, type PlanView } from '@jobnavigator/shared';
+import { firstAstraModel, planRoles, usageUrl, type PlanModel, type PlanOptions, type PlanView } from '@jobnavigator/shared';
 import { applicationError, changePlan, getPlan, getPlanModels, startPlanSignIn } from '@/lib/api';
 
 const labels = { write: 'Strategy and resume', verify: 'Hiring manager review', letter: 'Cover letter' };
@@ -13,7 +13,9 @@ const manage = <a className="text-sm font-semibold text-indigo-700 underline dar
 export function ChatgptPlanSettings() {
   const [view, setView] = useState<PlanView>();
   const [draft, setDraft] = useState<PlanOptions>();
-  const [models, setModels] = useState<PlanModel[]>([]);
+  const [catalog, setCatalog] = useState<PlanModel[]>();
+  const models = catalog ?? [];
+  const astra = firstAstraModel(models);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [login, setLogin] = useState('');
@@ -45,10 +47,10 @@ export function ChatgptPlanSettings() {
 
   useEffect(() => {
     let stopped = false;
-    setModels([]);
+    setCatalog(undefined);
     if (active?.granted && !view?.paused && !view?.pending) {
       void getPlanModels(active.id).then(list => {
-        if (!stopped) setModels(list);
+        if (!stopped) setCatalog(list);
       }).catch(e => { if (!stopped) setError(applicationError(e)); });
     }
     return () => { stopped = true; };
@@ -88,7 +90,7 @@ export function ChatgptPlanSettings() {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 id="plan-heading" className="text-base font-semibold">ChatGPT plan</h2>
-        <p className={muted}>Connect your personal plan for resume writing, final review and cover letters.</p>
+        <p className={muted}>Connect your plan to use Astra for every Autopilot step or choose models for writing and review.</p>
       </div>
       <span className={'rounded-full px-3 py-1 text-xs font-semibold ' + (using
         ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200')}>
@@ -98,7 +100,7 @@ export function ChatgptPlanSettings() {
     </div>
     <div className="space-y-1 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
       <p className={muted}>Eligible requests use your included allowance. Set app limits and leave extra credits off in ChatGPT to avoid extra spending. {manage}</p>
-      <p className={muted}>Autopilot shares the job and resume with the selected providers. FCC handles analysis, ATS suggestions, letter checks and optional free backups. Local preparation stays in Ollama.</p>
+      <p className={muted}>Autopilot shares the job and resume with the providers it uses. Free FCC agents can use external providers. Local preparation stays in Ollama.</p>
     </div>
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-700 dark:text-red-300">
       {error}<button className={button} onClick={() => { setError(''); setReload(n => n + 1); setCatalogVersion(n => n + 1); }}>Refresh</button>
@@ -126,7 +128,20 @@ export function ChatgptPlanSettings() {
           <input type="checkbox" role="switch" checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />
           Use my ChatGPT plan in Autopilot
         </label>
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="space-y-1 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input type="checkbox" role="switch" checked={!!draft.astraFirst}
+              disabled={!draft.enabled || (!astra && !draft.astraFirst)}
+              onChange={e => setDraft({ ...draft, astraFirst: e.target.checked })} />
+            Use Astra first
+          </label>
+          <p className={muted}>{astra ? astra.display_name : 'Astra'} handles every AI step, from job analysis through the final letter check.
+            With <strong>Automatic fallback</strong> on, free or local FCC agents take over when ChatGPT reports a usage limit.</p>
+          {catalog && !astra && <p className="text-sm text-amber-800 dark:text-amber-300" role="status">
+            This account doesn’t list an Astra model. Refresh ChatGPT models or choose a different account.
+          </p>}
+        </div>
+        {!draft.astraFirst && <div className="grid gap-3 md:grid-cols-3">
           {planRoles.map(role => {
             const value = draft.models[role];
             return <label className="min-w-0 text-sm font-medium" key={role}>{labels[role]}
@@ -140,10 +155,12 @@ export function ChatgptPlanSettings() {
               </select>
             </label>;
           })}
-        </div>
-        <p className={muted}>With plan usage on, FCC choices are restricted to free or local models. The Automatic fallback switch below also controls fallback from ChatGPT.</p>
+        </div>}
+        <p className={muted}>{draft.astraFirst
+          ? 'Your individual model choices stay saved. After the limit resets, select Resume plan requests here to use Astra again.'
+          : 'FCC handles analysis, skills, ATS suggestions and letter checks. With plan usage on, FCC uses only free or local models. Automatic fallback also applies to failed ChatGPT requests.'}</p>
         <div className="flex flex-wrap gap-2">
-          <button className={primary} disabled={JSON.stringify(draft) === JSON.stringify(view.options)}
+          <button className={primary} disabled={(draft.enabled && !!draft.astraFirst && !astra) || JSON.stringify(draft) === JSON.stringify(view.options)}
             onClick={() => void change({ action: 'save', id: active.id, options: draft })}>Save ChatGPT settings</button>
           <button className={button} onClick={() => { setError(''); setCatalogVersion(n => n + 1); }}>Refresh ChatGPT models</button>
         </div>

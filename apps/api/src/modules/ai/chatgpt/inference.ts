@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type AiModelSettings, type PlanModel, type PlanRole } from '@jobnavigator/shared';
+import { firstAstraModel, type AgentStep, type AiModelSettings, type PlanModel } from '@jobnavigator/shared';
 import { FccError, fccClient } from '../fccClient';
 import { parseModelJson, type LLMMessage } from '../llm/llmClient';
 import { accessToken, resource } from './session';
@@ -7,11 +7,18 @@ import { accounts, current, granted, update, type Profile } from './store';
 
 export async function activePlan(owner: string) {
   const p = current(await accounts(owner));
-  return p?.options.enabled && granted(p) ? p : undefined;
+  if (p?.options.enabled && p.options.astraFirst && !granted(p)) {
+    throw new FccError('Reconnect ChatGPT in Settings to use Astra first.');
+  }
+  return p?.options.enabled && granted(p) ? { owner, profile: p } : undefined;
 }
 
+class PlanUsageLimit extends FccError {}
+
 async function problem(owner: string, id: string, token: string, code?: string, status?: number): Promise<never> {
-  const limit = code === 'subscription_sharing_usage_limit_exceeded' || status === 429;
+  // A generic 429 may just be transient throttling. Only a confirmed plan
+  // limit should pause the account and hand an Astra run to other providers.
+  const limit = code === 'subscription_sharing_usage_limit_exceeded';
   const invalid = status === 401 || code === 'subscription_sharing_invalid_user';
   const forbidden = status === 403 || code === 'subscription_sharing_user_not_eligible';
   if (limit || invalid || forbidden) {
@@ -21,12 +28,13 @@ async function problem(owner: string, id: string, token: string, code?: string, 
     await update(owner, data => {
       const profile = data.profiles.find(p => p.id === id);
       if (profile?.session?.access === token) {
-        profile.paused = message;
+        profile.paused = limit ? { usageLimit: true, message } : message;
         if (invalid) delete profile.session;
       }
     });
-    throw new FccError(message);
+    throw limit ? new PlanUsageLimit(message) : new FccError(message);
   }
+  if (status === 429) throw new FccError('ChatGPT is temporarily rate limited. Retry later.', true);
   throw new FccError('ChatGPT could not complete this request. Check Settings or retry later.');
 }
 
@@ -55,10 +63,13 @@ export async function planModels(owner: string, id: string, signal?: AbortSignal
   return models.filter(m => m.visibility === 'list').map(m => ({ slug: m.slug, display_name: m.display_name || m.slug }));
 }
 
-async function complete(owner: string, profile: Profile, role: PlanRole, messages: LLMMessage[], signal?: AbortSignal) {
-  if (profile.paused) throw new FccError(profile.paused);
+async function complete(owner: string, profile: Profile, preferred: string, messages: LLMMessage[], signal?: AbortSignal) {
+  if (profile.paused) {
+    throw typeof profile.paused === 'string' ? new FccError(profile.paused) : new PlanUsageLimit(profile.paused.message);
+  }
   const models = await planModels(owner, profile.id, signal);
-  const model = profile.options.models[role] || models[0]?.slug;
+  const model = profile.options.astraFirst ? firstAstraModel(models)?.slug : preferred || models[0]?.slug;
+  if (profile.options.astraFirst && !model) throw new FccError('ChatGPT does not list an Astra model for this account.');
   if (!model || !models.some(m => m.slug === model)) throw new FccError('Choose an available ChatGPT model in Settings.');
   const { response, token } = await request(owner, profile.id, signal, {
     model, store: false, stream: true,
@@ -101,25 +112,29 @@ async function complete(owner: string, profile: Profile, role: PlanRole, message
 
 // Keep the route selection on the server. A failed plan request can use only
 // explicitly free/local FCC models, and only if automatic fallback is enabled.
-export async function agentJson<T>(owner: string, role: PlanRole, messages: LLMMessage[],
+export async function agentJson<T>(plan: Awaited<ReturnType<typeof activePlan>>, task: AgentStep | 'letterCheck', messages: LLMMessage[],
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   options: { settings: AiModelSettings; signal?: AbortSignal; maxTokens?: number; temperature?: number },
   onFallback: (reason: string) => void) {
-  const profile = await activePlan(owner);
+  const profile = plan?.profile;
+  const role = task === 'letterCheck' ? 'verify' : task;
+  const preferred = profile?.options.astraFirst ? ''
+    : task === 'write' || task === 'verify' || task === 'letter' ? profile?.options.models[task] : null;
   const settings = profile ? { ...options.settings, freeOnly: true } : options.settings;
   let fallback: string | undefined;
-  if (profile && profile.options.models[role] !== null) {
+  if (plan && preferred != null) {
     try {
-      const result = await complete(owner, profile, role, messages, options.signal);
+      const result = await complete(plan.owner, plan.profile, preferred, messages, options.signal);
       options.signal?.throwIfAborted();
       const parsed = schema.safeParse(parseModelJson(result.content));
-      if (!parsed.success) throw new FccError('ChatGPT returned an invalid ' + (role === 'letter' ? 'cover letter' : 'resume edit') + '.');
+      if (!parsed.success) throw new FccError('ChatGPT returned invalid fields for ' + task + '.');
       return { model: result.model, value: parsed.data };
     } catch (error) {
       options.signal?.throwIfAborted();
       const problem = error instanceof FccError ? error : new FccError('ChatGPT is unavailable. Check your connection in Settings.');
-      if (!settings.automaticFallback) throw problem;
-      if (role === 'verify' && !profile.paused) {
+      if (!settings.automaticFallback || (plan.profile.options.astraFirst && !(problem instanceof PlanUsageLimit))) throw problem;
+      // A denied request produced no review, so the free reviewer still has its full budget.
+      if (role === 'verify' && !plan.profile.paused && !(problem instanceof PlanUsageLimit)) {
         if (settings.maxReviewAttempts <= 1) throw problem;
         settings.maxReviewAttempts--;
       }

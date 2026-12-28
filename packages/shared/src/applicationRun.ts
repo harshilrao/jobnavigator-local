@@ -100,7 +100,7 @@ export interface AgentReport {
   }>>;
   reverted?: number;
   letterOmitted?: boolean;
-  letterCheck?: { model: string; removed: number };
+  letterCheck?: { model: string; removed: number; fallback?: string };
 }
 
 export interface ApplicationRunSummary {

@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { planOptions, planRoles, type PlanView } from '@jobnavigator/shared';
+import { firstAstraModel, planOptions, planRoles, type PlanView } from '@jobnavigator/shared';
 import type { AuthenticatedRequest } from '../../auth/auth.middleware';
 import { FccError } from '../fccClient';
 import { accounts, current, granted, update } from './store';
@@ -22,7 +22,8 @@ const actions = z.discriminatedUnion('action', [
 async function view(owner: string): Promise<PlanView> {
   const data = await accounts(owner);
   const p = current(data);
-  return { ...progress(owner), active: p?.id, options: p?.options, paused: p?.paused,
+  return { ...progress(owner), active: p?.id, options: p?.options,
+    paused: typeof p?.paused === 'string' ? p.paused : p?.paused?.message,
     welcome: granted(p) && !data.welcomed,
     accounts: data.profiles.map(item => ({
       id: item.id, label: (item.email || 'ChatGPT') + ' · ' + item.id.slice(0, 6),
@@ -65,9 +66,12 @@ chatgptRouter.post('/', endpoint(async (owner, req) => {
       : 'Signed out locally. Remote revocation could not be confirmed. Disconnect JobNavigator in ChatGPT Settings.' };
   }
   if (action.action === 'select') cancelSignIn(owner);
-  if (action.action === 'save' && action.options.enabled && planRoles.some(role => action.options.models[role])) {
+  if (action.action === 'save' && action.options.enabled &&
+      (action.options.astraFirst || planRoles.some(role => action.options.models[role]))) {
     const available = await planModels(owner, action.id);
-    if (planRoles.some(role => action.options.models[role] && !available.some(m => m.slug === action.options.models[role]))) {
+    if (action.options.astraFirst) {
+      if (!firstAstraModel(available)) throw new FccError('ChatGPT does not list an Astra model for this account.');
+    } else if (planRoles.some(role => action.options.models[role] && !available.some(m => m.slug === action.options.models[role]))) {
       throw new FccError('Refresh models and choose a model available to this account.');
     }
   }

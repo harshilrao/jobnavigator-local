@@ -119,7 +119,7 @@ export function AiModelSettingsPanel({ provider, refreshing, refresh }: {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 id="ai-model-title" className="text-base font-semibold">AI models</h2>
-        <p className={muted}>Choose FCC agents and backups. Enabled ChatGPT roles take priority and combine writing with strategy and humanizing with review.</p>
+        <p className={muted}>Choose FCC agents and backups. If you use Astra first, keep Automatic fallback on so free FCC agents can take over at a ChatGPT usage limit.</p>
       </div>
       <button type="button" className={secondary} disabled={refreshing || saving} onClick={refresh}>
         {refreshing ? 'Refreshing…' : 'Refresh models'}
