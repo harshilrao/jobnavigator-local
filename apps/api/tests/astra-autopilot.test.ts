@@ -134,3 +134,42 @@ it('keeps legacy role choices, analysis and letter checks unchanged without Astr
   await expect(ask('letter')).resolves.toMatchObject({ model: 'ChatGPT · other' });
   expect(fallback).not.toHaveBeenCalled();
 });
+
+it('runs five stages on a visible non-Astra model and excludes unsupported skills and figures', async () => {
+  profile.options = { ...profile.options, astraFirst: false, planFirst: 'other', compact: true };
+  const description = 'Required skills: SQL and Python';
+  const resume = CanonicalResumeSchema.parse({ basics: { name: 'Pat', summary: 'I use SQL.' }, skills: [{ name: 'SQL' }] });
+  const { run: optimizer, draft } = prepareDraft('test', resume, description, []);
+  const work: RunWork = { optimizer, draft, best: draft, original: resumeMatch(resume, description, []),
+    sourceId: owner, sourceName: 'Test', inputHash: '', scoreVersion: 1, useOriginal: false, questions: [], additional: '',
+    agents: { models: {}, requirements: [], keywords: [], edits: {} } };
+  for (const value of [
+    { requirements: ['SQL', 'Fabricated'], keywords: ['SQL', 'Python'], resumeSkills: ['Python', 'Java'] },
+    { edits: [{ id: 'summary', text: 'Improved SQL latency by 50%.' }] },
+    { edits: [], note: 'Checked' }, { body_paragraphs: ['I use SQL.'] }, { verdicts: ['keep'] },
+  ]) request.mockResolvedValueOnce(catalog()).mockResolvedValueOnce(success(value));
+  const signal = new AbortController().signal;
+  for (const step of ['analyze', 'write', 'verify'] as const) await runAgent(step, work, signal, settings, undefined, owner);
+  expect(work.agents).toMatchObject({ compact: true, requirements: ['SQL'], feedback: 'Checked', edits: { write: { rejected: 1 } } });
+  expect(work.draft.skills.map(s => s.name)).toEqual(['SQL']);
+  expect(work.draft.basics.summary).toBe('I use SQL.');
+  await composeApplicationLetter(owner, 'job', owner, work.draft, [], { signal, onChecked: vi.fn() });
+  const calls = request.mock.calls.filter(([, init]) => init?.body);
+  expect(calls).toHaveLength(5);
+  expect(calls.every(([, init]) => JSON.parse(String(init?.body)).model === 'other')).toBe(true);
+});
+
+it('keeps a temporary usage check failure on the plan and hands off only at a confirmed limit', async () => {
+  profile.options = { ...profile.options, astraFirst: false, planFirst: '' };
+  request.mockResolvedValueOnce(catalog())
+    .mockResolvedValueOnce(Response.json({ error: { code: 'subscription_sharing_usage_unavailable' } }, { status: 503 }))
+    .mockResolvedValueOnce(catalog())
+    .mockResolvedValueOnce(stream({ type: 'response.failed', response: { error: limit } }))
+    .mockResolvedValueOnce(discovery()).mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());
+  await expect(ask('write')).rejects.toMatchObject({ retryable: true });
+  expect(profile.paused).toBeUndefined();
+  expect(fallback).not.toHaveBeenCalled();
+  await expect(ask('verify')).resolves.toMatchObject({ model: free });
+  await expect(ask('answer')).resolves.toMatchObject({ model: free });
+  expect(request).toHaveBeenCalledTimes(7);
+});

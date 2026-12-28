@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@jobnavigator/shared": "file:../../packages/shared",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@xmldom/xmldom": "0.8.15",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",

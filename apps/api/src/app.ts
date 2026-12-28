@@ -1,3 +1,6 @@
+import { connections } from './modules/integrations/access';
+import { mcpRouter } from './modules/integrations/mcp';
+import { extensionRouter } from './modules/integrations/extension';
 import express, { type Application } from 'express';
 import cors from 'cors';
 import { requestIdMiddleware } from './middleware/request-id';
@@ -42,6 +45,9 @@ export function createApp(): Application {
   });
 
   app.use('/api/health', healthRouter);
+  app.use('/api/connections', connections);
+  app.use('/api/mcp', mcpRouter);
+  app.use('/api/extension', extensionRouter);
 
   // Public auth routes (register/login/logout/refresh/me).
   app.use('/api/auth', authRouter);

@@ -1,4 +1,5 @@
 import { type RequestHandler, type Request } from 'express';
+import { withUsage } from '../ai/usage';
 import { verifyAccessToken } from './auth.service';
 
 export interface AuthenticatedRequest extends Request {
@@ -26,7 +27,7 @@ export const requireAuth: RequestHandler = (req, res, next) => {
     res.status(401).json({ error: 'request_error', message: 'Invalid or expired access token' });
     return;
   }
-  next();
+  withUsage((req as AuthenticatedRequest).user!.id, req.baseUrl.split('/')[2] || 'api', next);
 };
 
 export const optionalAuth: RequestHandler = (req, _res, next) => {

@@ -1,7 +1,9 @@
 import { Types } from 'mongoose';
+import { activePlan } from '../ai/chatgpt/inference';
+import { FccError } from '../ai/fccClient';
 import { getEnv } from '../../config/env';
 import {
-  ApplicationRunActionSchema, KeywordSuggestionSchema, StartApplicationRunSchema, groupResumeSkills, matchTarget, resumeQuality,
+  usesPlanFirst, ApplicationRunActionSchema, KeywordSuggestionSchema, StartApplicationRunSchema, groupResumeSkills, matchTarget, resumeQuality,
   scanAutoResume, resumeContributionKey, type CanonicalResume, type DraftMetrics, type MatchBreakdown,
   type ApplicationRunView, type ApplicationRunSummary, type ApplicationView,
 } from '@jobnavigator/shared';
@@ -140,7 +142,13 @@ export async function startApplicationRun(ownerId: string, input: unknown) {
   if (!parsed.success) throw new ApplicationError('Select a posting and base resume.', 400);
   const { jobId, resumeId, fcc } = parsed.data;
   if (fcc && !getEnv().FCC_PROXY_ENABLED) {
-    throw new ApplicationError('Set FCC_PROXY_ENABLED=true in .env.local and restart the API and worker to use FCC Autopilot.', 400);
+    const plan = await activePlan(ownerId).catch(error => {
+      if (error instanceof FccError) throw new ApplicationError(error.message, 400);
+      throw error;
+    });
+    if (!usesPlanFirst(plan?.profile.options)) {
+      throw new ApplicationError('Enable ChatGPT first in Settings or set FCC_PROXY_ENABLED=true in .env.local and restart the API and worker.', 400);
+    }
   }
   const job = await getJob(ownerId, jobId);
   if (!job) throw new ApplicationError('Job not found.', 404);

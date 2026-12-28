@@ -91,6 +91,7 @@ export interface AgentReport {
   requirements: string[];
   keywords: string[];
   integrated?: boolean;
+  compact?: boolean;
   strategy?: string;
   feedback?: string;
   suggestions?: number;

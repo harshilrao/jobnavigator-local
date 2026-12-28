@@ -119,7 +119,7 @@ export function AiModelSettingsPanel({ provider, refreshing, refresh }: {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 id="ai-model-title" className="text-base font-semibold">AI models</h2>
-        <p className={muted}>Choose FCC agents and backups. If you use Astra first, keep Automatic fallback on so free FCC agents can take over at a ChatGPT usage limit.</p>
+        <p className={muted}>Choose FCC agents and backups. With ChatGPT first or Astra first, enable Automatic fallback to switch to free or local FCC models at a confirmed plan limit.</p>
       </div>
       <button type="button" className={secondary} disabled={refreshing || saving} onClick={refresh}>
         {refreshing ? 'Refreshing…' : 'Refresh models'}
@@ -152,7 +152,7 @@ export function AiModelSettingsPanel({ provider, refreshing, refresh }: {
             checked={draft.automaticFallback} onChange={e => edit({ ...draft, automaticFallback: e.target.checked })} />
           <span><span className="text-sm font-medium">Automatic fallback</span>
             <span className={muted + ' block'}>{draft.automaticFallback
-              ? 'Try a backup if the primary fails.' : 'Use only the primary. Backup choices stay saved.'}</span>
+              ? 'Try a backup for failed FCC calls. ChatGPT first switches only at a confirmed plan limit.' : 'Use only the primary. Backup choices stay saved.'}</span>
           </span>
         </label>
         <div>

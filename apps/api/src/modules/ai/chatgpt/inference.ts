@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { firstAstraModel, type AgentStep, type AiModelSettings, type PlanModel } from '@jobnavigator/shared';
+import { metered, readUsage } from '../usage';
+import { firstAstraModel, usesPlanFirst, type AgentStep, type AiModelSettings, type PlanModel } from '@jobnavigator/shared';
 import { FccError, fccClient } from '../fccClient';
 import { parseModelJson, type LLMMessage } from '../llm/llmClient';
 import { accessToken, resource } from './session';
@@ -7,8 +8,8 @@ import { accounts, current, granted, update, type Profile } from './store';
 
 export async function activePlan(owner: string) {
   const p = current(await accounts(owner));
-  if (p?.options.enabled && p.options.astraFirst && !granted(p)) {
-    throw new FccError('Reconnect ChatGPT in Settings to use Astra first.');
+  if (p?.options.enabled && usesPlanFirst(p.options) && !granted(p)) {
+    throw new FccError('Reconnect ChatGPT in Settings to use your plan first.');
   }
   return p?.options.enabled && granted(p) ? { owner, profile: p } : undefined;
 }
@@ -17,7 +18,7 @@ class PlanUsageLimit extends FccError {}
 
 async function problem(owner: string, id: string, token: string, code?: string, status?: number): Promise<never> {
   // A generic 429 may just be transient throttling. Only a confirmed plan
-  // limit should pause the account and hand an Astra run to other providers.
+  // limit should pause the account and route a plan-first run to FCC.
   const limit = code === 'subscription_sharing_usage_limit_exceeded';
   const invalid = status === 401 || code === 'subscription_sharing_invalid_user';
   const forbidden = status === 403 || code === 'subscription_sharing_user_not_eligible';
@@ -33,6 +34,9 @@ async function problem(owner: string, id: string, token: string, code?: string, 
       }
     });
     throw limit ? new PlanUsageLimit(message) : new FccError(message);
+  }
+  if (status === 503 || code === 'subscription_sharing_usage_unavailable') {
+    throw new FccError('ChatGPT usage is temporarily unavailable. Retry later.', true);
   }
   if (status === 429) throw new FccError('ChatGPT is temporarily rate limited. Retry later.', true);
   throw new FccError('ChatGPT could not complete this request. Check Settings or retry later.');
@@ -63,7 +67,7 @@ export async function planModels(owner: string, id: string, signal?: AbortSignal
   return models.filter(m => m.visibility === 'list').map(m => ({ slug: m.slug, display_name: m.display_name || m.slug }));
 }
 
-async function complete(owner: string, profile: Profile, preferred: string, messages: LLMMessage[], signal?: AbortSignal) {
+async function complete(owner: string, profile: Profile, task: string, preferred: string, messages: LLMMessage[], signal?: AbortSignal) {
   if (profile.paused) {
     throw typeof profile.paused === 'string' ? new FccError(profile.paused) : new PlanUsageLimit(profile.paused.message);
   }
@@ -71,6 +75,14 @@ async function complete(owner: string, profile: Profile, preferred: string, mess
   const model = profile.options.astraFirst ? firstAstraModel(models)?.slug : preferred || models[0]?.slug;
   if (profile.options.astraFirst && !model) throw new FccError('ChatGPT does not list an Astra model for this account.');
   if (!model || !models.some(m => m.slug === model)) throw new FccError('Choose an available ChatGPT model in Settings.');
+  return metered('chatgpt', model, task, false, async report => {
+    const result = await generate(owner, profile, model, messages, signal);
+    report(readUsage(result.usage, result.actual));
+    return { model: 'ChatGPT · ' + model, content: result.content };
+  });
+}
+
+async function generate(owner: string, profile: Profile, model: string, messages: LLMMessage[], signal?: AbortSignal) {
   const { response, token } = await request(owner, profile.id, signal, {
     model, store: false, stream: true,
     instructions: messages.filter(m => m.role === 'system').map(m => m.content).join('\n'),
@@ -99,7 +111,7 @@ async function complete(owner: string, profile: Profile, preferred: string, mess
             .flatMap((item: {content: unknown[]}) => item.content)
             .filter((part: {type: string}) => part.type === 'output_text')
             .map((part: {text: string}) => part.text).join('');
-          return { content: final || output, model: 'ChatGPT · ' + model };
+          return { content: final || output, usage: event.response.usage, actual: event.response.model };
         }
         if (event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') {
           return problem(owner, profile.id, token, event.response?.error?.code ?? event.error?.code ?? event.code);
@@ -112,19 +124,19 @@ async function complete(owner: string, profile: Profile, preferred: string, mess
 
 // Keep the route selection on the server. A failed plan request can use only
 // explicitly free/local FCC models, and only if automatic fallback is enabled.
-export async function agentJson<T>(plan: Awaited<ReturnType<typeof activePlan>>, task: AgentStep | 'letterCheck', messages: LLMMessage[],
+export async function agentJson<T>(plan: Awaited<ReturnType<typeof activePlan>>, task: AgentStep | 'letterCheck' | 'answer', messages: LLMMessage[],
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   options: { settings: AiModelSettings; signal?: AbortSignal; maxTokens?: number; temperature?: number },
   onFallback: (reason: string) => void) {
   const profile = plan?.profile;
-  const role = task === 'letterCheck' ? 'verify' : task;
-  const preferred = profile?.options.astraFirst ? ''
-    : task === 'write' || task === 'verify' || task === 'letter' ? profile?.options.models[task] : null;
+  const role = task === 'letterCheck' ? 'verify' : task === 'answer' ? 'write' : task;
+  const preferred = profile?.options.astraFirst ? '' : profile?.options.planFirst != null ? profile.options.planFirst
+    : task === 'answer' ? profile?.options.models.write : task === 'write' || task === 'verify' || task === 'letter' ? profile?.options.models[task] : null;
   const settings = profile ? { ...options.settings, freeOnly: true } : options.settings;
   let fallback: string | undefined;
   if (plan && preferred != null) {
     try {
-      const result = await complete(plan.owner, plan.profile, preferred, messages, options.signal);
+      const result = await complete(plan.owner, plan.profile, task, preferred, messages, options.signal);
       options.signal?.throwIfAborted();
       const parsed = schema.safeParse(parseModelJson(result.content));
       if (!parsed.success) throw new FccError('ChatGPT returned invalid fields for ' + task + '.');
@@ -132,7 +144,7 @@ export async function agentJson<T>(plan: Awaited<ReturnType<typeof activePlan>>,
     } catch (error) {
       options.signal?.throwIfAborted();
       const problem = error instanceof FccError ? error : new FccError('ChatGPT is unavailable. Check your connection in Settings.');
-      if (!settings.automaticFallback || (plan.profile.options.astraFirst && !(problem instanceof PlanUsageLimit))) throw problem;
+      if (!settings.automaticFallback || (usesPlanFirst(plan.profile.options) && !(problem instanceof PlanUsageLimit))) throw problem;
       // A denied request produced no review, so the free reviewer still has its full budget.
       if (role === 'verify' && !plan.profile.paused && !(problem instanceof PlanUsageLimit)) {
         if (settings.maxReviewAttempts <= 1) throw problem;
@@ -143,9 +155,9 @@ export async function agentJson<T>(plan: Awaited<ReturnType<typeof activePlan>>,
     }
   }
   try {
-    return await fccClient().json(role, messages, schema, { ...options, settings });
+    return await fccClient().json(role, messages, schema, { ...options, settings, feature: task, handoff: !!fallback });
   } catch (error) {
     if (!fallback || !(error instanceof FccError)) throw error;
-    throw new FccError(fallback + ' Free fallback failed. ' + error.message);
+    throw new FccError(fallback + ' Free fallback failed. ' + error.message, error.retryable, error.retryAt);
   }
 }
