@@ -24,6 +24,11 @@ const agents = [
   ['humanize', 'Humanizer'], ['verify', 'Resume reviewer'], ['letter', 'Cover letter'],
 ] as const;
 
+const compactStages = [
+  ['analyze', 'Requirements & skills'], ['write', 'Resume writer'],
+  ['verify', 'ATS & factual review'], ['letter', 'Cover letter'], ['letterCheck', 'Letter fact check'],
+] as const;
+
 const planStages = [
   ['analyze', 'JD analysis'], ['keywords', 'Skills'], ['write', 'Strategy & writing'],
   ['optimize', 'ATS suggestions'], ['verify', 'Hiring manager review'], ['letter', 'Cover letter'],
@@ -33,8 +38,8 @@ function AgentProgress({ run }: { run: ApplicationRunView }) {
   const report = run.agents;
   const skillCount = run.skillGroups?.reduce((count, group) => count + group.names.length, 0);
   const active = !report?.integrated && run.step === 'keywords' ? 'analyze' : run.step;
-  const pipeline = report?.integrated ? planStages : agents;
-  const model = (key: AgentStep) => report?.models[key];
+  const pipeline = report?.compact ? compactStages : report?.integrated ? planStages : agents;
+  const model = (key: AgentStep | 'letterCheck') => key === 'letterCheck' ? report?.letterCheck?.model : report?.models[key];
   const fallbackSteps = new Map<string, string[]>();
   for (const [step, reason] of Object.entries({ ...report?.fallbacks, letterCheck: report?.letterCheck?.fallback })) {
     if (!reason) continue;
@@ -43,13 +48,13 @@ function AgentProgress({ run }: { run: ApplicationRunView }) {
   }
   return <>
     {(report?.integrated || report?.models.letter?.startsWith('ChatGPT')) && <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-sm font-medium">Strategy and writing · ATS suggestions · Final revision</span>
+      <span className="text-sm font-medium">{report?.compact ? 'Five-stage workflow · The letter includes a separate factual check' : 'Strategy and writing · ATS suggestions · Final revision'}</span>
       <a className={link} href={usageUrl} target="_blank" rel="noreferrer">Manage ChatGPT usage ↗</a>
     </div>}
-    <ol aria-label="Autopilot agents" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+    <ol aria-label="Autopilot agents" className={'grid grid-cols-2 gap-3 sm:grid-cols-3 ' + (report?.compact ? 'lg:grid-cols-5' : 'lg:grid-cols-6')}>
       {pipeline.map(([key, label], i) => {
         const current = active === key;
-        const omitted = key === 'letter' && report?.letterOmitted;
+        const omitted = (key === 'letter' || key === 'letterCheck') && report?.letterOmitted;
         const complete = !!model(key) && (report?.integrated || key !== 'analyze' || !!model('keywords'));
         const edits = key === 'write' || key === 'optimize' || key === 'humanize' || key === 'verify' ? report?.edits[key] : undefined;
         const status = current ? run.status === 'failed' ? 'Failed' : run.status === 'paused' ? 'Paused' : 'Working'

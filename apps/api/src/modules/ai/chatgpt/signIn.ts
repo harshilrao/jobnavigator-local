@@ -45,7 +45,7 @@ export async function startSignIn(owner: string, id?: string) {
     if (!selected) await update(owner, data => {
       if (!active() || data.profiles.some(p => p.client === client)) throw new Error('Registration conflict');
       data.profiles.push({ id: profileId, client,
-        options: { enabled: true, models: { write: '', verify: '', letter: '' } } });
+        options: { enabled: true, planFirst: '', compact: true, models: { write: '', verify: '', letter: '' } } });
     });
     const session = await exchange(client, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback });
     const identity = await verifyIdentity(session.identity, client, nonce);

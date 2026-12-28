@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { firstAstraModel, planOptions, planRoles, type PlanView } from '@jobnavigator/shared';
+import { firstAstraModel, usesPlanFirst, planOptions, planRoles, type PlanView } from '@jobnavigator/shared';
 import type { AuthenticatedRequest } from '../../auth/auth.middleware';
 import { FccError } from '../fccClient';
 import { accounts, current, granted, update } from './store';
@@ -67,9 +67,14 @@ chatgptRouter.post('/', endpoint(async (owner, req) => {
   }
   if (action.action === 'select') cancelSignIn(owner);
   if (action.action === 'save' && action.options.enabled &&
-      (action.options.astraFirst || planRoles.some(role => action.options.models[role]))) {
+      (usesPlanFirst(action.options) || planRoles.some(role => action.options.models[role]))) {
     const available = await planModels(owner, action.id);
-    if (action.options.astraFirst) {
+    if (action.options.astraFirst && action.options.planFirst != null) throw new FccError('Choose one routing policy.');
+    if (action.options.planFirst != null) {
+      if (!available.length || (action.options.planFirst && !available.some(m => m.slug === action.options.planFirst))) {
+        throw new FccError('Choose an available ChatGPT model.');
+      }
+    } else if (action.options.astraFirst) {
       if (!firstAstraModel(available)) throw new FccError('ChatGPT does not list an Astra model for this account.');
     } else if (planRoles.some(role => action.options.models[role] && !available.some(m => m.slug === action.options.models[role]))) {
       throw new FccError('Refresh models and choose a model available to this account.');

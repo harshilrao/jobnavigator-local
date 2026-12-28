@@ -1,3 +1,4 @@
+import { metered, readUsage } from './usage';
 import { z } from 'zod';
 import { agentModelFor, agentRoute, isFreeFccModel, type AiModelSettings } from '@jobnavigator/shared';
 import { getEnv, type Env } from '../../config/env';
@@ -72,12 +73,15 @@ const completion = z.object({
 // Buffer the bounded stream until completion. Never parse reasoning as an edit.
 async function readStream(response: Response) {
   const parts: string[] = [];
+  let usage, model;
   for (const line of (await response.text()).split(/\r?\n/)) {
     if (!line.startsWith('data:')) continue;
     const data = line.slice(5).trim();
-    if (data === '[DONE]') return { choices: [{ message: { content: parts.join('') } }] };
+    if (data === '[DONE]') return { usage, model, choices: [{ message: { content: parts.join('') } }] };
     if (!data) continue;
     const chunk = JSON.parse(data);
+    usage = chunk.usage ?? usage;
+    model = chunk.model ?? model;
     if (chunk.error) throw new FccError('FCC interrupted the model stream.', true);
     const text = chunk.choices?.[0]?.delta?.content;
     if (typeof text === 'string') parts.push(text);
@@ -163,7 +167,7 @@ export class FccClient {
   }
 
   async json<T>(task: FccTask, messages: LLMMessage[], schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-    options: { signal?: AbortSignal; temperature?: number; maxTokens?: number; settings?: AiModelSettings } = {}) {
+    options: { signal?: AbortSignal; temperature?: number; maxTokens?: number; settings?: AiModelSettings; feature?: string; handoff?: boolean } = {}) {
     const { settings, signal } = options;
     const row = settings && agentModelFor(settings, task);
     const defaults = this.candidates(task, settings?.freeOnly);
@@ -202,12 +206,17 @@ export class FccClient {
       for (;;) {
         attempts++;
         try {
-          const data = completion.safeParse(await this.request('/chat/completions', options.signal, {
-            model, stream: true, temperature: options.temperature ?? 0.1,
-            max_tokens: (options.maxTokens ?? 2200) + (reasoning ? 2048 : 0),
-            ...(reasoning && { reasoning_effort: 'low' }),
-            messages: repair ? [...messages, { role: 'user', content: JSON_ONLY_NUDGE + ' Use the specified fields and types.' }] : messages,
-          }));
+          const raw = await metered('fcc', model, options.feature ?? task, !!options.handoff || model !== models[0], async report => {
+            const response = await this.request('/chat/completions', options.signal, {
+              model, stream: true, stream_options: { include_usage: true }, temperature: options.temperature ?? 0.1,
+              max_tokens: (options.maxTokens ?? 2200) + (reasoning ? 2048 : 0),
+              ...(reasoning && { reasoning_effort: 'low' }),
+              messages: repair ? [...messages, { role: 'user', content: JSON_ONLY_NUDGE + ' Use the specified fields and types.' }] : messages,
+            });
+            report(readUsage(response?.usage, response?.model));
+            return response;
+          });
+          const data = completion.safeParse(raw);
           const content = data.success ? data.data.choices[0].message.content : '';
           const parsed = schema.safeParse(parseModelJson(content));
           if (parsed.success) return { value: parsed.data, model };

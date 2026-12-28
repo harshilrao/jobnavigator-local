@@ -14,6 +14,7 @@ import { compareReference, writeReference } from './run.comparison';
 import { keywordCoverage } from './run.coverage';
 import { exportPackage, loadInputs, omitLetter, postingQuestions, preparedAnswers, prepareLetter, previewResume,
   restoreAnswers, templatesCurrent } from './run.package';
+import { withUsage } from '../ai/usage';
 
 const leaseMs = 90_000;
 export async function claimApplicationStep() {
@@ -103,6 +104,12 @@ async function advance(run: RunRecord, signal: AbortSignal, renew: () => Promise
       return finishResume(work);
     }
     if (run.step === 'verify') return finishResume(work);
+    if (work.agents.compact && run.step === 'analyze') {
+      return save({ work, step: 'write' }, 'Requirements and skills ready. Writing the resume.');
+    }
+    if (work.agents.compact && run.step === 'write') {
+      return save({ work, step: 'verify' }, 'Comparing the draft with your original and checking ATS readability.');
+    }
     if (work.agents.integrated) {
       if (run.step === 'keywords') return save({ work, step: 'write' }, 'Choosing priorities and writing the full resume.');
       if (run.step === 'write') return save({ work, step: 'optimize' }, 'Scoring the draft and collecting ATS suggestions.');
@@ -207,7 +214,7 @@ export async function processApplicationStep() {
   };
   const timer = setInterval(() => { void renew().catch(() => abort.abort()); }, leaseMs / 3);
   try {
-    await advance(run, abort.signal, renew);
+    await withUsage(run.ownerId.toString(), run.step, () => advance(run, abort.signal, renew));
   } catch (error) {
     const blocked = error instanceof ApplicationError && error.statusCode === 409 || (error as { code?: number }).code === 11000;
     const invalid = error instanceof ApplicationError || (error instanceof Error && /Original upload unavailable|Resume text is unavailable/.test(error.message));

@@ -1,5 +1,6 @@
 import { getSetting } from '../../settings/settings.service';
 import type { ZodType, ZodTypeDef } from 'zod';
+import { metered, readUsage } from '../usage';
 import mongoose from 'mongoose';
 
 /** LLM Provider types */
@@ -43,10 +44,13 @@ export interface LLMMessage {
 export interface LLMResponse {
   content: string;
   usage?: {
-    inputTokens: number;
-    outputTokens: number;
+    inputTokens?: number;
+    outputTokens?: number;
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
+    actualModel?: string;
+    cost?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
   };
   provider: LLMProvider;
   model: string;
@@ -121,9 +125,16 @@ export async function callLLM(
 ): Promise<LLMResponse> {
   const { primary, fallback } = config;
 
+  const dispatch = (choice: LLMFeatureConfig, backup: boolean) =>
+    metered(choice.provider, choice.model, undefined, backup, async report => {
+      const answer = await callProvider(choice, messages, options);
+      if (answer.usage) report(readUsage(answer.usage, answer.usage.actualModel));
+      return answer;
+    });
+
   // Try primary first
   try {
-    return await callProvider(primary, messages, options);
+    return await dispatch(primary, false);
   } catch (primaryError) {
     const err = primaryError as LLMError;
 
@@ -134,7 +145,7 @@ export async function callLLM(
 
     // Try fallback
     console.log(`[LLM] Primary ${primary.provider}:${primary.model} failed (${err.message}), trying fallback ${fallback.provider}:${fallback.model}`);
-    return await callProvider(fallback, messages, options);
+    return await dispatch(fallback, true);
   }
 }
 
@@ -214,9 +225,9 @@ async function callOllama(
   const data = await response.json();
   return {
     content: data.message?.content || '',
-    usage: {
-      inputTokens: data.prompt_eval_count || 0,
-      outputTokens: data.eval_count || 0,
+    usage: data.prompt_eval_count == null || data.eval_count == null ? undefined : {
+      inputTokens: data.prompt_eval_count,
+      outputTokens: data.eval_count,
     },
     provider: 'ollama',
     model: config.model,
@@ -288,9 +299,10 @@ async function callClaudeAPI(
   const data = await response.json();
   return {
     content: data.content?.[0]?.text || '',
-    usage: {
-      inputTokens: data.usage?.input_tokens || 0,
-      outputTokens: data.usage?.output_tokens || 0,
+    usage: !data.usage ? undefined : {
+      actualModel: data.model,
+      inputTokens: data.usage.input_tokens,
+      outputTokens: data.usage.output_tokens,
       cacheReadTokens: data.usage?.cache_read_input_tokens,
       cacheWriteTokens: data.usage?.cache_creation_input_tokens,
     },
@@ -343,9 +355,12 @@ async function callOpenAI(
   const data = await response.json();
   return {
     content: data.choices?.[0]?.message?.content || '',
-    usage: {
-      inputTokens: data.usage?.prompt_tokens || 0,
-      outputTokens: data.usage?.completion_tokens || 0,
+    usage: !data.usage ? undefined : {
+      actualModel: data.model,
+      cost: data.usage.cost,
+      prompt_tokens_details: data.usage.prompt_tokens_details,
+      inputTokens: data.usage.prompt_tokens,
+      outputTokens: data.usage.completion_tokens,
     },
     provider,
     model: config.model,
@@ -392,9 +407,12 @@ async function callOpenRouter(
   const data = await response.json();
   return {
     content: data.choices?.[0]?.message?.content || '',
-    usage: {
-      inputTokens: data.usage?.prompt_tokens || 0,
-      outputTokens: data.usage?.completion_tokens || 0,
+    usage: !data.usage ? undefined : {
+      actualModel: data.model,
+      cost: data.usage.cost,
+      prompt_tokens_details: data.usage.prompt_tokens_details,
+      inputTokens: data.usage.prompt_tokens,
+      outputTokens: data.usage.completion_tokens,
     },
     provider: 'openrouter',
     model: config.model,
@@ -431,9 +449,12 @@ async function callLMStudio(
   const data = await response.json();
   return {
     content: data.choices?.[0]?.message?.content || '',
-    usage: {
-      inputTokens: data.usage?.prompt_tokens || 0,
-      outputTokens: data.usage?.completion_tokens || 0,
+    usage: !data.usage ? undefined : {
+      actualModel: data.model,
+      cost: data.usage.cost,
+      prompt_tokens_details: data.usage.prompt_tokens_details,
+      inputTokens: data.usage.prompt_tokens,
+      outputTokens: data.usage.completion_tokens,
     },
     provider: 'lmstudio',
     model: config.model,

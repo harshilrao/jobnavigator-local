@@ -1,3 +1,4 @@
+import { UsageDashboard } from '@/components/UsageDashboard';
 import { useTabActive } from '@/layout/WorkspaceTabs';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -100,6 +101,7 @@ export function Dashboard() {
         ))}
       </section>
 
+      <UsageDashboard />
       <div className="workspace-dashboard-columns">
         <section className="layer-panel workspace-dashboard-panel" aria-labelledby="dashboard-latest">
           <div className="workspace-dashboard-panel-header">

@@ -1,9 +1,18 @@
 import { Router } from 'express';
-import { requireAuth } from '../auth/auth.middleware';
+import { requireAuth, type AuthenticatedRequest } from '../auth/auth.middleware';
 import { scoreJob, getJobMatches, getMatchReport, listProviders, getProviderHealth } from './ai.service';
 import { type AIProviderId } from './ai.provider';
+import { usageSummary } from './usage';
 
 const aiRouter = Router();
+
+aiRouter.get('/usage', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  const days = Number(req.query.days ?? 7);
+  if (![1, 7, 30, 90].includes(days)) { res.status(400).json({ error: 'Invalid usage period' }); return; }
+  const owner = req.user!.id;
+  try { res.set('Cache-Control', 'no-store').json(await usageSummary(owner, days)); }
+  catch (error) { next(error); }
+});
 
 /** GET /api/ai/providers — list providers with health status. */
 aiRouter.get('/providers', requireAuth, async (_req, res) => {

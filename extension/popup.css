@@ -1,0 +1,19 @@
+* { box-sizing: border-box; }
+body { width: 390px; margin: 0; padding: 18px; font: 14px/1.5 system-ui, sans-serif; color: #17233c; }
+header, nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+header strong { font-size: 20px; letter-spacing: -.6px; }
+p { font-size: 13px; color: #475569; margin: 10px 0 14px; overflow-wrap: anywhere; }
+button, input:not([type="checkbox"]), textarea { padding: 9px 10px; border-radius: 8px; background: white; border: 1px solid #cdd4e0; font: inherit; color: inherit; }
+button { cursor: pointer; font-weight: 600; font-size: 13px; }
+nav button { flex: 1; }
+button:hover { border-color: #4f46e5; }
+button:disabled { opacity: .55; cursor: wait; }
+input:not([type="checkbox"]), textarea, .primary { width: 100%; margin-top: 5px; }
+input[type="checkbox"] { margin: 0 8px 0 0; accent-color: #4f46e5; }
+textarea { resize: vertical; }
+.primary { background: #4338ca; color: white; border: 1px solid #4338ca; margin-top: 14px; }
+label { display: block; margin-top: 12px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+label input, label textarea { font-weight: 400; }
+small { display: block; color: #586782; }
+#status:not(:empty) { padding: 10px; margin-top: 12px; background: #eef2ff; border-radius: 8px; overflow-wrap: anywhere; }
+#site { color: #4338ca; }

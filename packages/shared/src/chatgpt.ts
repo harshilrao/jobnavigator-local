@@ -9,9 +9,13 @@ export const planOptions = z.object({
   enabled: z.boolean(),
   // Keep the per-role preferences intact when switching back from Astra.
   astraFirst: z.boolean().optional(),
+  // Absent keeps the original per-role policy. Empty uses the first visible model.
+  planFirst: model.optional(),
+  compact: z.boolean().optional(),
   models: z.object({ write: model, verify: model, letter: model }).strict(),
 }).strict();
 export type PlanOptions = z.infer<typeof planOptions>;
+export const usesPlanFirst = (options?: PlanOptions) => !!options?.astraFirst || options?.planFirst != null;
 export interface PlanView {
   accounts: { id: string; label: string; connected: boolean; granted: boolean }[];
   active?: string;

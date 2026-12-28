@@ -150,3 +150,5 @@ export * from './applicationRun';
 export * from './chatgpt';
 export * from './aiModelSettings';
 export * from './maintenance';
+
+export type { UsageSummary, UsageTotals } from './usage';

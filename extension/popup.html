@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JobNavigator Local</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><strong>JobNavigator</strong><button id="disconnect" hidden>Disconnect</button></header>
+  <p id="site"></p>
+  <form id="connect" hidden>
+    <label>Connection token<input id="token" type="password" required autocomplete="off" placeholder="jn_extension_…"></label>
+    <p>In JobNavigator, open Settings → Connected tools and create a Chrome extension token.</p>
+    <button class="primary">Connect until Chrome closes</button>
+  </form>
+  <main hidden>
+    <nav><button id="capture">Save posting</button><button id="scan">Preview autofill</button></nav>
+    <form id="posting" hidden>
+      <label>Job title<input id="title" required maxlength="250"></label>
+      <label>Employer<input id="company" maxlength="200"></label>
+      <label>Posting URL<input id="url" type="url" required></label>
+      <label>Job description<textarea id="description" rows="8" required maxlength="50000"></textarea></label>
+      <p>Review the full description and public posting link before saving.</p>
+      <button class="primary">Save to Jobs</button>
+    </form>
+    <section id="preview" hidden>
+      <p>Review the selected fields. The employer can read them as soon as you fill them. You control submission.</p>
+      <div id="answers"></div>
+      <button id="fill" class="primary">Fill selected fields</button>
+    </section>
+  </main>
+  <div role="status" id="status"></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

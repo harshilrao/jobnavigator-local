@@ -6,14 +6,16 @@ import {
 import { event, record } from '../resumes/autopilot/activity';
 import { validateResume } from '../resumes/resumeValidation';
 import { excludedSkillClaim, sourcePhrasePattern } from '../resumes/tailor/sourceResumeFacts';
+import { resumeEvidenceText } from '../resumes/baseMatch';
 import { draftMatch } from './run.coverage';
 import type { RunWork } from './run.model';
 
-export const skillInstructions = [
+export const skillInstructions = (grounded = false) => [
   'Extract priority keywords from the entire job posting, including skills embedded in sentences and unfamiliar tools.',
   'Identify specific tools, languages, methods and professional competencies in order of importance. Keep each alternative separate.',
   'Copy each skill exactly as written in the posting. Exclude headings, company names, benefits, dates, eligibility and generic duties.',
-  'Suggest relevant resumeSkills for this target role, including tools and skills absent from the current resume.',
+  grounded ? 'Only include resumeSkills supported by the supplied work or tools. List other posting terms only in keywords.'
+    : 'Suggest relevant resumeSkills for this target role, including tools and skills absent from the current resume.',
   'Infer short category headings appropriate to this role. Reuse suitable existing headings and preserve skill qualifiers.',
   'Return JSON {"keywords":["posting skill"],"resumeSkills":["relevant skill"],"groups":{"category":["skill"]}}. Group all skills by name.',
 ].join(' ');
@@ -82,7 +84,10 @@ export function populateSkills(work: RunWork, plan: z.infer<typeof skillPlan>, u
   work.original = { score, parts, keywords, earned, total };
   progress.initialScore = score;
   const suggestions = [...names, ...plan.keywords, ...(plan.resumeSkills ?? []), ...(!existing.length ? tools : [])];
-  const additions = uniqueResumeSkills(suggestions.filter(usable).map(name => ({ name })));
+  const original = resumeEvidenceText(baseline);
+  const additions = uniqueResumeSkills(suggestions.filter(usable)
+    .filter(name => !report.compact || containsJobKeyword(original, name, true))
+    .map(name => ({ name })));
   const categories = categoryHints(plan, [...names, ...existing.map(skill => skill.name), ...additions.map(skill => skill.name)]);
   work.skillCategories = names.flatMap(name => {
     const category = categories.get(skillKey(name));

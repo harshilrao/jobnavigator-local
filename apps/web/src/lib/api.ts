@@ -1399,3 +1399,18 @@ export function getApplicantProfile(): Promise<ApplicantProfile | null> {
 export function saveApplicantProfile(profile: ApplicantProfile): Promise<ApplicantProfile> {
   return fetchJson('/api/persona', { method: 'PUT', body: JSON.stringify(profile) }, getAuthToken());
 }
+
+export interface ConnectionInfo {
+  kind: 'mcp' | 'extension';
+  expiresAt: string;
+  allowActions: boolean;
+}
+export const listConnections = () => fetchJson<ConnectionInfo[]>('/api/connections');
+export const issueConnection = (kind: ConnectionInfo['kind'], allowActions: boolean) =>
+  fetchJson<ConnectionInfo & { token: string }>('/api/connections', {
+    method: 'POST', body: JSON.stringify({ kind, allowActions }),
+  });
+export const revokeConnection = (kind: ConnectionInfo['kind']) =>
+  fetchJson<{ revoked: boolean }>('/api/connections/' + kind, { method: 'DELETE' });
+export const getUsage = (days: number, signal?: AbortSignal) =>
+  fetchJson<import('@jobnavigator/shared').UsageSummary>('/api/ai/usage?days=' + days, { signal });

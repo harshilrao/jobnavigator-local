@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { deleteAllJobs, getJobs, getProviders, type AIProviderView, getProviderHealth } from '@/lib/api';
 import { DatabaseMaintenance } from '@/components/DatabaseMaintenance';
+import { ConnectedTools } from '@/components/ConnectedTools';
 import { ChatgptPlanSettings } from '@/components/ChatgptPlanSettings';
 import { AiModelSettingsPanel } from '@/components/AiModelSettings';
 import { useTabReturn } from '@/layout/WorkspaceTabs';
@@ -131,6 +132,7 @@ export function Settings({
         </p>
       </div>
 
+      <ConnectedTools key={user.id} />
       <ChatgptPlanSettings key={'plan-' + user.id} />
       <AiModelSettingsPanel key={'models-' + user.id} provider={providers.find(p => p.id === 'fcc-proxy')}
         refreshing={providersLoading || !!testing['fcc-proxy']} refresh={loadProviders} />
